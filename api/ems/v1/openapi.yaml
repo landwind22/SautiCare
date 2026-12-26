@@ -52,7 +52,12 @@ info:
 
     ## Access and limits
     Both sides use TLS 1.3 with certificates. The certificate says which partner is calling. Each partner may send 10
-    requests a second, 60 at once in a burst, and 8 at the same time.
+    requests a second, 60 at once in a burst, and 8 at the same time. A message is at most 16 KiB.
+
+    ## What is not in this contract
+    The draft knows one 912 partner, which sees every shared incident. How incidents are divided between several 912
+    centres is not agreed yet. The contract has no message for a telephone call or SMS to the desk, for monthly
+    indicators, for ambulance bases, or for telling each other about a data breach.
 
     ## Versions
     While the version says `draft`, any field may change. After that, a version only gains optional fields. Anything
@@ -68,7 +73,7 @@ info:
 x-owner: Sauti engineering (repository owner)
 servers:
   - url: https://127.0.0.1:7870/ems/v1
-    description: The sandbox on your own computer (`go run ./cmd/ems-link sandbox`)
+    description: The sandbox on your own computer (`SAUTI_ENV=dev go run ./cmd/ems-link sandbox`)
 security:
   - mutualTLS: []
 tags:

@@ -47,6 +47,13 @@ func NewClient(address string, allow []string, conf *tls.Config, pin string) (*C
 	return &Client{url: u.String(), http: c}, nil
 }
 
+// refusesOne reports whether a status is about this one message. The others are
+// about the link or the partner's access.
+func refusesOne(status int) bool {
+	return slices.Contains([]int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity}, status)
+}
+
 // Send implements emslink.Sender. Any 2xx means that the partner holds the
 // message. An answer about this one message is an emslink.ErrRefused, so that
 // it does not hold up the next emergency. Everything else is about the link or
@@ -70,8 +77,7 @@ func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 	switch code := res.StatusCode; {
 	case code >= 200 && code < 300:
 		return nil
-	case slices.Contains([]int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone,
-		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity}, code):
+	case refusesOne(code):
 		return fmt.Errorf("%w: status %d", emslink.ErrRefused, res.StatusCode)
 	}
 	return fmt.Errorf("emshttp: the partner answered %d", res.StatusCode)

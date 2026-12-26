@@ -19,7 +19,7 @@ type schema struct {
 }
 
 type contract struct {
-	Info       struct{ Version string }
+	Info       struct{ Version, Description string }
 	Components struct {
 		Schemas  map[string]schema
 		Examples map[string]struct{ Value map[string]any }
@@ -169,5 +169,14 @@ func TestEveryFieldHasADataClass(t *testing.T) {
 	}
 	if checked < 40 {
 		t.Errorf("only %d fields checked", checked)
+	}
+}
+
+func TestTheContractStatesTheTimeLimits(t *testing.T) {
+	text := strings.Join(strings.Fields(readContract(t).Info.Description), " ")
+	for _, want := range []string{fmt.Sprintf("more than %d minutes ahead", int(maxAhead.Minutes())), fmt.Sprintf("more than %d days old", int(maxAge.Hours()/24))} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the contract does not say %q", want)
+		}
 	}
 }
