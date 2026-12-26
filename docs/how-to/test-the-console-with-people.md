@@ -26,7 +26,9 @@ Start the server with the scenario that the task names:
 MOCK_SCENARIO=busy node --experimental-strip-types tests/ui/mock-api.ts
 ```
 
-Open `http://127.0.0.1:4179` and choose **Coordinator**. Press Ctrl+C to stop the server, for example before the next scenario.
+Open `http://127.0.0.1:4179`. If the console is still signed in from an earlier scenario, press **Sign out**. Then choose **Coordinator**. Each sign-in starts a new session, and without one the `expiring` scenario may show no warning.
+
+Press Ctrl+C to stop the server.
 
 | `MOCK_SCENARIO` | What the console shows |
 |---|---|
@@ -108,7 +110,14 @@ Add the times to [issue 39](https://github.com/mpairwe7/SautiCare/issues/39), un
 
 ## 6. Check the map tiles
 
-Do this step after [O-5](../reference/open-decisions.md#o-5-map-tiles) names a host. Build the console with `VITE_PMTILES_URL` and `VITE_PMTILES_STYLE_URL` set, then check that:
+Do this step after [O-5](../reference/open-decisions.md#o-5-map-tiles) names a host. The test server refuses every other host, so this step needs the [local console](run-the-console-locally.md) with a real `console-api`, which needs Go and PostgreSQL.
+
+1. Build the console with `VITE_PMTILES_URL` and `VITE_PMTILES_STYLE_URL` set.
+2. If the tiles are on another host than the console, set `SAUTI_CONSOLE_TILE_ORIGIN` to its origin alone, for example `https://tiles.example.org`. An address with a path is ignored.
+3. Start `console-api` on port 7861, as that guide shows.
+4. For the phone, run `adb reverse tcp:7861 tcp:7861` and open `http://127.0.0.1:7861`.
+
+Then check that:
 
 - the map draws on the computer and on the phone;
 - five known landmarks are in the right place;

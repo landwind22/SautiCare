@@ -135,7 +135,10 @@ describe("Shell alerts", () => {
     expect(region?.textContent).toBe("");
     await act(async () => vi.advanceTimersByTime(35_000));
     const announced = region?.textContent;
+    const unknown = "this console cannot confirm that it is working";
     expect(announced).toContain("may be stale");
+    expect(announced).toContain(unknown);
+    expect(container.querySelector(".alert-bar p")?.textContent).toContain(unknown);
     expect(container.textContent).toContain("last synced 35s ago");
     await act(async () => vi.advanceTimersByTime(20_000));
     expect(container.textContent).toContain("last synced 55s ago");

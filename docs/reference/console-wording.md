@@ -122,6 +122,10 @@ The button reads:
 
 > Dispatch runs separately, and this console cannot confirm that it is working.
 
+A screen reader announces it once, without the age:
+
+> Live stream unavailable. Board data may be stale. Dispatch runs separately, and this console cannot confirm that it is working.
+
 **Dispatch is suspended.**
 
 > Dispatch is suspended: {reason}
@@ -146,7 +150,7 @@ The button reads:
 
 **A part of a page has failed.**
 
-> This part of the page could not be shown ({fault}). The fault is on this screen only and does not stop dispatch.
+> This part of the page could not be shown ({fault}). This message does not show whether dispatch is working.
 
 **The server did not say whether an action took effect.**
 

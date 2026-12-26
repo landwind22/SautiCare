@@ -223,6 +223,7 @@ Vitest and Playwright tests are named by file, because the pointer check reads G
 | An unwatched board leaves the screen in an outage, at most about 37 minutes after the loss and 62 minutes after its last use | `web/console/src/components/shell.test.tsx` | D-6 |
 | A split undoes only the merge that the coordinator saw | `internal/platform/pg/opstore/merge_integration_test.go::TestCheckedSplitUndoesOnlyTheMergeItNames`; `web/console/src/components/console.test.tsx` | none |
 | An action that cannot be undone states its consequence first, in the words listed for sign-off | `web/console/src/components/console.test.tsx`, `web/console/src/ui/wording.test.ts` | [P-10](reference/open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) |
-| No alert claims that dispatch is working while the console has no connection | `web/console/src/ui/wording.test.ts` | P-10: what the coordinator should then do |
+| No alert claims that dispatch is working while the console has no connection | `web/console/src/components/shell.test.tsx`, `web/console/src/ui/wording.test.ts` | P-10 |
+| Coordinators can dispatch by hand while the operational store is down | none: no approved procedure and no drill | [P-12](reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down) |
 | WCAG 2.2 AA rules that a machine can check, on every view, in both themes, from 320 to 1440 px | `web/console/tests/ui/console-ui.spec.ts`, `web/console/src/ui/tokens.test.ts` | [P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices): no conformance claim is made |
 | The tile map draws in a production build | `web/console/tests/ui/tile-map.spec.ts` (empty style, no real tiles) | [O-5](reference/open-decisions.md#o-5-map-tiles) |

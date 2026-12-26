@@ -9,6 +9,7 @@ These decisions need a person, not code. The numbers continue the lists of the [
 | [D-6](#d-6-how-long-an-unattended-board-stays-in-view) | How long may an unattended board stay in view? | DPO | Open | live data on the console |
 | [P-10](#p-10-confirmation-wording-and-the-escalation-chime) | Are the confirmation words right, and is the chime on? | PI, with the Medical Director and the coordinators | Open | coordinators use the console on a live shift |
 | [P-11](#p-11-tests-with-people-and-real-devices) | Who tests the console, and what result is good enough? | PI, with P-5 | Open | coordinators use the console on a live shift, and any claim of WCAG conformance |
+| [P-12](#p-12-dispatch-by-hand-when-the-operational-store-is-down) | How do coordinators dispatch when the operational store is down? | PI and Medical Director, with the operator and the DPO | Open | the first live dispatch |
 | [O-5](#o-5-map-tiles) | Where do the map tiles come from? | operator, with the DPO | Open | the map is relied on for places finer than 500 m |
 
 ## How to record an answer
@@ -48,6 +49,8 @@ For another idle time, the limits are the idle time plus 7 minutes after the los
 
 **Recommendation: A.** A screen lock works when the console cannot reach its server, and it protects everything else on the device too. If the devices cannot lock, choose B with `25m` now and plan D.
 
+**Decide it together with P-12.** When the operational store is down, an open console holds the only list of waiting incidents, and the sign-out removes it. A shorter idle time protects the data, but it also leaves less time to copy that list. A screen lock protects the data and leaves the list in place.
+
 **What would settle it.** The DPO knows where the consoles will stand, who can see them, and whether those devices lock.
 
 ## P-10: Confirmation wording and the escalation chime
@@ -56,7 +59,7 @@ For another idle time, the limits are the idle time plus 7 minutes after the los
 
 1. Does each confirmation say what really happens in your operation?
 2. Can a coordinator understand each one in a few seconds, in the middle of a shift?
-3. When the board loses its connection, what should the coordinator do? The bar now says that the console cannot confirm that dispatch is working. It gives no instruction, because no procedure has been approved.
+3. When the board loses its connection, what should the coordinator do? The bar now says that the console cannot confirm that dispatch is working. It gives no instruction, because no procedure has been approved ([P-12](#p-12-dispatch-by-hand-when-the-operational-store-is-down)).
 4. Is the chime on, off, or a choice for each control room?
 
 **Facts about the chime.** It starts off. A browser plays sound only after someone presses something on the page, so no setting can promise a chime on a console that nobody has touched. It sounds once and does not repeat. It is a second cue: the voice call to the coordinator repeats until somebody acknowledges the escalation.
@@ -78,6 +81,35 @@ For another idle time, the limits are the idle time plus 7 minutes after the los
 **Recommendation.** Use the guide [Test the console with coordinators and assistive technology](../how-to/test-the-console-with-people.md). Include coordinators from every shift, and at least one person who uses a screen reader every day. Fix every failure in a task that stops, closes or splits something before live use.
 
 **What would settle it.** The completed result tables, as comments on [issue 39](https://github.com/mpairwe7/SautiCare/issues/39).
+
+## P-12: Dispatch by hand when the operational store is down
+
+**What happens today.** Intake, dispatch and the console share one database, the operational store. While it is down:
+
+- A new caller reaches a coordinator by phone. USSD tells callers to ring the voice line, and the voice line puts them through.
+- No responder is alerted.
+- Incidents recorded before the fault are visible only on consoles that were already open, for at most about 37 minutes.
+- Nothing gives coordinators the responders' phone numbers. The console never shows them, with or without a fault.
+- The paper form and its reserved references do not exist yet (R-7), and nothing can enter a paper incident later (F-80).
+
+The runbook [Dispatch worker down](../runbooks/dispatch-worker-down.md#if-the-operational-store-is-down) has the steps that work without the store. They keep the list of waiting incidents. They do not tell a coordinator how to reach a responder.
+
+**What to decide.**
+- Where coordinators get the responders' numbers, who keeps them current, and how they are protected.
+- Who declares the outage, and who declares its end.
+- How to mark an incident that was covered by hand, so that the worker does not alert a second responder.
+- How paper incidents enter the record.
+
+**Options.**
+
+| Option | Effect | Cost |
+|---|---|---|
+| A. Paper: a contact list, the form of R-7, and a copy of the board from an open console | Works without any system | It needs a console that was open when the fault began. The contact list is staff personal data. |
+| B. Also keep a regular copy of the waiting incidents outside the store | Works if every console was closed | It must be designed, built and tested. It is a new kind of record, so the DPO must approve it (hard constraint 12). |
+
+**Recommendation: A before the first live dispatch,** with a drill that stops the store. Decide B from what the drill shows.
+
+**What would settle it.** A procedure that the PI and the Medical Director approve, and the record of one drill.
 
 ## O-5: Map tiles
 
