@@ -87,6 +87,9 @@ func (b Builder) record(p incident.Projection, arrived []string) (*Incident, err
 		Times: Times{T1: utc(p.T[1]), T2: utc(p.T[2]), T3: utc(p.T[3]), T4: utc(p.T[4]), T5: utc(p.T[5]), T6: utc(p.T[6]), T7: utc(p.T[7])},
 	}
 	if p.MergedInto != nil {
+		if b.Reference == nil {
+			return nil, errors.New("emslink: the builder cannot look up the incident that a call merged into")
+		}
 		ref, ok := b.Reference(*p.MergedInto)
 		if !ok {
 			return nil, errors.New("emslink: the incident that a call merged into has no known reference")

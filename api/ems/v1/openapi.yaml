@@ -32,7 +32,7 @@ paths:
       description: |
         Keep `next` and send it as `after` in the next request. An empty list means that there is nothing new.
         Ask again every few seconds. 912 receives the incident, ambulance request and erasure messages.
-        A facility module receives handover and erasure messages.
+        A facility system receives the handover records addressed to the facilities that it serves, and erasures of those.
       parameters:
         - name: after
           in: query
@@ -55,7 +55,9 @@ paths:
       operationId: sendMessage
       summary: Send Sauti one message
       description: |
-        912 sends `incident.acknowledged` and `ambulance.status`. A facility module sends `handover.confirmed`.
+        912 sends `incident.acknowledged` and `ambulance.status`. A facility system sends `handover.confirmed`, and only
+        for a handover addressed to that facility. A `request_id` must name a request about the same incident.
+        Anything else is a 404.
         After no answer or a 503, send the same message again with the same `message_id`.
       requestBody:
         required: true
@@ -148,7 +150,9 @@ components:
     Code:
       type: string
       pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,31}$"
-      description: An identifier, not a sentence. One that looks like a telephone number is refused.
+      description: |
+        An identifier, not a sentence. One that reads as a telephone number is refused, also when separators split it,
+        such as `0772-123-456`. The format of each side's identifiers is agreed before use, so that no real one is refused.
     SautiMessage:
       oneOf:
         - {$ref: "#/components/schemas/IncidentMessage"}

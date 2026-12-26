@@ -28,25 +28,26 @@ const (
 	maxLimit     = 200
 )
 
-// Partner is one system that holds a client certificate. It reads and sends
-// only the listed types.
+// Partner is one system that holds a client certificate. It reads what is in
+// its scope and sends only the listed types.
 type Partner struct {
 	ID    string
-	Reads []emslink.Type
+	Reads emslink.Scope
 	Sends []emslink.Type
 }
 
 // EMS912 is the 912 call and dispatch centre's part of the contract.
 func EMS912() Partner {
 	return Partner{ID: "ems-912",
-		Reads: []emslink.Type{emslink.IncidentCreated, emslink.IncidentUpdated, emslink.AmbulanceRequested, emslink.AmbulanceWithdrawn, emslink.ErasureRequested},
+		Reads: emslink.Scope{Types: []emslink.Type{emslink.IncidentCreated, emslink.IncidentUpdated, emslink.AmbulanceRequested, emslink.AmbulanceWithdrawn, emslink.ErasureRequested}},
 		Sends: []emslink.Type{emslink.IncidentAcknowledged, emslink.AmbulanceReported}}
 }
 
-// FacilityModule is the health facility module's part of the contract.
-func FacilityModule() Partner {
-	return Partner{ID: "facility-module",
-		Reads: []emslink.Type{emslink.HandoverRecorded, emslink.ErasureRequested}, Sends: []emslink.Type{emslink.HandoverConfirmed}}
+// Facility is the contract for a system that serves the listed facilities. It
+// sees and confirms only their handovers. Each system needs an ID of its own.
+func Facility(id string, facilities ...string) Partner {
+	return Partner{ID: id, Reads: emslink.Scope{Types: []emslink.Type{emslink.HandoverRecorded, emslink.ErasureRequested}, Facilities: facilities},
+		Sends: []emslink.Type{emslink.HandoverConfirmed}}
 }
 
 // Pin identifies a certificate by the SHA-256 of its public key. Taking a pin
@@ -150,7 +151,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, p Partner) {
 	recorded, err := s.Inbox.Record(r.Context(), p.ID, p.Reads, m)
 	switch {
 	case errors.Is(err, emslink.ErrUnknownReference):
-		problem(w, http.StatusNotFound, "unknown_reference", "no incident with this reference was shared with this partner")
+		problem(w, http.StatusNotFound, "unknown_reference", "no such incident, request or handover was shared with this partner")
 	case errors.Is(err, emslink.ErrConflict):
 		problem(w, http.StatusConflict, "message_id_reused", "this message_id was used for a different message")
 	case err != nil:

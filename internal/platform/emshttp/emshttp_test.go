@@ -27,6 +27,7 @@ type rig struct {
 	api           *Server
 	journal       *emslink.Journal
 	desk, clinic  TestCert
+	other         TestCert
 	ref           incident.Reference
 	incidentCount int
 }
@@ -54,8 +55,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r.desk, r.clinic = must[TestCert](t)(r.ca.Issue("desk")), must[TestCert](t)(r.ca.Issue("clinic"))
+	r.other = must[TestCert](t)(r.ca.Issue("other"))
 	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: places, Log: slog.New(slog.DiscardHandler),
-		Partners: map[string]Partner{Pin(r.desk.TLS.Leaf): EMS912(), Pin(r.clinic.TLS.Leaf): FacilityModule()}}
+		Partners: map[string]Partner{Pin(r.desk.TLS.Leaf): EMS912(), Pin(r.clinic.TLS.Leaf): Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): Facility("other", places.Facilities[1].ID)}}
 	r.srv = httptest.NewUnstartedServer(r.api.Handler())
 	r.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	r.srv.TLS = TLSConfig(must[TestCert](t)(r.ca.Issue("sauti")).TLS, r.ca.Pool())
@@ -161,6 +163,9 @@ func TestEachPartnerReadsOnlyItsOwnMessages(t *testing.T) {
 	if len(clinic.Messages) != 1 || clinic.Messages[0].Type != emslink.HandoverRecorded {
 		t.Errorf("the facility reads %s", clinic.raw)
 	}
+	if other := r.do(r.other, "GET", "/messages", "", ""); len(other.Messages) != 0 {
+		t.Errorf("another facility reads %s", other.raw)
+	}
 	if desk.Header.Get("Cache-Control") != "no-store" {
 		t.Error("an answer with incident data may be cached")
 	}
@@ -231,6 +236,7 @@ func TestRefusedMessagesAreNotRecorded(t *testing.T) {
 		"a facility acting as 912": {r.clinic, "application/json", good, 403, "type_not_allowed"},
 		"Sauti's own type":         {r.desk, "application/json", r.do(r.desk, "GET", "/messages?limit=1", "", "").firstMessage(t), 403, "type_not_allowed"},
 		"an incident not shared":   {r.desk, "application/json", string(must[[]byte](t)(emslink.Encode(unknown))), 404, "unknown_reference"},
+		"another's handover":       {r.other, "application/json", r.encoded(emslink.HandoverConfirmed), 404, "unknown_reference"},
 		"an extra field":           {r.desk, "application/json", strings.Replace(good, "{", `{"caller_phone":"+256772123456",`, 1), 422, "invalid_message"},
 		"not JSON":                 {r.desk, "application/json", "hello", 422, "invalid_message"},
 		"another media type":       {r.desk, "text/plain", good, 415, "unsupported_media_type"},

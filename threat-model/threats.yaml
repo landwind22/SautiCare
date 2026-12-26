@@ -769,12 +769,13 @@ threats:
     mitigations:
       - The link is not live. cmd/ems-link refuses production, listens on loopback only and reads no Sauti store
       - Every value is a code, a time, a number or a public place; an unknown field or an identifier that looks like a telephone number is refused in both directions, and an error never repeats the value
-      - TLS 1.3 with certificates on both sides, a list of accepted public keys, and separate message types for each partner
+      - TLS 1.3 with certificates on both sides, a list of accepted public keys, separate message types for each partner, and only its own handovers for each facility
       - Outgoing messages go only to a host on the egress allowlist, never through a redirect
       - No dispatch step waits for the link
     verified_by:
       - internal/emslink/message_test.go::TestDecodeRefusesWhatTheContractDoesNotName
       - internal/emslink/build_test.go::TestNoInternalIdentifierLeavesInAMessage
+      - internal/emslink/exchange_test.go::TestAFacilityHasOnlyItsOwnHandovers
       - internal/platform/emshttp/emshttp_test.go::TestOnlyAListedCertificateGetsIn
       - internal/platform/emshttp/emshttp_test.go::TestEachPartnerReadsOnlyItsOwnMessages
       - internal/platform/emshttp/emshttp_test.go::TestRefusedMessagesAreNotRecorded

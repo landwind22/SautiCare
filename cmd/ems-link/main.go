@@ -102,7 +102,7 @@ func start(ctx context.Context, places location.File, addr string, log *slog.Log
 		}
 	}
 	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: places, Log: log, Partners: map[string]emshttp.Partner{
-		emshttp.Pin(l.desk.TLS.Leaf): emshttp.EMS912(), emshttp.Pin(l.facility.TLS.Leaf): emshttp.FacilityModule()}}
+		emshttp.Pin(l.desk.TLS.Leaf): emshttp.EMS912(), emshttp.Pin(l.facility.TLS.Leaf): emshttp.Facility("facility-module", places.Facilities[0].ID)}}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -216,8 +216,8 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	}
 	for _, side := range []struct {
 		arrow string
-		reads []emslink.Type
-	}{{"Sauti -> 912     ", emshttp.EMS912().Reads}, {"Sauti -> facility", []emslink.Type{emslink.HandoverRecorded}}} {
+		reads emslink.Scope
+	}{{"Sauti -> 912     ", emshttp.EMS912().Reads}, {"Sauti -> facility", emshttp.Facility("", places.Facilities[0].ID).Reads}} {
 		page, err := l.journal.After(ctx, side.reads, "", 100)
 		if err != nil {
 			return err

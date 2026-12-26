@@ -145,6 +145,10 @@ func TestAMergedCallPointsToTheIncidentThatContinues(t *testing.T) {
 	if _, err := b.Messages(events); err == nil {
 		t.Fatal("a merge into an unknown incident must fail, not send half a record")
 	}
+	b.Reference = nil
+	if _, err := b.Messages(events); err == nil {
+		t.Fatal("a builder that cannot look up a merge must fail")
+	}
 }
 
 // Every identifier that Sauti keeps to itself is put into the history, and none may come out.

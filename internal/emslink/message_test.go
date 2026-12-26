@@ -32,6 +32,13 @@ func TestDecodeRefusesWhatTheContractDoesNotName(t *testing.T) {
 		"a phone number without the 0":        {"TEST-0001", "772123456"},
 		"a phone number with hyphens":         {"TEST-0001", "0772-123-456"},
 		"a phone number inside a code":        {"TEST-0001", "INC/0772123456"},
+		"a phone number with dots":            {"TEST-0001", "0772.123.456"},
+		"a phone number with slashes":         {"TEST-0001", "0772/123/456"},
+		"a phone number with underscores":     {"TEST-0001", "256_772_123_456"},
+		"the international prefix":            {"TEST-0001", "00256772123456"},
+		"a split number after letters":        {"TEST-0001", "INC/0772-123-456"},
+		"a split number after a year":         {"TEST-0001", "2026/0772-123-456"},
+		"a split number before a suffix":      {"TEST-0001", "772-123-456/B2"},
 		"a wrong check digit":                 {"1234567894", "1234567890", "REF", "1234567890"},
 		"another version":                     {"1.0-draft.1", "2.0"},
 		"an unknown type":                     {"incident.acknowledged", "incident.closed"},
@@ -55,7 +62,7 @@ func TestDecodeRefusesWhatTheContractDoesNotName(t *testing.T) {
 }
 
 func TestPartnerIdentifiersThatAreNotPhoneNumbersPass(t *testing.T) {
-	for _, id := range []string{"2026122600012", "KLA-2026-000145", "42", "a1b2c3"} {
+	for _, id := range []string{"2026122600012", "KLA-2026-000145", "42", "a1b2c3", "2026-12-26/0147", "EMS.2026.77.12", "UG-912-0000772"} {
 		if _, err := Decode(ack(t, "TEST-0001", id)); err != nil {
 			t.Errorf("%s: %v", id, err)
 		}

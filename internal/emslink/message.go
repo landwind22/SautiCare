@@ -192,14 +192,29 @@ var codeText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,31}$`)
 
 var (
 	digits   = regexp.MustCompile(`[0-9]+`)
+	numeric  = regexp.MustCompile(`[0-9._/-]+`)
 	national = regexp.MustCompile(`^7[0-9]{8}$`) // a Ugandan mobile number without its trunk 0
 )
 
+// phoneLike reports whether s holds a telephone number, also one that is split
+// by the separators that a code may have. It tries every row of neighbouring
+// digit groups. An identifier that only happens to read as a number is refused
+// too, so the format of a partner's identifiers must be agreed.
 func phoneLike(s string) bool {
-	return slices.ContainsFunc(append(digits.FindAllString(s, -1), s), func(part string) bool {
-		_, err := pii.ParsePhone(part)
-		return err == nil || national.MatchString(part)
-	})
+	for _, part := range numeric.FindAllString(s, -1) {
+		groups := digits.FindAllString(part, -1)
+		for i := range groups {
+			row := ""
+			for _, g := range groups[i:] {
+				row += g
+				n := strings.TrimPrefix(row, "00") // the international prefix
+				if _, err := pii.ParsePhone(n); err == nil || national.MatchString(n) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func checkCode(field, s string) error {

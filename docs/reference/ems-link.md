@@ -51,6 +51,8 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 - **Sending again.** After no answer, or an answer in the 5xx range, send the same message with the same `message_id`. The first answer is 201 and a repeat is 200. The same ID with other content is 409.
 - **Order.** Messages arrive oldest first. Ignore an incident record whose `revision` is lower than the one you hold. Order ambulance messages by `occurred_at`.
 - **Merged calls.** Two calls about one emergency become one incident. The record that ends has the status `merged` and names the other in `merged_into`. A coordinator can split them again, and the status then goes back to `dispatching`.
+- **Identifiers.** Agree the format of incident IDs and unit names before use. One that reads as a Ugandan telephone number is refused, even if it is not one.
+- **Facilities.** A facility system sees and confirms only the handovers addressed to the facilities that it serves. If the patient goes to another facility, Sauti sends that one its own record.
 - **Errors.** Each error has a `code` that does not change and a `detail` for people. The contract lists the codes.
 - **Versions.** Every message names `schema_version`. While it says `draft`, any field may change.
 

@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"sync"
 	"uuid"
-
-	"sautihealth.com/sauti/internal/incident"
 )
 
 // Page is one read of the feed. Next is the cursor for the read after it.
@@ -17,17 +15,30 @@ type Page struct {
 	Next     string    `json:"next"`
 }
 
-// Feed gives the messages of some types, oldest first. An empty cursor starts
-// at the beginning, and a cursor may be used again.
+// Scope is what one partner may see: some message types and, for handover
+// records, only those addressed to the facilities that it serves.
+type Scope struct {
+	Types      []Type
+	Facilities []string
+}
+
+// sees reports whether m is for this partner. An erasure is judged by the
+// incident that it is about, not here.
+func (s Scope) sees(m Message) bool {
+	return slices.Contains(s.Types, m.Type) && (m.Handover == nil || slices.Contains(s.Facilities, m.Handover.FacilityID))
+}
+
+// Feed gives the messages in a scope, oldest first. An empty cursor starts at
+// the beginning, and a cursor may be used again.
 type Feed interface {
-	After(ctx context.Context, types []Type, cursor string, limit int) (Page, error)
+	After(ctx context.Context, scope Scope, cursor string, limit int) (Page, error)
 }
 
 // Inbox records what a partner sends.
 type Inbox interface {
 	// Record reports false for a message that it already holds. The partner may
-	// only write about an incident that it could read, named by reads.
-	Record(ctx context.Context, partner string, reads []Type, m Message) (recorded bool, err error)
+	// only write about what it could read in its scope.
+	Record(ctx context.Context, partner string, scope Scope, m Message) (recorded bool, err error)
 }
 
 // Sender delivers one message to a partner.
@@ -40,8 +51,9 @@ var (
 	ErrCursor = errors.New("emslink: unknown cursor")
 	// ErrConflict reports a message ID that was used before for other content.
 	ErrConflict = errors.New("emslink: message_id was used for a different message")
-	// ErrUnknownReference reports an incident that was not shared with the partner.
-	ErrUnknownReference = errors.New("emslink: the incident was not shared with this partner")
+	// ErrUnknownReference reports an incident, a request or a handover that was
+	// not shared with the partner.
+	ErrUnknownReference = errors.New("emslink: this was not shared with this partner")
 	// ErrRefused reports a message that the partner will not accept if it is sent again.
 	ErrRefused = errors.New("emslink: the partner refused the message")
 )
@@ -50,9 +62,9 @@ var (
 // the last message that is dealt with. It stops at the first temporary failure,
 // so nothing is lost or overtaken. A refused message goes to refused, because a
 // person must look at it, and does not hold up the others.
-func Deliver(ctx context.Context, feed Feed, types []Type, to Sender, cursor string, refused func(Message, error)) (string, error) {
+func Deliver(ctx context.Context, feed Feed, scope Scope, to Sender, cursor string, refused func(Message, error)) (string, error) {
 	for {
-		page, err := feed.After(ctx, types, cursor, 1)
+		page, err := feed.After(ctx, scope, cursor, 1)
 		if err != nil || len(page.Messages) == 0 {
 			return cursor, err
 		}
@@ -97,7 +109,7 @@ func (j *Journal) Publish(ms ...Message) error {
 }
 
 // After implements Feed. The cursor is a position in the journal.
-func (j *Journal) After(_ context.Context, types []Type, cursor string, limit int) (Page, error) {
+func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int) (Page, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	pos := 0
@@ -110,7 +122,7 @@ func (j *Journal) After(_ context.Context, types []Type, cursor string, limit in
 	}
 	page := Page{Messages: []Message{}}
 	for ; pos < len(j.out) && len(page.Messages) < limit; pos++ {
-		if slices.Contains(types, j.out[pos].Type) {
+		if j.visible(scope, j.out[pos]) {
 			page.Messages = append(page.Messages, j.out[pos])
 		}
 	}
@@ -119,14 +131,14 @@ func (j *Journal) After(_ context.Context, types []Type, cursor string, limit in
 }
 
 // Record implements Inbox.
-func (j *Journal) Record(_ context.Context, partner string, reads []Type, m Message) (bool, error) {
+func (j *Journal) Record(_ context.Context, partner string, scope Scope, m Message) (bool, error) {
 	encoded, err := Encode(m)
 	if err != nil {
 		return false, err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.shared(m.Reference, reads) {
+	if !j.answers(scope, m) {
 		return false, ErrUnknownReference
 	}
 	if prev, dup := j.received[m.ID]; dup {
@@ -143,9 +155,29 @@ func (j *Journal) Record(_ context.Context, partner string, reads []Type, m Mess
 	return true, nil
 }
 
-func (j *Journal) shared(ref incident.Reference, reads []Type) bool {
-	return slices.ContainsFunc(j.out, func(m Message) bool {
-		return m.Reference == ref && slices.Contains(reads, m.Type)
+// visible adds to Scope.sees that a partner hears of an erasure only if it was
+// sent something about that incident.
+func (j *Journal) visible(scope Scope, m Message) bool {
+	return scope.sees(m) && (m.Type != ErasureRequested || slices.ContainsFunc(j.out, func(o Message) bool {
+		return o.Reference == m.Reference && o.Type != ErasureRequested && scope.sees(o)
+	}))
+}
+
+// answers reports whether m is about something that was shared in this scope:
+// a request for the status that names it, the facility's own handover for a
+// confirmation, and otherwise the incident.
+func (j *Journal) answers(scope Scope, m Message) bool {
+	return slices.ContainsFunc(j.out, func(o Message) bool {
+		if o.Reference != m.Reference || !j.visible(scope, o) {
+			return false
+		}
+		switch {
+		case m.Confirmation != nil:
+			return o.Handover != nil && o.Handover.FacilityID == m.Confirmation.FacilityID
+		case m.Ambulance != nil && m.Ambulance.RequestID != nil:
+			return o.AmbulanceRequest != nil && o.AmbulanceRequest.RequestID == *m.Ambulance.RequestID
+		}
+		return true
 	})
 }
 
