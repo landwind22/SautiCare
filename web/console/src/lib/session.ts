@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { lastActivity } from "./activity";
 import { type AuthSession, fetchSession } from "./auth";
 
 /** How long before sign-out staff are warned. WCAG 2.2 SC 2.2.1 asks for at least 20 s. */
@@ -14,9 +15,14 @@ export interface SessionWarning {
   extendable: boolean;
 }
 
-function deadline(session: AuthSession): SessionWarning | null {
-  const hard = Date.parse(session.expires_at ?? "");
-  const idle = Date.parse(session.idle_expires_at ?? "");
+/** Times as the server gave them. A time that it left out is NaN. */
+interface Known {
+  hard: number;
+  idle: number;
+  clockAheadMs: number;
+}
+
+function firstEnd(hard: number, idle: number): SessionWarning | null {
   const known = [hard, idle].filter(Number.isFinite);
   if (known.length === 0) return null;
   const at = Math.min(...known);
@@ -46,6 +52,9 @@ export function useSessionGuard(
     if (!authenticated) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let started = 0;
+    let known: Known | null = null;
+    let longestIdleMs = 0;
 
     const wait = (ms: number) => {
       clearTimeout(timer);
@@ -59,26 +68,44 @@ export function useSessionGuard(
       timer = setTimeout(tick, Math.min(ms, TICK_MS));
     };
     const check = async () => {
-      let latest: AuthSession;
-      try {
-        latest = await fetchSession();
-      } catch {
-        // Offline is not signed out. The stale-data alert covers the lost connection.
-        if (active) wait(RETRY_MS);
-        return;
-      }
-      if (!active) return;
-      const next = latest.authenticated ? deadline(latest) : null;
-      if (!latest.authenticated) {
+      started += 1;
+      const thisCheck = started;
+      // A lost connection or a server fault is not a sign-out, and leaves this null.
+      const latest = await fetchSession().catch(() => null);
+      // A later check has the newer answer, for example after the session was extended.
+      if (!active || thisCheck !== started) return;
+      if (latest && !latest.authenticated) {
         expiredRef.current();
         return;
       }
-      if (!next) return;
+      if (latest) {
+        known = {
+          hard: Date.parse(latest.expires_at ?? ""),
+          idle: Date.parse(latest.idle_expires_at ?? ""),
+          clockAheadMs: latest.clock_ahead_ms ?? 0,
+        };
+      }
+      if (!known) {
+        wait(RETRY_MS);
+        return;
+      }
       // Measured on the server's clock: a wrong one here would warn for hours, or never.
-      const left = next.endsAt.getTime() - (Date.now() - (latest.clock_ahead_ms ?? 0));
+      const now = Date.now() - known.clockAheadMs;
+      let idle = known.idle;
+      if (latest) longestIdleMs = Math.max(longestIdleMs, idle - now || 0);
+      // Nobody can ask the server, but calls that it answered since have moved the end.
+      else idle = Math.max(idle, lastActivity() - known.clockAheadMs + longestIdleMs);
+      const next = firstEnd(known.hard, idle);
+      if (!next) return;
+      const left = next.endsAt.getTime() - now;
+      if (!latest && left <= 0) {
+        // The server cannot say so, but the time is up, so the board must not stay in view.
+        expiredRef.current();
+        return;
+      }
       if (left > WARN_BEFORE_MS) {
         setWarning(null);
-        wait(left - WARN_BEFORE_MS);
+        wait(latest ? left - WARN_BEFORE_MS : RETRY_MS);
       } else {
         setWarning(next);
         wait(left > 0 ? Math.min(left + 1_000, RETRY_MS) : RETRY_MS);

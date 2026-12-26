@@ -82,10 +82,14 @@ export function canViewBreaches(role: ConsoleRole | undefined): boolean {
   return role === "coordinator" || role === "dpo" || role === "medical_director";
 }
 
+const SESSION_CHECK_TIMEOUT_MS = 15_000;
+
 export async function fetchSession(): Promise<AuthSession> {
   const res = await fetch("/auth/session", {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
+    // A request that hangs would also hold back the next check and its warning.
+    signal: AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS),
   });
   // Only an answer about the session can end it. A server fault says nothing about it.
   if (res.status >= 500) throw new Error(`Session check failed (${res.status})`);

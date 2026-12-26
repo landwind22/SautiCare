@@ -1,18 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GetGazetteerResponse } from "../../gen/sauti/v1/console_pb";
+import { fitAxis } from "./fit";
 import { FACILITY_OFF, FACILITY_ON, MARKER_PATHS, type PlacedIncident } from "./markers";
 
 const DEFAULT_WIDTH = 720;
 const PAD = 40;
 const GRID_STEPS = [0, 1, 2, 3, 4, 5];
-
-function axis(values: number[]): { min: number; span: number } {
-  if (values.length === 0) return { min: 0, span: 10 };
-  const low = Math.min(...values);
-  const high = Math.max(...values);
-  const margin = Math.max(1, Math.ceil((high - low) * 0.15));
-  return { min: low - margin, span: high - low + margin * 2 };
-}
 
 /** One drawing unit is one CSS pixel at any width, so markers stay legible on a phone. */
 function useWidth() {
@@ -42,17 +35,38 @@ export function SchematicMap({
   const wards = gazetteer?.wards ?? [];
   const facilities = gazetteer?.facilities ?? [];
 
-  const { cols, rows } = useMemo(() => {
+  const { toX, toY } = useMemo(() => {
     const points = [
-      ...(gazetteer?.wards ?? []).map((w) => [w.centreCol, w.centreRow] as const),
-      ...(gazetteer?.facilities ?? []).map((f) => [f.zoneCol, f.zoneRow] as const),
-      ...incidents.map((p) => [p.incident.zoneCol, p.incident.zoneRow] as const),
+      ...(gazetteer?.wards ?? []).map((w) => ({
+        col: w.centreCol,
+        row: w.centreRow,
+        dx: 0,
+        dy: 0,
+      })),
+      ...(gazetteer?.facilities ?? []).map((f) => ({
+        col: f.zoneCol,
+        row: f.zoneRow,
+        dx: 0,
+        dy: 0,
+      })),
+      ...incidents.map(({ incident, dx, dy }) => ({
+        col: incident.zoneCol,
+        row: incident.zoneRow,
+        dx,
+        dy,
+      })),
     ];
-    return { cols: axis(points.map(([c]) => c)), rows: axis(points.map(([, r]) => r)) };
-  }, [gazetteer, incidents]);
-
-  const toX = (col: number) => PAD + ((col - cols.min) / cols.span) * (width - PAD * 2);
-  const toY = (row: number) => height - PAD - ((row - rows.min) / rows.span) * (height - PAD * 2);
+    const across = fitAxis(
+      points.map((p) => ({ at: p.col, offset: p.dx })),
+      width,
+    );
+    // Rows count northwards and pixels count down.
+    const down = fitAxis(
+      points.map((p) => ({ at: -p.row, offset: p.dy })),
+      height,
+    );
+    return { toX: across, toY: (row: number, dy = 0) => down(-row, dy) };
+  }, [gazetteer, incidents, width, height]);
 
   return (
     <div ref={ref} className="relative overflow-hidden rounded-lg border border-line bg-map">
@@ -95,7 +109,7 @@ export function SchematicMap({
           <path
             key={incident.id}
             d={MARKER_PATHS[meta.markerShape]}
-            transform={`translate(${toX(incident.zoneCol) + dx} ${toY(incident.zoneRow) + dy})`}
+            transform={`translate(${toX(incident.zoneCol, dx)} ${toY(incident.zoneRow, dy)})`}
             strokeWidth="2"
             className={`${meta.markerClass} stroke-panel`}
           />

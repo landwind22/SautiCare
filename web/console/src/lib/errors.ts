@@ -7,7 +7,7 @@ export interface ActionError {
 }
 
 const UNCONFIRMED =
-  "The server did not confirm this, so it may or may not have been recorded. Refresh and check the record before you try again.";
+  "It may or may not have been recorded. Refresh and check the record before you try again.";
 
 function sentence(text: string): string {
   const t = text.trim();
@@ -63,6 +63,9 @@ export function describeActionError(
     case Code.NotFound:
       return { message: `${failed} ${detail}`, stepUp: false };
     default:
-      return { message: [failed, detail, unconfirmed].filter(Boolean).join(" "), stepUp: false };
+      return {
+        message: [`${action} was not confirmed.`, detail, unconfirmed].filter(Boolean).join(" "),
+        stepUp: false,
+      };
   }
 }

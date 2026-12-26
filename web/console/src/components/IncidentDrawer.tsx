@@ -105,10 +105,12 @@ function SplitForm({
   onSplit: (memberId: string, expectedMergeSeq: bigint) => void;
 }) {
   const members = mergedMembers(detail);
-  const [memberId, setMemberId] = useState(members[0] ?? "");
-  const [mergeSeq, setMergeSeq] = useState("");
+  const [draft, setDraft] = useState({ memberId: members[0] ?? "", mergeSeq: "" });
   const mergeSeqField = useFieldError();
-  const selected = members.includes(memberId) ? memberId : (members[0] ?? "");
+  // The number belongs to one call, so it goes when that call is no longer merged.
+  const { memberId: selected, mergeSeq } = members.includes(draft.memberId)
+    ? draft
+    : { memberId: members[0] ?? "", mergeSeq: "" };
   const nameOf = (id: string) =>
     incidents.find((i) => i.id === id)?.reference ?? `Incident …${shortId(id)}`;
   const options = members.map((id) => ({ value: id, label: nameOf(id) }));
@@ -120,7 +122,7 @@ function SplitForm({
         label="Merged call to split out"
         options={options}
         value={selected}
-        onChange={setMemberId}
+        onChange={(memberId) => setDraft({ memberId, mergeSeq })}
         className="flex-1 basis-48"
       />
       <TextField
@@ -129,7 +131,7 @@ function SplitForm({
         value={mergeSeq}
         ref={mergeSeqField.ref}
         error={mergeSeqField.error}
-        onChange={(e) => setMergeSeq(e.target.value)}
+        onChange={(e) => setDraft({ memberId: selected, mergeSeq: e.target.value })}
         className="flex-1 basis-40"
       />
       <ConfirmButton
@@ -374,8 +376,6 @@ export function IncidentDrawer({
             {canControlDispatch(role) && mergedMembers(detail).length > 0 ? (
               <Section title="Split wrongly merged call">
                 <SplitForm
-                  // A finished split starts the form again, so its number is not reused.
-                  key={mergedMembers(detail).join()}
                   reference={inc.reference}
                   detail={detail}
                   incidents={incidents}

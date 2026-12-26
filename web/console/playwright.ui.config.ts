@@ -2,6 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 const PORT = 4181;
 const TILES_PORT = 4182;
+// Node 22 before 22.18 runs TypeScript only when asked to.
+const STRIP_TYPES = "--experimental-strip-types";
 
 // UI checks against tests/ui/mock-api.ts: the built console under the production CSP,
 // with fixtures. No database or console-api is needed.
@@ -34,13 +36,12 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "node tests/ui/mock-api.ts",
+      command: `node ${STRIP_TYPES} tests/ui/mock-api.ts`,
       env: { MOCK_PORT: String(PORT) },
       url: `http://127.0.0.1:${PORT}`,
     },
     {
-      command:
-        "pnpm exec vite build --outDir test-results/dist-tiles --emptyOutDir && node tests/ui/mock-api.ts",
+      command: `pnpm exec vite build --outDir test-results/dist-tiles --emptyOutDir && node ${STRIP_TYPES} tests/ui/mock-api.ts`,
       env: {
         MOCK_PORT: String(TILES_PORT),
         MOCK_DIST: "test-results/dist-tiles",

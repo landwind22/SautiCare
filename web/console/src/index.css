@@ -402,7 +402,7 @@ button,
     content: attr(data-label);
     display: block;
     color: var(--color-muted);
-    font-size: 0.875rem;
+    font-size: var(--font-body);
     font-weight: 600;
   }
 

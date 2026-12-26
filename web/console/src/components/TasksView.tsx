@@ -84,8 +84,8 @@ export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }:
       </Notice>
 
       {/* One request fills every panel, so they appear together and none pushes another
-          down. After a first failure the forms appear without waiting for a retry. */}
-      {query.isLoading && query.failureCount === 0 ? (
+          down. After a first failure the forms appear, and stay through later tries. */}
+      {!query.isFetched && query.failureCount === 0 ? (
         <Empty>Loading tasks…</Empty>
       ) : (
         <>

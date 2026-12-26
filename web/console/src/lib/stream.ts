@@ -1,8 +1,8 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "./activity";
 import { consoleClient } from "./client";
-import { UNATTENDED } from "./useFollowedQuery";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
 

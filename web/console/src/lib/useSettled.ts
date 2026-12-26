@@ -6,12 +6,14 @@ const SAMPLE_MS = 250;
 
 /** False until `key` has stayed the same for `ms`. An empty key is always settled. */
 export function useSettled(key: string, ms: number): boolean {
-  const [settled, setSettled] = useState("");
+  const [state, setState] = useState({ key, settled: false });
+  // Set while rendering, so that a key which goes and comes back starts again.
+  if (state.key !== key) setState({ key, settled: false });
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(key), ms);
+    const timer = setTimeout(() => setState({ key, settled: true }), ms);
     return () => clearTimeout(timer);
   }, [key, ms]);
-  return key === "" || settled === key;
+  return key === "" || (state.key === key && state.settled);
 }
 
 /**

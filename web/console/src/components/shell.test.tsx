@@ -9,11 +9,13 @@ import {
   IncidentDetailSchema,
   IncidentSummarySchema,
 } from "../gen/sauti/v1/console_pb";
+import { noteAnswer } from "../lib/activity";
 import type { AuthSession } from "../lib/auth";
 import { useSessionGuard, WARN_BEFORE_MS } from "../lib/session";
 import { Dialog } from "../ui/Dialog";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { mergedMembers } from "./IncidentDrawer";
+import { fitAxis } from "./map/fit";
 import { placeIncidents } from "./map/markers";
 import { Shell } from "./Shell";
 
@@ -211,6 +213,44 @@ describe("useSessionGuard", () => {
     expect(expired).toHaveBeenCalled();
   });
 
+  describe("while the server cannot confirm the session", () => {
+    const fault = async () => new Response("unavailable", { status: 503 });
+
+    it("still warns, and hides the board when the last known end has passed", async () => {
+      await advance(2 * MINUTE);
+      vi.mocked(fetch).mockImplementation(fault);
+      await advance(24 * MINUTE);
+      expect(guard.warning).toMatchObject({ extendable: true });
+      expect(expired).not.toHaveBeenCalled();
+      await advance(5 * MINUTE);
+      expect(expired).toHaveBeenCalled();
+    });
+
+    it("keeps an active coordinator signed in past an end that their work has moved", async () => {
+      await advance(20 * MINUTE);
+      noteAnswer("/GetIncident", undefined, true);
+      vi.mocked(fetch).mockImplementation(fault);
+      noteAnswer("/WatchBoard", undefined, true);
+      await advance(25 * MINUTE);
+      expect(expired).not.toHaveBeenCalled();
+      await advance(6 * MINUTE);
+      expect(expired).toHaveBeenCalled();
+    });
+  });
+
+  it("ignores an old check that answers after the session was extended", async () => {
+    await advance(24 * MINUTE);
+    const old = JSON.stringify(served);
+    let answer: () => void = () => {};
+    vi.mocked(fetch).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(new Response(old)))),
+    );
+    await advance(2 * MINUTE);
+    await act(async () => guard.extend());
+    await act(async () => answer());
+    expect(guard.warning).toBeNull();
+  });
+
   it("says that the end of the session cannot be put off", async () => {
     served = { ...served, expires_at: at(28 * MINUTE), idle_expires_at: at(40 * MINUTE) };
     await advance(26 * MINUTE);
@@ -246,6 +286,30 @@ describe("safe display of incidents", () => {
     expect(container.textContent).toContain("Incident queue");
     expect(container.textContent).toContain("Zone map paused");
     vi.mocked(console.error).mockRestore();
+  });
+
+  it("keeps every marker in the grid, however many share a cell", () => {
+    const incident = (zoneCol: number, zoneRow: number, i: number) =>
+      create(IncidentSummarySchema, {
+        id: `${zoneCol}-${i}`,
+        severity: "red",
+        hasZone: true,
+        zoneCol,
+        zoneRow,
+      });
+    for (const crowd of [1, 28, 150]) {
+      const crowded = Array.from({ length: crowd }, (_, i) => incident(910, 80, i));
+      const placed = placeIncidents([incident(900, 90, 0), ...crowded], []);
+      for (const [size, marks] of [
+        [320, placed.map((p) => ({ at: p.incident.zoneCol, offset: p.dx }))],
+        [280, placed.map((p) => ({ at: -p.incident.zoneRow, offset: p.dy }))],
+      ] as const) {
+        const place = fitAxis(marks, size);
+        const pixels = marks.map((m) => place(m.at, m.offset));
+        expect(Math.min(...pixels)).toBeGreaterThan(10);
+        expect(Math.max(...pixels)).toBeLessThan(size - 10);
+      }
+    }
   });
 
   it("draws red last and never two markers of one cell in the same place", () => {

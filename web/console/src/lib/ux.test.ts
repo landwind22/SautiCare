@@ -25,6 +25,7 @@ describe("describeActionError", () => {
     for (const code of [Code.Unavailable, Code.DeadlineExceeded, Code.Unknown, Code.Internal]) {
       const { message } = describeCode(code, "store unavailable");
       expect(message).toContain("may or may not have been recorded");
+      expect(message).not.toContain("failed");
       expect(message).toContain("Store unavailable.");
     }
   });
@@ -37,7 +38,7 @@ describe("describeActionError", () => {
       "See the log.",
     );
     expect(message).toBe(
-      "Reveal failed. Unable to decrypt caller phone after logging reveal attempt. See the log.",
+      "Reveal was not confirmed. Unable to decrypt caller phone after logging reveal attempt. See the log.",
     );
   });
 
@@ -77,6 +78,10 @@ describe("identifiers", () => {
 });
 
 describe("labels", () => {
+  it("reads a code that every object inherits as a word", () => {
+    expect(labelFor("constructor")).toBe("Constructor");
+  });
+
   it("reads as words and keeps acronyms", () => {
     expect(labelFor("guardian_permission")).toBe("Guardian permission");
     expect(labelInline("notified_authority")).toBe("notified authority");

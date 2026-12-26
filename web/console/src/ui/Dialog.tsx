@@ -22,7 +22,11 @@ const LAYOUTS = {
  * Alerts that must stay visible and usable over a dialog. A modal dialog makes the page
  * behind it inert, so an alert that only the page shows can be neither read nor pressed.
  */
-export const DialogAlerts = createContext<ReactNode>(null);
+export const DialogAlerts = createContext<{
+  all: ReactNode;
+  /** The sign-out warning alone. A confirmation is one short decision, but it can expire. */
+  session: ReactNode;
+}>({ all: null, session: null });
 
 interface DialogProps {
   title: ReactNode;
@@ -83,11 +87,10 @@ export function Dialog({
       className={`bg-panel p-0 text-ink ${LAYOUTS[layout]}`}
     >
       <div className="flex h-full max-h-[inherit] min-h-0 flex-col">
-        {/* A confirmation is one short decision, so it stays free of other messages. */}
-        {role === "alertdialog" ? null : (
-          // On a short screen the alerts scroll, so that they leave room for the work.
-          <div className="max-h-[40dvh] shrink-0 overflow-y-auto">{alerts}</div>
-        )}
+        {/* On a short screen the alerts scroll, so that they leave room for the work. */}
+        <div className="max-h-[40dvh] shrink-0 overflow-y-auto">
+          {role === "alertdialog" ? alerts.session : alerts.all}
+        </div>
         <div className="console-card flex items-start justify-between gap-3 border-b border-line">
           <div className="min-w-0">
             <h2 id={titleId} className="flex flex-wrap items-center gap-2 text-lg font-bold">

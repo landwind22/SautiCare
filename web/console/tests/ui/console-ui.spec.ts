@@ -128,7 +128,7 @@ test("a press never acknowledges the escalation that has moved under it", async 
 
   // The failure message must not push another card under a second try.
   await press();
-  await expect(page.getByText(/^Acknowledge 101-204-7711 failed/)).toBeVisible();
+  await expect(page.getByText(/^Acknowledge 101-204-7711 was not confirmed/)).toBeVisible();
   await page.waitForTimeout(900);
   await press();
   await expect.poll(() => sent.length).toBe(2);
@@ -192,6 +192,8 @@ test("the queue shows every field of an incident on a phone", async ({
     expect(box, String(text)).not.toBeNull();
     expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(320);
   }
+  const label = row.locator("[data-label]").first();
+  expect(await label.evaluate((el) => getComputedStyle(el, "::before").fontSize)).toBe("16px");
 });
 
 test("sections have addresses, titles and a focus target", async ({ page, context, baseURL }) => {
@@ -341,6 +343,11 @@ test("the sign-out warning can be read and answered while a drawer covers the pa
   const drawer = page.getByRole("dialog", { name: /Incident details/ });
   const warning = drawer.getByRole("alert").filter({ hasText: "You will be signed out at" });
   await expect(warning).toBeInViewport();
+  await drawer.getByRole("button", { name: "Close incident", exact: true }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question.getByRole("button", { name: "Go back" })).toBeFocused();
+  await expect(question.getByRole("button", { name: "Stay signed in" })).toBeInViewport();
+  await page.keyboard.press("Escape");
   await warning.getByRole("button", { name: "Stay signed in" }).click();
   await expect(warning).toHaveCount(0);
   await expect(drawer).toBeVisible();

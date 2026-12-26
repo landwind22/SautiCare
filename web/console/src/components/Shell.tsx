@@ -258,6 +258,9 @@ export function Shell({
   const suspended = Boolean(snapshot?.control?.suspended);
   const urgentBar =
     "console-gutter border-b border-t-red bg-red-tint py-2 font-semibold text-t-red";
+  const sessionBar = sessionWarning ? (
+    <SessionBar warning={sessionWarning} onExtend={onExtendSession} />
+  ) : null;
   const standingAlerts = (
     <>
       <StaleBar lastReceivedMs={lastReceivedMs} streamStatus={streamStatus} onRefresh={onRefresh} />
@@ -266,10 +269,10 @@ export function Shell({
           Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}
         </div>
       ) : null}
-      {sessionWarning ? <SessionBar warning={sessionWarning} onExtend={onExtendSession} /> : null}
+      {sessionBar}
     </>
   );
-  const alertsOverDialogs = (
+  const allAlerts = (
     <div className="no-print">
       <div aria-live="assertive" aria-atomic="true">
         {waiting[0] ? (
@@ -420,7 +423,7 @@ export function Shell({
         className="console-gutter console-main mx-auto max-w-[1440px]"
       >
         <h1 className="sr-only">{title}</h1>
-        <DialogAlerts value={alertsOverDialogs}>{children}</DialogAlerts>
+        <DialogAlerts value={{ all: allAlerts, session: sessionBar }}>{children}</DialogAlerts>
       </main>
     </div>
   );

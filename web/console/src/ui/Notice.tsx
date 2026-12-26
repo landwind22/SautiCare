@@ -36,7 +36,12 @@ export function StepUpLink() {
   );
 }
 
-type Outcome = ({ ok: true; message: string } | ({ ok: false } & ActionError)) | null;
+type Outcome =
+  | ({
+      /** New for every result, so that the same words are shown and announced again. */
+      id: number;
+    } & ({ ok: true; message: string } | ({ ok: false } & ActionError)))
+  | null;
 
 export interface OutcomeControls {
   outcome: Outcome;
@@ -48,10 +53,17 @@ export interface OutcomeControls {
 /** The result of the last action. It stays until dismissed or replaced. */
 export function useOutcome(): OutcomeControls {
   const [outcome, setOutcome] = useState<Outcome>(null);
-  const succeed = useCallback((message: string) => setOutcome({ ok: true, message }), []);
+  const succeed = useCallback(
+    (message: string) => setOutcome((prev) => ({ id: (prev?.id ?? 0) + 1, ok: true, message })),
+    [],
+  );
   const fail = useCallback(
     (err: unknown, action: string) =>
-      setOutcome({ ok: false, ...describeActionError(err, action) }),
+      setOutcome((prev) => ({
+        id: (prev?.id ?? 0) + 1,
+        ok: false,
+        ...describeActionError(err, action),
+      })),
     [],
   );
   const clear = useCallback(() => setOutcome(null), []);
@@ -75,14 +87,14 @@ export function OutcomeNotice({
     <div className={`no-print ${outcome ? (docked ? "outcome-dock" : "") : "sr-only"}`}>
       <div role="status">
         {outcome?.ok ? (
-          <Notice tone="success" onDismiss={clear} className={shadow}>
+          <Notice key={outcome.id} tone="success" onDismiss={clear} className={shadow}>
             <p className="font-semibold">{outcome.message}</p>
           </Notice>
         ) : null}
       </div>
       <div role="alert">
         {outcome && !outcome.ok ? (
-          <Notice tone="danger" onDismiss={clear} className={shadow}>
+          <Notice key={outcome.id} tone="danger" onDismiss={clear} className={shadow}>
             <p className="font-semibold">{outcome.message}</p>
             {outcome.stepUp ? <StepUpLink /> : null}
           </Notice>

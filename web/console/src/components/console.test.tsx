@@ -18,8 +18,10 @@ import {
   RevealReason,
   TaskCountsSchema,
 } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "../lib/activity";
 import type { ConsoleRole } from "../lib/auth";
-import { UNATTENDED } from "../lib/useFollowedQuery";
+import { SETTLE_MS, useSettled } from "../lib/useSettled";
+import { type OutcomeControls, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { AuditView } from "./AuditView";
 import { BoardView } from "./BoardView";
 import { FacilityMap } from "./FacilityMap";
@@ -63,6 +65,17 @@ vi.mock("../lib/client", () => ({
     splitIncident: mocks.splitIncident,
   },
 }));
+
+function SettledProbe(props: { value: string; report: (settled: boolean) => void }) {
+  props.report(useSettled(props.value, SETTLE_MS));
+  return null;
+}
+
+function OutcomeProbe({ report }: { report: (outcome: OutcomeControls) => void }) {
+  const outcome = useOutcome();
+  report(outcome);
+  return <OutcomeNotice controls={outcome} />;
+}
 
 function installDialogPolyfill() {
   if (!HTMLDialogElement.prototype.showModal) {
@@ -426,6 +439,105 @@ describe("Console component safety & workflow guarantees", () => {
     expect(container.textContent).not.toContain("No active incidents are waiting");
     expect(container.textContent).toContain("SD-3");
     expect(mocks.listTasks).toHaveBeenLastCalledWith({}, UNATTENDED);
+  });
+
+  it("a half-filled task form survives reloads that keep failing", async () => {
+    vi.useFakeTimers();
+    mocks.listTasks.mockRejectedValue(new ConnectError("store unavailable", Code.Unavailable));
+    const role: ConsoleRole = "coordinator";
+    await act(async () => root.render(withQuery(<TasksView role={role} onMutated={() => {}} />)));
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    await type(labelled(container, "Coded summary"), "BR-2026-009");
+    let answer: (reason: Error) => void = () => {};
+    mocks.listTasks.mockImplementation(() => new Promise((_, reject) => (answer = reject)));
+    await act(async () => vi.advanceTimersByTimeAsync(31_000));
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2);
+    expect(labelled(container, "Coded summary")?.value).toBe("BR-2026-009");
+    expect(container.textContent).toContain("Unable to load location callback queue.");
+    await act(async () => answer(new Error("still down")));
+    expect(labelled(container, "Coded summary")?.value).toBe("BR-2026-009");
+  });
+
+  it("an escalation list that changes and changes back starts the wait again", async () => {
+    vi.useFakeTimers();
+    let settled = true;
+    const report = (now: boolean) => {
+      settled = now;
+    };
+    const show = (value: string) =>
+      act(async () => root.render(<SettledProbe value={value} report={report} />));
+    await show("A");
+    await act(async () => vi.advanceTimersByTimeAsync(SETTLE_MS));
+    expect(settled).toBe(true);
+    await show("A,B");
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    await show("A");
+    expect(settled).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(SETTLE_MS));
+    expect(settled).toBe(true);
+  });
+
+  it("announces a second result that has the same words as the first", async () => {
+    let outcome: OutcomeControls | undefined;
+    const report = (now: OutcomeControls) => {
+      outcome = now;
+    };
+    await act(async () => root.render(<OutcomeProbe report={report} />));
+    const shown = () => container.querySelector("[role=status] p");
+    await act(async () => outcome?.succeed("Saved."));
+    const first = shown();
+    await act(async () => outcome?.succeed("Saved."));
+    expect(shown()?.textContent).toBe("Saved.");
+    expect(shown()).not.toBe(first);
+  });
+
+  it("IncidentDrawer keeps a split that is being filled in when another call is merged", async () => {
+    const incident = (version: bigint) =>
+      create(IncidentSummarySchema, { id: "i", reference: "SD-7", state: "dispatching", version });
+    const detail = (version: bigint, members: string[]) => ({
+      detail: create(IncidentDetailSchema, {
+        incident: incident(version),
+        events: members.map((from, i) => ({
+          seq: BigInt(i + 1),
+          type: "incident.merge_absorbed",
+          payloadJson: JSON.stringify({ from }),
+        })),
+      }),
+    });
+    const [a, b, c] = ["call-aaaa1111", "call-bbbb2222", "call-cccc3333"] as const;
+    mocks.getIncident
+      .mockResolvedValueOnce(detail(1n, [a, b]))
+      .mockResolvedValueOnce(detail(2n, [a, b, c]))
+      .mockResolvedValue(detail(3n, [a, c]));
+    const client = new QueryClient();
+    const role: ConsoleRole = "coordinator";
+    const show = async (version: bigint) => {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <IncidentDrawer
+              incidentId="i"
+              role={role}
+              incidents={[incident(version)]}
+              onClose={() => {}}
+              onMutated={() => {}}
+            />
+          </QueryClientProvider>,
+        ),
+      );
+      await flush();
+    };
+    const call = () => container.querySelector("select")?.value;
+    const number = () => labelled(container, "incident.merged")?.value;
+
+    await show(1n);
+    await choose(container.querySelector("select"), b);
+    await type(labelled(container, "incident.merged"), "4");
+    await show(2n);
+    expect([call(), number()]).toEqual([b, "4"]);
+    // Someone else split that call, so its number must not go with another one.
+    await show(3n);
+    expect([call(), number()]).toEqual([a, ""]);
   });
 
   it("IncidentDrawer names the call before a split and starts the form again after it", async () => {

@@ -22,7 +22,8 @@ const LABELS: Record<string, string> = {
 };
 
 export function labelFor(code: string): string {
-  const known = LABELS[code];
+  // A code may be any word, also one that every object inherits, such as "constructor".
+  const known = Object.hasOwn(LABELS, code) ? LABELS[code] : undefined;
   if (known) return known;
   const words = code.replaceAll("_", " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
