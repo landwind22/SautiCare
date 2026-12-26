@@ -2,7 +2,7 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -491,121 +491,50 @@ describe("Console component safety & workflow guarantees", () => {
     expect(shown()).not.toBe(first);
   });
 
-  it("IncidentDrawer keeps a split that is being filled in when another call is merged", async () => {
-    const incident = (version: bigint) =>
-      create(IncidentSummarySchema, { id: "i", reference: "SD-7", state: "dispatching", version });
-    const detail = (version: bigint, members: string[]) => ({
-      detail: create(IncidentDetailSchema, {
-        incident: incident(version),
-        events: members.map((from, i) => ({
-          seq: BigInt(i + 1),
-          type: "incident.merge_absorbed",
-          payloadJson: JSON.stringify({ from }),
-        })),
-      }),
-    });
+  describe("splitting a merged call out", () => {
     const [a, b, c] = ["call-aaaa1111", "call-bbbb2222", "call-cccc3333"] as const;
-    mocks.getIncident
-      .mockResolvedValueOnce(detail(1n, [a, b]))
-      .mockResolvedValueOnce(detail(2n, [a, b, c]))
-      .mockResolvedValue(detail(3n, [a, c]));
-    const client = new QueryClient();
-    const role: ConsoleRole = "coordinator";
-    const show = async (version: bigint) => {
-      await act(async () =>
-        root.render(
-          <QueryClientProvider client={client}>
-            <IncidentDrawer
-              incidentId="i"
-              role={role}
-              incidents={[incident(version)]}
-              onClose={() => {}}
-              onMutated={() => {}}
-            />
-          </QueryClientProvider>,
-        ),
-      );
-      await flush();
-    };
-    const call = () => container.querySelector("select")?.value;
-    const number = () => labelled(container, "incident.merged")?.value;
+    type Step = ["merge_absorbed" | "split", string];
+    let history: Step[];
+    let client: QueryClient;
 
-    await show(1n);
-    await choose(container.querySelector("select"), b);
-    await type(labelled(container, "incident.merged"), "4");
-    await show(2n);
-    expect([call(), number()]).toEqual([b, "4"]);
-    // Someone else split that call, so its number must not go with another one.
-    await show(3n);
-    expect([call(), number()]).toEqual([a, ""]);
-  });
+    beforeEach(() => {
+      history = [];
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      mocks.getIncident.mockImplementation(async ({ incidentId }: { incidentId: string }) => ({
+        detail: create(IncidentDetailSchema, {
+          incident: survivor(),
+          events: history.flatMap(([type, from], i) => {
+            if (incidentId === "i") {
+              const payloadJson = JSON.stringify({ from });
+              return [{ seq: BigInt(i + 1), type: `incident.${type}`, payloadJson }];
+            }
+            // On the merged call itself, the merge has another number.
+            if (from !== incidentId || type === "split") return [];
+            return [{ seq: BigInt(i + 101), type: "incident.merged" }];
+          }),
+        }),
+      }));
+      mocks.splitIncident.mockResolvedValue({});
+    });
 
-  it("IncidentDrawer names the call before a split and starts the form again after it", async () => {
-    const merged = ["call-aaaa1111", "call-bbbb2222"].map((from, i) => ({
-      seq: BigInt(i + 1),
-      type: "incident.merge_absorbed",
-      payloadJson: JSON.stringify({ from }),
-    }));
-    const incident = create(IncidentSummarySchema, { id: "inc-7", reference: "SD-7" });
-    mocks.getIncident
-      .mockResolvedValueOnce({ detail: create(IncidentDetailSchema, { incident, events: merged }) })
-      .mockResolvedValue({
-        detail: create(IncidentDetailSchema, { incident, events: merged.slice(1) }),
+    const survivor = () =>
+      create(IncidentSummarySchema, {
+        id: "i",
+        reference: "SD-7",
+        state: "dispatching",
+        version: BigInt(history.length),
       });
-    mocks.splitIncident.mockResolvedValue({});
-    const role: ConsoleRole = "coordinator";
-    await act(async () => {
-      root.render(
-        withQuery(
-          <IncidentDrawer
-            incidentId="inc-7"
-            role={role}
-            incidents={[incident]}
-            onClose={() => {}}
-            onMutated={() => {}}
-          />,
-        ),
-      );
-    });
-    await flush();
-    await type(labelled(container, "incident.merged"), "4");
-    await press(button(container, "Split"));
-    const question = container.querySelector('dialog[role="alertdialog"]');
-    expect(question?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
-    await press(button(question ?? container, "Split Incident …aaaa1111"));
-    await flush();
-    expect(mocks.splitIncident.mock.calls).toEqual([
-      [{ survivorId: "inc-7", memberId: "call-aaaa1111", expectedMergeSeq: 4n }],
-    ]);
-    expect(labelled(container, "incident.merged")?.value).toBe("");
-  });
-
-  it("an open question keeps its call when someone else splits that call", async () => {
-    const [a, b] = ["call-aaaa1111", "call-bbbb2222"] as const;
-    const incident = (version: bigint) =>
-      create(IncidentSummarySchema, { id: "i", reference: "SD-7", state: "dispatching", version });
-    const detail = (version: bigint, members: string[]) => ({
-      detail: create(IncidentDetailSchema, {
-        incident: incident(version),
-        events: members.map((from, i) => ({
-          seq: BigInt(i + 1),
-          type: "incident.merge_absorbed",
-          payloadJson: JSON.stringify({ from }),
-        })),
-      }),
-    });
-    mocks.getIncident.mockResolvedValueOnce(detail(1n, [a, b])).mockResolvedValue(detail(2n, [b]));
-    mocks.splitIncident.mockRejectedValue(new ConnectError("not merged", Code.FailedPrecondition));
-    const client = new QueryClient();
-    const role: ConsoleRole = "coordinator";
-    const show = async (version: bigint) => {
+    /** The board and the drawer reach the state after these further steps. */
+    const reach = async (...steps: Step[]) => {
+      history.push(...steps);
+      const role: ConsoleRole = "coordinator";
       await act(async () =>
         root.render(
           <QueryClientProvider client={client}>
             <IncidentDrawer
               incidentId="i"
               role={role}
-              incidents={[incident(version)]}
+              incidents={[survivor()]}
               onClose={() => {}}
               onMutated={() => {}}
             />
@@ -613,19 +542,85 @@ describe("Console component safety & workflow guarantees", () => {
         ),
       );
       await flush();
+      await flush();
     };
+    const choice = () => container.querySelector("select");
     const question = () => container.querySelector('dialog[role="alertdialog"]');
+    const answer = async () => {
+      await press(button(question() ?? container, "Split Incident …aaaa1111"));
+      await flush();
+    };
 
-    await show(1n);
-    await press(button(container, "Split"));
-    expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
-    await show(2n);
-    // The form behind it has moved on to the call that is left.
-    expect(container.querySelector("select")?.value).toBe(b);
-    expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
-    await press(button(question() ?? container, "Split Incident …aaaa1111"));
+    it("names the call, and sends the merge that it undoes", async () => {
+      await reach(["merge_absorbed", a], ["merge_absorbed", b]);
+      await press(button(container, "Split"));
+      expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
+      await answer();
+      expect(mocks.splitIncident.mock.calls).toEqual([
+        [{ survivorId: "i", memberId: a, expectedMergeSeq: 101n }],
+      ]);
+    });
+
+    it("keeps the chosen call when another one is merged, until it is split out", async () => {
+      await reach(["merge_absorbed", a], ["merge_absorbed", b]);
+      await choose(choice(), b);
+      await reach(["merge_absorbed", c]);
+      expect(choice()?.value).toBe(b);
+      await reach(["split", b]);
+      expect(choice()?.value).toBe(a);
+      await reach(["merge_absorbed", b]);
+      expect(choice()?.value).toBe(a);
+    });
+
+    it("an open question keeps its call when someone else splits that call", async () => {
+      await reach(["merge_absorbed", a], ["merge_absorbed", b]);
+      await press(button(container, "Split"));
+      await reach(["split", a]);
+      // The form behind it has moved on to the call that is left.
+      expect(choice()?.value).toBe(b);
+      expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
+      await answer();
+      expect(mocks.splitIncident.mock.calls.map(([sent]) => sent.memberId)).toEqual([a]);
+    });
+
+    it("an open question keeps its merge when the same call is merged again", async () => {
+      await reach(["merge_absorbed", a]);
+      await press(button(container, "Split"));
+      await reach(["split", a], ["merge_absorbed", a]);
+      await answer();
+      // The server refuses this number, because the call is in a later merge now.
+      expect(mocks.splitIncident.mock.calls.map(([sent]) => sent.expectedMergeSeq)).toEqual([101n]);
+      await press(button(container, "Split"));
+      await answer();
+      expect(mocks.splitIncident.mock.lastCall?.[0].expectedMergeSeq).toBe(103n);
+    });
+
+    it("cannot be asked for while the merge is not known", async () => {
+      const load = mocks.getIncident.getMockImplementation();
+      mocks.getIncident.mockImplementation(async (request: { incidentId: string }) => {
+        if (request.incidentId !== "i") throw new ConnectError("down", Code.Unavailable);
+        return load?.(request);
+      });
+      await reach(["merge_absorbed", a]);
+      await press(button(container, "Split"));
+      expect(question()).toBeNull();
+      expect(container.textContent).toContain("Unable to check how this call was merged");
+      mocks.getIncident.mockImplementation(load ?? (async () => ({})));
+      await press(button(container, "Retry"));
+      await flush();
+      await press(button(container, "Split"));
+      expect(question()).not.toBeNull();
+    });
+  });
+
+  it("the task lists say that the device is offline instead of loading for ever", async () => {
+    const online = vi.spyOn(onlineManager, "isOnline").mockReturnValue(false);
+    const role: ConsoleRole = "coordinator";
+    await act(async () => root.render(withQuery(<TasksView role={role} onMutated={() => {}} />)));
     await flush();
-    expect(mocks.splitIncident.mock.calls.map(([sent]) => sent.memberId)).toEqual([a]);
+    expect(container.textContent).toContain("This device is offline.");
+    expect(mocks.listTasks).not.toHaveBeenCalled();
+    online.mockRestore();
   });
 
   it("IncidentDrawer hides Close incident for a read-only observer", async () => {

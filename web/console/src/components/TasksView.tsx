@@ -9,7 +9,7 @@ import { labelFor } from "../lib/labels";
 import { useFollowedQuery } from "../lib/useFollowedQuery";
 import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
-import { Empty } from "../ui/QueryState";
+import { Empty, OFFLINE } from "../ui/QueryState";
 import { IncidentDrawer } from "./IncidentDrawer";
 import { BreachRegister } from "./tasks/BreachRegister";
 import { FollowUps } from "./tasks/FollowUps";
@@ -86,7 +86,7 @@ export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }:
       {/* One request fills every panel, so they appear together and none pushes another
           down. After a first failure the forms appear, and stay through later tries. */}
       {!query.isFetched && query.failureCount === 0 ? (
-        <Empty>Loading tasks…</Empty>
+        <Empty>{query.isPaused ? OFFLINE : "Loading tasks…"}</Empty>
       ) : (
         <>
           <LocationCallbacks query={query} onOpen={setSelectedId} />

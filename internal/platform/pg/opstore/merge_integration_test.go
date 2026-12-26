@@ -351,3 +351,60 @@ func TestSplitAfterARemerge(t *testing.T) {
 		}
 	}
 }
+
+// The console reads the number of a merge from the merged call and sends it with
+// the split, so a call that was split and merged again since stays merged.
+func TestCheckedSplitUndoesOnlyTheMergeItNames(t *testing.T) {
+	c := pgtest.Cluster(t)
+	s, console := storeAs(t, c, "op_intake"), storeAs(t, c, "op_console")
+	ctx := pgtest.Context(t)
+	staff := uuid.NewV7()
+	member, survivor := dispatchedIncident(t, s), dispatchedIncident(t, s)
+	mergeSeq := func() (seq int64) {
+		t.Helper()
+		d, err := console.ConsoleIncidentDetail(ctx, member.IncidentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range d.Events {
+			if ev.Type == incident.EvMerged {
+				seq = max(seq, ev.Seq)
+			}
+		}
+		return seq
+	}
+
+	absorb(t, s, survivor, member)
+	first := mergeSeq()
+	if first == 0 {
+		t.Fatal("the detail of a merged call must show its merge")
+	}
+	if err := console.SplitIncident(ctx, survivor.IncidentID, member.IncidentID, staff); err != nil {
+		t.Fatal(err)
+	}
+	// Not through absorb: its keys are those of the first merge, so nothing would be recorded.
+	for _, again := range []incident.AppendParams{
+		{IncidentID: member.IncidentID, Type: incident.EvMerged, Payload: json.RawMessage(fmt.Sprintf(`{"into":%q}`, survivor.IncidentID))},
+		{IncidentID: survivor.IncidentID, Type: incident.EvMergeAbsorbed, Payload: json.RawMessage(
+			fmt.Sprintf(`{"from":%q,"t1":%q}`, member.IncidentID, member.T1.UTC().Format(time.RFC3339Nano)))},
+	} {
+		again.ActorKind, again.IdemKey = incident.ActorSystem, "again:"+string(again.Type)
+		if _, err := s.Append(ctx, again); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if second := mergeSeq(); second <= first {
+		t.Fatalf("second merge has number %d, want more than %d", second, first)
+	}
+
+	err := console.ConsoleSplitIncidentChecked(ctx, survivor.IncidentID, member.IncidentID, first, staff)
+	if !errors.Is(err, incident.ErrVersionConflict) {
+		t.Fatalf("split with the number of an earlier merge = %v, want ErrVersionConflict", err)
+	}
+	if p, err := s.Projection(ctx, survivor.IncidentID); err != nil || len(p.Absorbed) != 1 {
+		t.Fatalf("a refused split must leave the call merged: %+v %v", p, err)
+	}
+	if err := console.ConsoleSplitIncidentChecked(ctx, survivor.IncidentID, member.IncidentID, mergeSeq(), staff); err != nil {
+		t.Fatalf("split with the number of the present merge: %v", err)
+	}
+}

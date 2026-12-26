@@ -1,7 +1,8 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, Lock, Split } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "../lib/activity";
 import { type ConsoleRole, canControlDispatch, canRevealPhone } from "../lib/auth";
 import { consoleClient } from "../lib/client";
 import { formatEAT } from "../lib/format";
@@ -13,7 +14,7 @@ import { SeverityBadge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
 import { ConfirmButton, Dialog } from "../ui/Dialog";
-import { SelectField, TextField, useFieldError } from "../ui/Field";
+import { SelectField } from "../ui/Field";
 import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { QueryState } from "../ui/QueryState";
 import { RevealDialog } from "./RevealDialog";
@@ -48,16 +49,19 @@ function escalationSummary(payloadJson: string): string {
   return parts.filter(Boolean).join(" · ") || "Unspecified";
 }
 
-/** Calls merged into this incident and not split out since, in timeline order. */
-export function mergedMembers(detail: IncidentDetail): string[] {
-  const members = new Set<string>();
+/**
+ * Calls merged into this incident and not split out since, in timeline order. Each comes with
+ * the number of the event that merged it, which changes when it is split and merged again.
+ */
+export function mergedMembers(detail: IncidentDetail): Map<string, bigint> {
+  const members = new Map<string, bigint>();
   for (const ev of detail.events) {
     const from = payloadText(ev.payloadJson, "from");
     if (!from) continue;
-    if (ev.type === "incident.merge_absorbed") members.add(from);
+    if (ev.type === "incident.merge_absorbed") members.set(from, ev.seq);
     else if (ev.type === "incident.split") members.delete(from);
   }
-  return [...members];
+  return members;
 }
 
 function Facts({ items }: { items: Array<[string, ReactNode]> }) {
@@ -105,51 +109,63 @@ function SplitForm({
   onSplit: (memberId: string, expectedMergeSeq: bigint) => void;
 }) {
   const members = mergedMembers(detail);
-  const [draft, setDraft] = useState({ memberId: members[0] ?? "", mergeSeq: "" });
-  const mergeSeqField = useFieldError();
-  // The number belongs to one call, so it goes when that call is no longer merged.
-  const { memberId: selected, mergeSeq } = members.includes(draft.memberId)
-    ? draft
-    : { memberId: members[0] ?? "", mergeSeq: "" };
+  const [chosen, setChosen] = useState("");
+  // A call that was split out does not come back as the choice when it is merged again.
+  if (chosen && !members.has(chosen)) setChosen("");
+  const selected = members.has(chosen) ? chosen : ([...members.keys()][0] ?? "");
   const nameOf = (id: string) =>
     incidents.find((i) => i.id === id)?.reference ?? `Incident …${shortId(id)}`;
-  const options = members.map((id) => ({ value: id, label: nameOf(id) }));
-  const seq = mergeSeq.trim();
+  const options = [...members.keys()].map((id) => ({ value: id, label: nameOf(id) }));
+
+  // The server refuses the split if the call is in another merge by then. Its number for
+  // the merge is on the merged call, not on this incident.
+  const merge = useQuery({
+    queryKey: ["merge", selected, String(members.get(selected))],
+    queryFn: async () => {
+      const call = await consoleClient.getIncident({ incidentId: selected }, UNATTENDED);
+      const merged = call.detail?.events.filter((ev) => ev.type === "incident.merged") ?? [];
+      const seq = merged.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
+      if (seq === 0n) throw new Error("The call has no merge on record.");
+      return seq;
+    },
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const mergeSeq = merge.data;
 
   return (
-    <div className="flex flex-wrap items-end gap-2">
-      <SelectField
-        label="Merged call to split out"
-        options={options}
-        value={selected}
-        onChange={(memberId) => setDraft({ memberId, mergeSeq })}
-        className="flex-1 basis-48"
-      />
-      <TextField
-        label="Number of its incident.merged event (optional)"
-        inputMode="numeric"
-        value={mergeSeq}
-        ref={mergeSeqField.ref}
-        error={mergeSeqField.error}
-        onChange={(e) => setDraft({ memberId: selected, mergeSeq: e.target.value })}
-        className="flex-1 basis-40"
-      />
-      <ConfirmButton
-        icon={Split}
-        busy={busy}
-        disabled={!selected}
-        ready={() =>
-          mergeSeqField.check(
-            !seq || /^[1-9]\d*$/.test(seq) ? null : "Enter a whole number of 1 or more",
-          )
-        }
-        confirmTitle={`Split ${nameOf(selected)} from ${reference}?`}
-        consequence="It becomes its own incident again. The console cannot merge the two calls afterwards."
-        confirmLabel={`Split ${nameOf(selected)}`}
-        onConfirm={() => onSplit(selected, seq ? BigInt(seq) : 0n)}
-      >
-        Split
-      </ConfirmButton>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <SelectField
+          label="Merged call to split out"
+          options={options}
+          value={selected}
+          onChange={setChosen}
+          className="flex-1 basis-48"
+        />
+        <ConfirmButton
+          icon={Split}
+          busy={busy || !merge.isFetched}
+          disabled={merge.isFetched && mergeSeq === undefined}
+          subject={`${selected}:${mergeSeq}`}
+          confirmTitle={`Split ${nameOf(selected)} from ${reference}?`}
+          consequence="It becomes its own incident again. The console cannot merge the two calls afterwards."
+          confirmLabel={`Split ${nameOf(selected)}`}
+          onConfirm={() => {
+            if (mergeSeq !== undefined) onSplit(selected, mergeSeq);
+          }}
+        >
+          Split
+        </ConfirmButton>
+      </div>
+      {merge.isFetched ? (
+        <QueryState
+          query={merge}
+          loading=""
+          failed="Unable to check how this call was merged, so it cannot be split yet."
+        >
+          {null}
+        </QueryState>
+      ) : null}
     </div>
   );
 }
@@ -373,7 +389,7 @@ export function IncidentDrawer({
               </Section>
             ) : null}
 
-            {canControlDispatch(role) && mergedMembers(detail).length > 0 ? (
+            {canControlDispatch(role) && mergedMembers(detail).size > 0 ? (
               <Section title="Split wrongly merged call">
                 <SplitForm
                   reference={inc.reference}

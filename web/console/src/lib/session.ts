@@ -5,6 +5,8 @@ import { type AuthSession, fetchSession } from "./auth";
 /** How long before sign-out staff are warned. WCAG 2.2 SC 2.2.1 asks for at least 20 s. */
 export const WARN_BEFORE_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
+/** The end is known long before, but a fault, or a sign-out elsewhere, must be noticed. */
+const RECHECK_MS = 5 * 60_000;
 const FIRST_CHECK_MS = 1_000;
 /** One long timer stops while a computer sleeps, so the clock is compared this often. */
 const TICK_MS = 15_000;
@@ -127,7 +129,7 @@ export function useSessionGuard(
       const left = endsAt - now;
       if (left > WARN_BEFORE_MS) {
         setWarning(null);
-        wait(unreachable ? RETRY_MS : left - WARN_BEFORE_MS);
+        wait(unreachable ? RETRY_MS : Math.min(left - WARN_BEFORE_MS, RECHECK_MS));
       } else {
         setWarning({ endsAt: new Date(endsAt), extendable: endsAt !== known.hard, cutOffAt });
         wait(left > 0 ? Math.min(left + 1_000, RETRY_MS) : RETRY_MS);

@@ -160,13 +160,15 @@ interface Question {
 }
 
 interface ConfirmButtonProps extends Omit<ButtonProps, "onClick" | "title">, Question {
+  /** What the answer acts on, when that can change while the title stays the same. */
+  subject?: string;
   /** Checked before the question is asked. Return false when a field needs fixing. */
   ready?: () => boolean;
 }
 
 /**
  * Records reload behind an open dialog. The question may then show newer facts, but it never
- * turns into another question: an answer must go to what the title said when it was asked.
+ * turns into another question: an answer must go to what was asked about.
  */
 
 export function ConfirmButton({
@@ -175,11 +177,12 @@ export function ConfirmButton({
   confirmLabel,
   ready,
   onConfirm,
+  subject = confirmTitle,
   ...button
 }: ConfirmButtonProps) {
-  const [asked, setAsked] = useState<Question | null>(null);
-  const latest = { confirmTitle, consequence, confirmLabel, onConfirm };
-  const question = asked?.confirmTitle === confirmTitle ? latest : asked;
+  const [asked, setAsked] = useState<(Question & { subject: string }) | null>(null);
+  const latest = { subject, confirmTitle, consequence, confirmLabel, onConfirm };
+  const question = asked?.subject === subject ? latest : asked;
   return (
     <>
       <Button

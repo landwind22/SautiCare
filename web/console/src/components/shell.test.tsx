@@ -234,14 +234,14 @@ describe("useSessionGuard", () => {
       await advance(2 * MINUTE);
       const idleEnd = served.idle_expires_at;
       vi.mocked(fetch).mockImplementation(fault);
-      // The first check that fails is the one five minutes before the known end.
       await advance(24 * MINUTE);
       expect(guard.warning?.endsAt.toISOString()).toBe(idleEnd);
-      expect(guard.warning?.cutOffAt?.getTime()).toBeGreaterThan(Date.now() + 28 * MINUTE);
-      await advance(28 * MINUTE);
+      expect(guard.warning?.cutOffAt?.getTime()).toBeGreaterThan(Date.now() + 5 * MINUTE);
+      await advance(6 * MINUTE);
       expect(expired).not.toHaveBeenCalled();
       expect(guard.warning).not.toBeNull();
-      await advance(4 * MINUTE);
+      // Five minutes to notice the fault, the idle period, and two to be sure.
+      await advance(7 * MINUTE);
       expect(expired).toHaveBeenCalled();
     });
 
@@ -492,6 +492,6 @@ describe("safe display of incidents", () => {
         { type: "incident.merge_absorbed", payloadJson: "not json" },
       ],
     });
-    expect(mergedMembers(detail)).toEqual(["b"]);
+    expect([...mergedMembers(detail).keys()]).toEqual(["b"]);
   });
 });

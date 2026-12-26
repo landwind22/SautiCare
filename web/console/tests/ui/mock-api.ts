@@ -180,6 +180,17 @@ const RPC: Record<string, Handler> = {
             actorKind: "system",
             payloadJson: '{"reason":"red_no_acceptance","role":"vht"}',
           },
+          ...([5, 77].includes(n)
+            ? [
+                {
+                  seq: 12n,
+                  type: "incident.merged",
+                  recordedAt: ago(3 * MIN),
+                  actorKind: "system",
+                  payloadJson: JSON.stringify({ into: uuid(0) }),
+                },
+              ]
+            : []),
           // One merged call is in the loaded queue and one is not.
           ...(n === 0
             ? [5, 77].map((member, i) => ({

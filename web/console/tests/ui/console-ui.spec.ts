@@ -386,6 +386,19 @@ test("the sign-out warning can be read and answered while a drawer covers the pa
   await expect(drawer).toBeVisible();
 });
 
+test("a split names the merge that it undoes", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await signIn(context, baseURL);
+  await openView(page, "board");
+  await page.getByRole("table").getByRole("button", { name: "100-204-7710" }).click();
+  const drawer = page.getByRole("dialog", { name: /Incident details/ });
+  await drawer.getByRole("button", { name: "Split", exact: true }).click();
+  const question = page.getByRole("alertdialog", { name: /^Split .+ from 100-204-7710\?$/ });
+  const sent = page.waitForRequest(`${RPC}/SplitIncident`);
+  await question.getByRole("button", { name: /^Split / }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ expectedMergeSeq: "12" });
+});
+
 test("focus stays with the work when the pressed button goes away", async ({
   page,
   context,

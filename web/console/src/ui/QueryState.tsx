@@ -3,8 +3,11 @@ import type { ReactNode } from "react";
 import { Button } from "./Button";
 import { Notice } from "./Notice";
 
+export const OFFLINE = "This device is offline. Waiting for a connection…";
+
 interface QueryLike {
   isFetched: boolean;
+  isPaused: boolean;
   isError: boolean;
   isFetching: boolean;
   data: unknown;
@@ -31,7 +34,7 @@ export function QueryState({
   if (missing && !query.isFetched) {
     return (
       <p role="status" className="py-6 text-center text-muted">
-        {loading}
+        {query.isPaused ? OFFLINE : loading}
       </p>
     );
   }
