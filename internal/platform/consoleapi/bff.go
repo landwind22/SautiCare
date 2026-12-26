@@ -170,7 +170,8 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 	sautiv1connect.RegisterConsoleServiceHandler(connectServer, svc)
 	connecthttp.Mount(rpcMux, connectServer, connecthttp.WithReadMaxBytes(maxRequestBodyBytes))
 	browserMux.Handle("/sauti.v1.ConsoleService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		touch := r.URL.Path != sautiv1connect.ConsoleServiceWatchBoardProcedure
+		touch := r.URL.Path != sautiv1connect.ConsoleServiceWatchBoardProcedure &&
+			r.Header.Get(unattendedHeader) == ""
 		b.requireAuth(touch, rpcMux.ServeHTTP)(w, r)
 	}))
 
@@ -524,6 +525,11 @@ func (b *bff) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// unattendedHeader marks a call that the console made by itself, such as a
+// reload that follows the live board. It does not extend an idle session
+// (ADR-0051). A forged value can only end the caller's own session sooner.
+const unattendedHeader = "Sauti-Unattended"
 
 var (
 	errNoSession = errors.New("consoleapi: no valid session")

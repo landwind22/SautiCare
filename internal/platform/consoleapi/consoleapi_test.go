@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1173,6 +1174,37 @@ func TestStepUpAuthTrustedProxiesAndBackchannelLogout(t *testing.T) {
 	rUntrusted.Header.Set("X-Forwarded-For", "198.51.100.1")
 	if got := clientIP(rUntrusted, nets); got != "203.0.113.77" {
 		t.Fatalf("untrusted remote spoofed clientIP = %q, want 203.0.113.77", got)
+	}
+}
+
+// touchStore records whether each session lookup counted as activity.
+type touchStore struct {
+	*fakeStore
+	touches []bool
+}
+
+func (s *touchStore) ConsoleLookupSession(ctx context.Context, hash []byte, touch bool, idle time.Duration) (opstore.ConsoleSession, bool, error) {
+	s.touches = append(s.touches, touch)
+	return s.fakeStore.ConsoleLookupSession(ctx, hash, touch, idle)
+}
+
+func TestUnattendedCallsDoNotExtendTheSession(t *testing.T) {
+	st := &touchStore{fakeStore: newFakeStore()}
+	h, err := NewHandler(ServerConfig{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unattended := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodPost, sautiv1connect.ConsoleServiceGetIncidentProcedure, strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "sauti_session", Value: "test-tok"})
+		if unattended {
+			req.Header.Set("Sauti-Unattended", "1")
+		}
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if want := []bool{true, false}; !slices.Equal(st.touches, want) {
+		t.Fatalf("touches = %v, want %v", st.touches, want)
 	}
 }
 
