@@ -17,7 +17,7 @@ import { useSettled } from "./lib/useSettled";
 import { Notice } from "./ui/Notice";
 
 const SESSION_ENDED =
-  "Your session ended, so the console signed you out. Sign in again to continue. Dispatch on USSD and voice is unaffected.";
+  "Your session ended, so the console signed you out. Sign in again to continue. Signing out does not stop dispatch.";
 
 const FIRST_BOARD_WAIT_MS = 3_000;
 /** Without a limit, a call that hangs would keep "Stay signed in" busy until sign-out. */

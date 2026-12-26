@@ -117,15 +117,15 @@ function StaleBar({
     <>
       <div role="alert" className="sr-only">
         {stale
-          ? "Live stream unavailable. Board data may be stale. Core USSD and voice dispatch continues unaffected."
+          ? "Live stream unavailable. Board data may be stale. Dispatch runs separately, and this console cannot confirm that it is working."
           : ""}
       </div>
       {stale ? (
         <div className="console-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-t-red bg-red-tint py-2 font-semibold text-t-red">
           <p className="tabular-nums">
             Live stream unavailable: board data may be stale
-            {lastReceivedMs ? ` (last synced ${age}s ago)` : ""}. Core USSD/voice dispatch continues
-            unaffected.
+            {lastReceivedMs ? ` (last synced ${age}s ago)` : ""}. Dispatch runs separately, and this
+            console cannot confirm that it is working.
           </p>
           <Button variant="danger" icon={RefreshCw} onClick={onRefresh}>
             Reconnect now

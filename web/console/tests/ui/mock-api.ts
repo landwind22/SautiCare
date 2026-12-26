@@ -1,6 +1,6 @@
 // Synthetic console-api for UI checks: serves dist/ under the production CSP and
 // answers the ConsoleService RPCs from schema-checked fixtures. No database, no
-// real data. The scenario comes from the `mock_scenario` cookie.
+// real data. The scenario comes from the `mock_scenario` cookie, or from MOCK_SCENARIO.
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
@@ -481,7 +481,7 @@ const server = createServer(async (req, res) => {
   res.setHeader("Content-Security-Policy", CSP);
   const url = new URL(req.url ?? "/", "http://localhost");
   const jar = cookies(req);
-  const scenario = (jar["mock_scenario"] ?? "busy") as Scenario;
+  const scenario = (jar["mock_scenario"] ?? process.env["MOCK_SCENARIO"] ?? "busy") as Scenario;
   const role = jar["mock_role"];
   // Per browser, so tests that run side by side cannot extend each other's session.
   const extended = jar["mock_extended"] === "1";
@@ -493,8 +493,12 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/auth/dev-login") {
     const next = String(JSON.parse((await readBody(req)).toString())["role"]);
-    res.setHeader("Set-Cookie", `mock_role=${next}; Path=/; SameSite=Strict`);
-    return json(res, 200, session(next, scenario, extended));
+    // A new sign-in is a new session, with its own idle time.
+    res.setHeader("Set-Cookie", [
+      `mock_role=${next}; Path=/; SameSite=Strict`,
+      "mock_extended=; Path=/; Max-Age=0",
+    ]);
+    return json(res, 200, session(next, scenario, false));
   }
   if (url.pathname === "/auth/logout") {
     res.setHeader("Set-Cookie", "mock_role=; Path=/; Max-Age=0");

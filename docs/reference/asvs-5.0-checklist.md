@@ -13,7 +13,7 @@ Status values: **evidence** (a named test or gate exists), **partial** (a contro
 | V3.3.1 | Session cookie flags | evidence | `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream` |
 | V4.1.1 | Access control enforced server-side | evidence | Console RBAC matrix; close limited to coordinator and medical director |
 | V6.2.1 | Authentication look-up | partial | Dev authenticator refused in production (`cmd/console-api/main_test.go::TestRunRefusesDevAuthInProduction`) |
-| V7.1.1 | Session timeout | evidence | Console idle timeout (`docs/reference/environment.md`) |
+| V7.1.1 | Session timeout | partial | Idle and fixed limits, and how they compare with NIST SP 800-63B-4: [D-6](open-decisions.md#d-6-how-long-an-unattended-board-stays-in-view). The DPO has not yet accepted them. |
 | V8.2.1 | Least privilege | evidence | Five-store roles (`internal/platform/pg/bootstrap/bootstrap_integration_test.go::TestBootstrapIsolatesStores`) |
 | V11.3.1 | Encryption at rest | partial | Envelope encryption; OpenBao/HSM is P0 (`internal/crypto/crypto_test.go::TestSealOpenRoundTrip`) |
 | V13.2.1 | Outbound allowlist | evidence | `internal/platform/egress/egress_test.go::TestEgressDeniesUnlistedHost` |

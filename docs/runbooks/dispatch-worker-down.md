@@ -59,12 +59,20 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
    ```
 
 ## Mitigation
-1. **First, tell the coordinators** (by voice, ISP §5.6) that automatic dispatch is down. They alert responders by phone from the console's incident list until it is back.
+1. **First, tell the coordinators** (by voice, ISP §5.6) that automatic dispatch is down. They alert responders by phone, from the console's incident list, until it is back. The console shows no responder's number, and where coordinators get the numbers is still open ([P-12](../reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down)). If the store itself is down, there is no list to load: use the steps below.
 2. Restart the worker: `systemctl restart sauti-dispatch-worker@<n>`. The new leader resumes from the store: every recorded fact and every wake is kept. Delivery is at most once ([ADR-0025](../adr/ADR-0025-dispatch-store-and-first-accept-wins.md)): a claimed delivery attempt is never sent again, because the worker cannot know whether the provider took it. So a worker that stopped after claiming an attempt and before calling the provider leaves that responder **without the alert**. The alert lapses at the cascade timeout (90 s) and the next responder is alerted. For each incident in Diagnosis step 7, the coordinators phone the responder or cover the incident by hand until an acceptance (T4) is recorded.
 3. If a configuration change caused a startup refusal, roll the configuration back through the amendment gate. Never hand-edit gated files on a host.
 4. If the operational database failed over, the pool reconnects by itself. Leases expire after 30 s and the work is retried.
 5. If two instances show `sauti_dispatch_leader 1` for more than a minute, one has lost its lock without noticing yet. Restart the instance whose backend does not hold lock 7347004 (Diagnosis step 3).
 6. Never insert or update `op.alerts`, `op.assignments` or `op.dispatch_timers` by hand.
+
+### If the operational store is down
+The console, intake and this worker share the store, so the incident list and the backlog query do not work either. No approved procedure for manual dispatch covers this case yet (P-12), and these steps have not been drilled. They use only what works without the store:
+1. Restore the store first. Patroni failover is automatic (P0).
+2. Tell the coordinators by voice that nobody is being alerted, and that new callers will reach them by phone. USSD tells callers to ring the voice line, and the voice line puts them through to a coordinator ([ivr-controller-down.md](ivr-controller-down.md)).
+3. Keep every open console open. Do not reload it, and do not sign out. It still shows the incidents that it last received, and nothing else does. It signs out by itself at most about 37 minutes after it loses contact. A yellow bar gives the time beforehand.
+4. Write the reference, severity, ward and landmark of each waiting incident on paper, with the time. Write no caller's number. The paper is an incident record, so keep it locked away.
+5. When the store is back, run the backlog query (Diagnosis step 2) and compare it with the paper. The worker resumes by itself. It also alerts responders for an incident that was covered by hand, because it does not know about that.
 
 ## Escalation
 The technical operator lead, by voice, within 15 minutes for SEV-1. The Medical Director is told if any red incident waited more than 3 minutes without an alert.

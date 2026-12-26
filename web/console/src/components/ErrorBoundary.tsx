@@ -32,8 +32,8 @@ export class ErrorBoundary extends Component<Props, State> {
       <div role="alert" className="console-card rounded-xl border border-t-red bg-panel">
         <p className="text-lg font-bold text-ink">{this.props.name} paused</p>
         <p className="mt-2 max-w-[75ch] text-muted">
-          An unexpected rendering issue ({this.state.errorName}) occurred. Operational dispatch on
-          USSD and voice is unaffected.
+          This part of the page could not be shown ({this.state.errorName}). This message does not
+          show whether dispatch is working.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Button

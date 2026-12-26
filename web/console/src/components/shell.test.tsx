@@ -135,7 +135,10 @@ describe("Shell alerts", () => {
     expect(region?.textContent).toBe("");
     await act(async () => vi.advanceTimersByTime(35_000));
     const announced = region?.textContent;
+    const unknown = "this console cannot confirm that it is working";
     expect(announced).toContain("may be stale");
+    expect(announced).toContain(unknown);
+    expect(container.querySelector(".alert-bar p")?.textContent).toContain(unknown);
     expect(container.textContent).toContain("last synced 35s ago");
     await act(async () => vi.advanceTimersByTime(20_000));
     expect(container.textContent).toContain("last synced 55s ago");
@@ -377,6 +380,17 @@ describe("useSessionGuard", () => {
       expect(expired).toHaveBeenCalled();
     });
   });
+
+  // docs/reference/open-decisions.md gives these limits to the DPO for decision D-6.
+  it.each([0.1, 5.1, 15, 24.9, 29.9])(
+    "hides an unwatched board in time when contact is lost %d min after its last use",
+    async (lostAfter) => {
+      await advance(lostAfter * MINUTE);
+      vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+      await advance((Math.min(lostAfter + 37, 62) - lostAfter) * MINUTE);
+      expect(expired).toHaveBeenCalled();
+    },
+  );
 
   it("ignores an old check that answers after the session was extended", async () => {
     await advance(24 * MINUTE);
