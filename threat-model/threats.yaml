@@ -762,24 +762,35 @@ threats:
       - "planned:P0 idle limit or device lock drill, as the DPO decides in D-6"
 
   - id: T-042
-    title: The link with 912 lets personal data out, accepts it in, or lets one partner act as another (ADR-0062)
+    title: The link with 912 lets personal data out, accepts it in, lets one partner act as another, or hides an emergency (ADR-0062)
     stride: Information disclosure
     asset: incident records shared with 912 and with a health facility
     hard_constraints: [1, 5, 6, 12, 14]
     mitigations:
       - The link is not live. cmd/ems-link refuses production, listens on loopback only and reads no Sauti store
-      - Every value is a code, a time, a number or a public place; an unknown field or an identifier that looks like a telephone number is refused in both directions, and an error never repeats the value
-      - TLS 1.3 with certificates on both sides, a list of accepted public keys, separate message types for each partner, and only its own handovers for each facility
+      - Every value is a code, a time, a number or a public place; an unknown field, a telephone number or a national identification number is refused in both directions, and an error or a log line never repeats a value
+      - A person's name cannot be recognised; only the agreed form of each partner's identifiers is accepted
+      - TLS 1.3 with certificates on both sides, known public keys in both directions, separate message types for each partner, and only its own handovers for each facility
+      - Limits for each partner, so that one cannot stall another; a partner taken off the list or an expired certificate is refused from the next request
+      - An incident whose message fails is held back alone; nothing is dropped, and a refused message goes to a person
+      - An erasure removes what the feed held, and nothing about that incident is served or accepted afterwards
       - Outgoing messages go only to a host on the egress allowlist, never through a redirect
       - No dispatch step waits for the link
     verified_by:
       - internal/emslink/message_test.go::TestDecodeRefusesWhatTheContractDoesNotName
+      - internal/emslink/message_test.go::TestOnlyTheAgreedFormOfAnIdentifierPasses
       - internal/emslink/build_test.go::TestNoInternalIdentifierLeavesInAMessage
+      - internal/emslink/delivery_test.go::TestOneIncidentThatFailsDoesNotHoldUpAnother
       - internal/emslink/exchange_test.go::TestAFacilityHasOnlyItsOwnHandovers
+      - internal/emslink/exchange_test.go::TestAnErasureRemovesWhatTheJournalHeld
       - internal/platform/emshttp/emshttp_test.go::TestOnlyAListedCertificateGetsIn
       - internal/platform/emshttp/emshttp_test.go::TestEachPartnerReadsOnlyItsOwnMessages
       - internal/platform/emshttp/emshttp_test.go::TestRefusedMessagesAreNotRecorded
       - internal/platform/emshttp/emshttp_test.go::TestClientReachesOnlyAllowedHTTPSHosts
+      - internal/platform/emshttp/emshttp_test.go::TestThePartnerListCanChangeWhileServing
+      - internal/platform/emshttp/guard_test.go::TestEachPartnerHasItsOwnLimit
+      - internal/platform/emshttp/guard_test.go::TestEachRequestIsCountedAndLoggedWithoutTheIncident
       - cmd/ems-link/main_test.go::TestRunRefusesProduction
-      - cmd/ems-link/main_test.go::TestSandboxStaysOnThisComputer
-      - "planned:P0 partner certificates, a rate limit and hosts in Uganda"
+      - cmd/ems-link/main_test.go::TestNothingListensForOthers
+      - cmd/ems-link/main_test.go::TestTheDeskAnswersOnlyItsOwnPage
+      - "planned:P0 partner certificates and hosts in Uganda, and alerts on a silent partner"

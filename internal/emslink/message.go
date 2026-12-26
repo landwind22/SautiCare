@@ -23,7 +23,7 @@ import (
 )
 
 // SchemaVersion is the contract version that every message names.
-const SchemaVersion = "1.0-draft.1"
+const SchemaVersion = "1.0-draft.2"
 
 // Type names a message. The direction of each is fixed by the contract.
 type Type string
@@ -36,6 +36,7 @@ const (
 	AmbulanceWithdrawn Type = "ambulance.request_withdrawn"
 	ErasureRequested   Type = "incident.erasure_requested"
 	HandoverRecorded   Type = "handover.record"
+	HandoverWithdrawn  Type = "handover.withdrawn"
 
 	IncidentAcknowledged Type = "incident.acknowledged"
 	AmbulanceReported    Type = "ambulance.status"
@@ -66,6 +67,7 @@ type Message struct {
 	Withdrawal       *Withdrawal       `json:"withdrawal,omitzero"`
 	Erasure          *Erasure          `json:"erasure,omitzero"`
 	Handover         *Handover         `json:"handover,omitzero"`
+	NoHandover       *NoHandover       `json:"handover_withdrawal,omitzero"`
 	Acknowledgement  *Acknowledgement  `json:"acknowledgement,omitzero"`
 	Ambulance        *Ambulance        `json:"ambulance,omitzero"`
 	Confirmation     *Confirmation     `json:"confirmation,omitzero"`
@@ -153,17 +155,25 @@ type Handover struct {
 	AgeBand    string            `json:"age_band"`
 }
 
+// NoHandover tells a facility that the patient of an earlier record is not
+// coming to it.
+type NoHandover struct {
+	FacilityID string `json:"facility_id"`
+}
+
 // Acknowledgement says that a person at the 912 desk has seen the incident.
 type Acknowledgement struct {
 	PartnerIncidentID string `json:"partner_incident_id,omitempty"`
 }
 
-// Ambulance is one unit's status, or the refusal of a request.
+// Ambulance is 912's answer to a request, or one unit's status.
 type Ambulance struct {
 	Status            string     `json:"status"`
 	RequestID         *uuid.UUID `json:"request_id,omitzero"`
 	Unit              string     `json:"unit,omitempty"`
 	ExpectedArrivalAt *time.Time `json:"expected_arrival_at,omitzero"`
+	// FacilityID is where the unit takes the patient, once that is known.
+	FacilityID string `json:"facility_id,omitempty"`
 }
 
 // Confirmation says that the facility has taken over the patient.
@@ -183,27 +193,36 @@ var (
 	AgeBands          = []string{"newborn", "under_5", "age_5_17", "age_18_59", "age_60_plus", "unknown"}
 	Qualities         = []string{incident.QualityLandmark, incident.QualityFuzzy, incident.QualityWard}
 	Roles             = []string{"vht", "transporter"}
-	AmbulanceStatuses = []string{"standby", "dispatched", "on_scene", "at_facility", "declined", "cancelled"}
-	ErasureReasons    = []string{"withdrawal", "retention_end"}
+	AmbulanceStatuses = []string{"accepted", "standby", "dispatched", "on_scene", "at_facility", "declined", "cancelled"}
+	ErasureReasons    = []string{"consent_withdrawn", "retention_end"}
+	ReceivingUnits    = []string{"emergency", "maternity", "newborn", "paediatrics", "theatre", "intensive_care", "ward", "other"}
 	// PendingReasons are placeholders. The clinical team and the Ministry set the real codes.
 	PendingReasons = []string{"pending_reason_1", "pending_reason_2"}
 )
 
-// codeText is what a partner may put in an identifier: no spaces, so no sentences.
-var codeText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,31}$`)
+// codeText is the outer form of every identifier: no spaces, so no sentences.
+// It takes every ID that the gazetteer takes.
+var codeText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
 
 var (
-	digits   = regexp.MustCompile(`[0-9]+`)
-	numeric  = regexp.MustCompile(`[0-9._/-]+`)
-	national = regexp.MustCompile(`^7[0-9]{8}$`) // a Ugandan mobile number without its trunk 0
+	digits  = regexp.MustCompile(`[0-9]+`)
+	numeric = regexp.MustCompile(`[0-9._/-]+`)
+	// leadingDate is a year, month and day in front of something else.
+	leadingDate = regexp.MustCompile(`^[._/-]*20[0-9]{2}[._/-]?(0[1-9]|1[0-2])[._/-]?(0[1-9]|[12][0-9]|3[01])[._/-]`)
+	// national is a Ugandan mobile number without its trunk 0, or a number of a
+	// neighbouring country without its plus.
+	national = regexp.MustCompile(`^((7[0-9]|3[19])[0-9]{7}|(211|243|250|254|255|257)[0-9]{9})$`)
+	// citizenID is the form of a Ugandan national identification number.
+	citizenID = regexp.MustCompile(`(?i)C[MF][0-9]{2}[0-9A-Z]{10}`)
 )
 
 // phoneLike reports whether s holds a telephone number, also one that is split
 // by the separators that a code may have. It tries every row of neighbouring
-// digit groups. An identifier that only happens to read as a number is refused
-// too, so the format of a partner's identifiers must be agreed.
+// digit groups. A leading date is left out first: with it, an ordinary number
+// such as 2027-0701-000123 would be refused for most of the year.
 func phoneLike(s string) bool {
 	for _, part := range numeric.FindAllString(s, -1) {
+		part = leadingDate.ReplaceAllString(part, "")
 		groups := digits.FindAllString(part, -1)
 		for i := range groups {
 			row := ""
@@ -222,9 +241,19 @@ func phoneLike(s string) bool {
 func checkCode(field, s string) error {
 	switch {
 	case !codeText.MatchString(s):
-		return invalid("%s must be a code of 1 to 32 letters, digits, '.', '_', '/' or '-'", field)
+		return invalid("%s must be a code of 1 to 64 letters, digits, '.', '_', '/' or '-'", field)
 	case phoneLike(s):
 		return invalid("%s looks like a phone number; phone numbers are never exchanged", field)
+	case citizenID.MatchString(s):
+		return invalid("%s looks like a national identification number; those are never exchanged", field)
+	}
+	return nil
+}
+
+// checkName checks a place name from the gazetteer.
+func checkName(field, s string) error {
+	if s == "" || len(s) > 120 || phoneLike(strings.Join(strings.Fields(s), "-")) {
+		return invalid("%s must be a place name of 1 to 120 bytes without a phone number", field)
 	}
 	return nil
 }
@@ -251,6 +280,7 @@ func (m Message) bodies() map[string]body {
 	add("withdrawal", m.Withdrawal != nil, m.Withdrawal)
 	add("erasure", m.Erasure != nil, m.Erasure)
 	add("handover", m.Handover != nil, m.Handover)
+	add("handover_withdrawal", m.NoHandover != nil, m.NoHandover)
 	add("acknowledgement", m.Acknowledgement != nil, m.Acknowledgement)
 	add("ambulance", m.Ambulance != nil, m.Ambulance)
 	add("confirmation", m.Confirmation != nil, m.Confirmation)
@@ -260,7 +290,7 @@ func (m Message) bodies() map[string]body {
 // BodyOf names the one body that each type carries.
 var BodyOf = map[Type]string{
 	IncidentCreated: "incident", IncidentUpdated: "incident", AmbulanceRequested: "ambulance_request",
-	AmbulanceWithdrawn: "withdrawal", ErasureRequested: "erasure", HandoverRecorded: "handover",
+	AmbulanceWithdrawn: "withdrawal", ErasureRequested: "erasure", HandoverRecorded: "handover", HandoverWithdrawn: "handover_withdrawal",
 	IncidentAcknowledged: "acknowledgement", AmbulanceReported: "ambulance", HandoverConfirmed: "confirmation",
 }
 
@@ -314,9 +344,9 @@ func (i *Incident) validate(Type) error {
 }
 
 func (l Location) validate(field string) error {
-	errs := []error{oneOf(field+".quality", l.Quality, Qualities), checkCode(field+".ward.id", l.Ward.ID)}
+	errs := []error{oneOf(field+".quality", l.Quality, Qualities), checkCode(field+".ward.id", l.Ward.ID), checkName(field+".ward.name", l.Ward.Name)}
 	if l.Landmark != nil {
-		errs = append(errs, checkCode(field+".landmark.id", l.Landmark.ID))
+		errs = append(errs, checkCode(field+".landmark.id", l.Landmark.ID), checkName(field+".landmark.name", l.Landmark.Name))
 	}
 	if l.Zone != nil && l.Zone.Grid != GridName {
 		errs = append(errs, invalid("%s.zone.grid must be %s", field, GridName))
@@ -357,29 +387,84 @@ func (a *Ambulance) validate(Type) error {
 	if err := oneOf("ambulance.status", a.Status, AmbulanceStatuses); err != nil {
 		return err
 	}
-	if a.Status == "declined" {
-		if a.RequestID == nil || a.Unit != "" {
-			return invalid("ambulance: declined answers a request, so it needs request_id and has no unit")
+	if a.Status == "accepted" || a.Status == "declined" {
+		if a.RequestID == nil || a.Unit != "" || a.FacilityID != "" || a.ExpectedArrivalAt != nil {
+			return invalid("ambulance: %s answers a request, so it needs request_id, and it has no unit, facility_id or expected_arrival_at", a.Status)
 		}
 		return nil
 	}
-	return checkCode("ambulance.unit", a.Unit)
+	if err := checkCode("ambulance.unit", a.Unit); err != nil || a.FacilityID == "" {
+		return err
+	}
+	return checkCode("ambulance.facility_id", a.FacilityID)
+}
+
+func (n *NoHandover) validate(Type) error {
+	return checkCode("handover_withdrawal.facility_id", n.FacilityID)
+}
+
+// maxAhead allows for two clocks that differ a little, and maxAge for a link
+// that was down for long. An ambulance arrives within maxTravel.
+const (
+	maxAhead  = 2 * time.Minute
+	maxAge    = 30 * 24 * time.Hour
+	maxTravel = 24 * time.Hour
+)
+
+// CheckClock refuses a time that cannot be right. One status from a wrong clock
+// would otherwise count as the newest for ever.
+func (m Message) CheckClock(now time.Time) error {
+	switch {
+	case m.OccurredAt.After(now.Add(maxAhead)):
+		return invalid("occurred_at is more than %d minutes ahead of Sauti's clock; check the clock of the sending server", int(maxAhead.Minutes()))
+	case m.OccurredAt.Before(now.Add(-maxAge)):
+		return invalid("occurred_at is more than %d days ago", int(maxAge.Hours()/24))
+	}
+	if a := m.Ambulance; a != nil && a.ExpectedArrivalAt != nil &&
+		(a.ExpectedArrivalAt.After(now.Add(maxTravel)) || a.ExpectedArrivalAt.Before(now.Add(-maxAge))) {
+		return invalid("ambulance.expected_arrival_at is not near the present time")
+	}
+	return nil
+}
+
+// inUTC gives every time in a message the one form that the contract promises.
+func (m Message) inUTC() Message {
+	m.OccurredAt = m.OccurredAt.UTC()
+	if m.Ambulance != nil && m.Ambulance.ExpectedArrivalAt != nil {
+		a := *m.Ambulance
+		a.ExpectedArrivalAt = utc(a.ExpectedArrivalAt)
+		m.Ambulance = &a
+	}
+	return m
 }
 
 func (c *Confirmation) validate(Type) error {
 	if err := checkCode("confirmation.facility_id", c.FacilityID); err != nil || c.ReceivingUnit == "" {
 		return err
 	}
-	return checkCode("confirmation.receiving_unit", c.ReceivingUnit)
+	return oneOf("confirmation.receiving_unit", c.ReceivingUnit, ReceivingUnits)
 }
 
 // Encode validates a message and writes it. Nothing leaves Sauti by another way.
 func Encode(m Message) ([]byte, error) {
-	m.OccurredAt = m.OccurredAt.UTC()
+	m = m.inUTC()
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return json.Marshal(m)
+}
+
+// TypeOf reads only the type of a message, so that permission can be checked
+// first. It reports false for a type that the contract does not have.
+func TypeOf(data []byte) (Type, bool) {
+	var head struct {
+		Type Type `json:"type"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return "", false
+	}
+	_, known := BodyOf[head.Type]
+	return head.Type, known
 }
 
 // Decode reads one message. It refuses a field that the contract does not
@@ -406,6 +491,6 @@ func Decode(data []byte) (Message, error) {
 		}
 		return Message{}, invalid("not one well-formed JSON object")
 	}
-	m.OccurredAt = m.OccurredAt.UTC()
+	m = m.inUTC()
 	return m, m.Validate()
 }

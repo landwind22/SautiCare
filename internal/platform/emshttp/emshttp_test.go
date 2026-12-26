@@ -1,7 +1,9 @@
 package emshttp
 
 import (
+	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -9,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -28,6 +32,8 @@ type rig struct {
 	journal       *emslink.Journal
 	desk, clinic  TestCert
 	other         TestCert
+	partners      map[string]emslink.Partner
+	server        TestCert
 	ref           incident.Reference
 	incidentCount int
 }
@@ -46,8 +52,8 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	raw := must[[]byte](t)(os.ReadFile("../../../config/gated/gazetteer.yaml"))
 	places := must[location.File](t)(location.ParseFile(raw))
-	events := must[[]incident.Event](t)(emslink.SampleEvents(places, incident.SevRed, time.Now().Add(-time.Hour)))
-	ms := must[[]emslink.Message](t)(emslink.Builder{Share: []incident.Severity{incident.SevRed}, Places: places}.Messages(events))
+	events := must[[]incident.Event](t)(emslink.Sample{Places: places, Severity: incident.SevRed, Start: time.Now().Add(-time.Hour)}.Events())
+	ms := must[[]emslink.Message](t)(emslink.Builder{Share: []incident.Severity{incident.SevRed}, Places: func(string) (location.File, bool) { return places, true }}.Messages(events))
 	r := &rig{t: t, ca: must[*TestCA](t)(NewTestCA()), journal: &emslink.Journal{}, ref: ms[0].Reference, incidentCount: len(ms)}
 	handover := emslink.Message{ID: uuid.NewV7(), SchemaVersion: emslink.SchemaVersion, Type: emslink.HandoverRecorded, Reference: r.ref, OccurredAt: time.Now(),
 		Handover: &emslink.Handover{FacilityID: places.Facilities[0].ID, Severity: incident.SevRed, Category: "obstetric", AgeBand: "age_18_59"}}
@@ -56,11 +62,13 @@ func newRig(t *testing.T) *rig {
 	}
 	r.desk, r.clinic = must[TestCert](t)(r.ca.Issue("desk")), must[TestCert](t)(r.ca.Issue("clinic"))
 	r.other = must[TestCert](t)(r.ca.Issue("other"))
-	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: places, Log: slog.New(slog.DiscardHandler),
-		Partners: map[string]emslink.Partner{Pin(r.desk.TLS.Leaf): emslink.EMS912(), Pin(r.clinic.TLS.Leaf): emslink.Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): emslink.Facility("other", places.Facilities[1].ID)}}
+	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: places, Log: slog.New(slog.DiscardHandler)}
+	r.partners = map[string]emslink.Partner{Pin(r.desk.TLS.Leaf): emslink.EMS912(), Pin(r.clinic.TLS.Leaf): emslink.Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): emslink.Facility("other", places.Facilities[1].ID)}
+	r.api.SetPartners(r.partners)
 	r.srv = httptest.NewUnstartedServer(r.api.Handler())
 	r.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
-	r.srv.TLS = TLSConfig(must[TestCert](t)(r.ca.Issue("sauti")).TLS, r.ca.Pool())
+	r.server = must[TestCert](t)(r.ca.Issue("sauti"))
+	r.srv.TLS = TLSConfig(r.server.TLS, r.ca.Pool())
 	r.srv.StartTLS()
 	t.Cleanup(r.srv.Close)
 	return r
@@ -146,7 +154,8 @@ func TestOnlyAListedCertificateGetsIn(t *testing.T) {
 	if a := r.do(stranger, "GET", "/messages", "", ""); a.Status != 403 || a.Code != "unknown_partner" || len(a.Messages) != 0 {
 		t.Errorf("a signed certificate that is not on the list: %d %s", a.Status, a.raw)
 	}
-	delete(r.api.Partners, Pin(r.desk.TLS.Leaf))
+	delete(r.partners, Pin(r.desk.TLS.Leaf))
+	r.api.SetPartners(r.partners)
 	if a := r.do(r.desk, "GET", "/messages", "", ""); a.Status != 403 {
 		t.Errorf("a partner taken off the list still gets %d", a.Status)
 	}
@@ -241,6 +250,8 @@ func TestRefusedMessagesAreNotRecorded(t *testing.T) {
 		"Sauti's own type":         {r.desk, "application/json", r.do(r.desk, "GET", "/messages?limit=1", "", "").firstMessage(t), 403, "type_not_allowed"},
 		"an incident not shared":   {r.desk, "application/json", string(must[[]byte](t)(emslink.Encode(unknown))), 404, "unknown_reference"},
 		"another's handover":       {r.other, "application/json", r.encoded(emslink.HandoverConfirmed), 404, "unknown_reference"},
+		"a name as a number":       {r.desk, "application/json", strings.Replace(good, "TEST-1", "Sarah-Nakato", 1), 422, "invalid_message"},
+		"a year that never comes":  {r.desk, "application/json", regexp.MustCompile(`"occurred_at":"[^"]*"`).ReplaceAllString(good, `"occurred_at":"9999-12-31T23:59:59-01:00"`), 422, "invalid_message"},
 		"an extra field":           {r.desk, "application/json", strings.Replace(good, "{", `{"caller_phone":"+256772123456",`, 1), 422, "invalid_message"},
 		"not JSON":                 {r.desk, "application/json", "hello", 422, "invalid_message"},
 		"another media type":       {r.desk, "text/plain", good, 415, "unsupported_media_type"},
@@ -262,6 +273,15 @@ func TestRefusedMessagesAreNotRecorded(t *testing.T) {
 func (a answer) firstMessage(t *testing.T) string {
 	t.Helper()
 	return string(must[[]byte](t)(emslink.Encode(a.Messages[0])))
+}
+
+func TestAWrongPathIsAlsoAProblemInJSON(t *testing.T) {
+	r := newRig(t)
+	for _, c := range [][2]string{{"GET", "/message"}, {"DELETE", "/messages"}} {
+		if a := r.do(r.desk, c[0], c[1], "", ""); a.Status != 404 || a.Code != "unknown_path" {
+			t.Errorf("%s %s: %d %s", c[0], c[1], a.Status, a.raw)
+		}
+	}
 }
 
 func TestReferenceDataHoldsNoTelephoneNumber(t *testing.T) {
@@ -288,13 +308,14 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	})
 	mux.HandleFunc("/elsewhere", func(http.ResponseWriter, *http.Request) { redirected = true })
 	partner := httptest.NewUnstartedServer(mux)
-	partner.TLS = TLSConfig(must[TestCert](t)(r.ca.Issue("partner")).TLS, r.ca.Pool())
+	cert := must[TestCert](t)(r.ca.Issue("partner"))
+	partner.TLS = TLSConfig(cert.TLS, r.ca.Pool())
 	partner.StartTLS()
 	defer partner.Close()
-	c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS)))
+	c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(cert.TLS.Leaf)))
 	m := r.message(emslink.IncidentAcknowledged)
-	for code, want := range map[int]string{200: "done", 201: "done", 400: "refused", 409: "refused", 413: "refused", 422: "refused",
-		202: "later", 204: "later", 307: "later", 401: "later", 403: "later", 404: "later", 408: "later", 429: "later", 500: "later", 503: "later"} {
+	for code, want := range map[int]string{200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
+		413: "refused", 415: "refused", 422: "refused", 307: "later", 401: "later", 403: "later", 405: "later", 408: "later", 429: "later", 500: "later", 503: "later"} {
 		status = code
 		err := c.Send(t.Context(), m)
 		got := "later"
@@ -318,22 +339,81 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 
 func TestClientReachesOnlyAllowedHTTPSHosts(t *testing.T) {
 	r := newRig(t)
-	for _, address := range []string{"http://127.0.0.1/in", "127.0.0.1/in", "https:///in", "https://user:secret@127.0.0.1/in"} {
-		if _, err := NewClient(address, []string{"127.0.0.1"}, r.conf(r.desk.TLS)); err == nil || strings.Contains(err.Error(), "secret") {
+	for _, address := range []string{"http://127.0.0.1/in", "127.0.0.1/in", "https:///in", "https://user:secret@127.0.0.1/in", "https://127.0.0.1/in?key=secret"} {
+		if _, err := NewClient(address, []string{"127.0.0.1"}, r.conf(r.desk.TLS), "pin"); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: err = %v", address, err)
 		}
 	}
-	if _, err := NewClient("https://127.0.0.1/in", nil, r.conf()); err == nil {
-		t.Error("a client without a certificate was made")
+	open, anybody := r.conf(r.desk.TLS), r.conf(r.desk.TLS)
+	open.InsecureSkipVerify, anybody.RootCAs = true, nil
+	for name, c := range map[string]*tls.Config{"no certificate": r.conf(), "no check of the server": open, "every public authority": anybody, "nothing": nil} {
+		if _, err := NewClient("https://127.0.0.1/in", nil, c, "pin"); err == nil {
+			t.Errorf("a client with %s was made", name)
+		}
 	}
-	c := must[*Client](t)(NewClient(r.srv.URL+"/ems/v1/messages", nil, r.conf(r.desk.TLS)))
+	if _, err := NewClient("https://127.0.0.1/in", nil, r.conf(r.desk.TLS), ""); err == nil {
+		t.Error("a client without the pin of the server was made")
+	}
+	// Another certificate of the same authority must not receive an incident.
+	wrong := must[*Client](t)(NewClient(r.srv.URL+"/ems/v1/messages", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(r.clinic.TLS.Leaf)))
+	if err := wrong.Send(t.Context(), r.message(emslink.IncidentAcknowledged)); err == nil || len(r.journal.Received()) != 0 {
+		t.Errorf("a server with another certificate received a message: err = %v", err)
+	}
+	c := must[*Client](t)(NewClient(r.srv.URL+"/ems/v1/messages", nil, r.conf(r.desk.TLS), Pin(r.server.TLS.Leaf)))
 	if err := c.Send(t.Context(), r.message(emslink.IncidentAcknowledged)); !errors.Is(err, egress.ErrDenied) {
 		t.Errorf("a host that is not allowed: err = %v, want ErrDenied", err)
 	}
 	bad := r.message(emslink.IncidentAcknowledged)
 	bad.Acknowledgement.PartnerIncidentID = "0772123456"
-	ok := must[*Client](t)(NewClient(r.srv.URL+"/ems/v1/messages", []string{"127.0.0.1"}, r.conf(r.desk.TLS)))
+	ok := must[*Client](t)(NewClient(r.srv.URL+"/ems/v1/messages", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(r.server.TLS.Leaf)))
 	if err := ok.Send(t.Context(), bad); !errors.Is(err, emslink.ErrInvalid) || len(r.journal.Received()) != 0 {
 		t.Errorf("a phone number left Sauti: err = %v", err)
+	}
+}
+
+// Taking a partner off the list happens while others are being served.
+func TestThePartnerListCanChangeWhileServing(t *testing.T) {
+	r := newRig(t)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				r.api.SetPartners(r.partners)
+			}
+		}
+	})
+	for range 50 {
+		if a := r.do(r.desk, "GET", "/messages?limit=1", "", ""); a.Status != 200 {
+			t.Errorf("%d %s", a.Status, a.raw)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
+func TestAnExpiredCertificateIsRefusedOnAnOpenConnection(t *testing.T) {
+	r := newRig(t)
+	w, req := httptest.NewRecorder(), httptest.NewRequest("GET", "/ems/v1/messages", nil)
+	old := *r.desk.TLS.Leaf
+	old.NotAfter = time.Now().Add(-time.Second)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{&old}, VerifiedChains: [][]*x509.Certificate{{&old}}}
+	r.srv.Config.Handler.ServeHTTP(w, req)
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "expired") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestAStrangerCannotWriteIntoTheLog(t *testing.T) {
+	var out bytes.Buffer
+	l := ConnectionLog(slog.New(slog.NewTextHandler(&out, nil)))
+	for range 100 {
+		l.Print(`http: TLS handshake error: unsupported protocols (["0772123456 Sarah"])`)
+	}
+	if n := strings.Count(out.String(), "\n"); n != 1 || strings.Contains(out.String(), "Sarah") {
+		t.Errorf("%d lines: %s", n, out.String())
 	}
 }

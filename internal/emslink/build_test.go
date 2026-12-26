@@ -30,7 +30,7 @@ func testPlaces(t *testing.T) location.File {
 
 func sampleOf(t *testing.T, sev incident.Severity) []incident.Event {
 	t.Helper()
-	events, err := SampleEvents(testPlaces(t), sev, begin)
+	events, err := Sample{Places: testPlaces(t), Severity: sev, Start: begin}.Events()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,8 @@ func sampleOf(t *testing.T, sev incident.Severity) []incident.Event {
 
 func redOnly(t *testing.T) Builder {
 	t.Helper()
-	return Builder{Share: []incident.Severity{incident.SevRed}, Places: testPlaces(t)}
+	places := testPlaces(t)
+	return Builder{Share: []incident.Severity{incident.SevRed}, Places: func(string) (location.File, bool) { return places, true }}
 }
 
 func build(t *testing.T, b Builder, events []incident.Event) []Message {
@@ -107,6 +108,24 @@ func TestTheSameEventsGiveTheSameMessages(t *testing.T) {
 	}
 }
 
+// A partner sees the merge and then the split, and goes on with the incident.
+func TestASampleCanMergeAndSplitAgain(t *testing.T) {
+	survivor := uuid.NewV7()
+	events, err := Sample{Places: testPlaces(t), Severity: incident.SevRed, Start: begin, MergeInto: survivor}.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := redOnly(t)
+	b.Reference = func(id uuid.UUID) (incident.Reference, bool) { return exampleRef, id == survivor }
+	var got []string
+	for _, m := range build(t, b, events) {
+		got = append(got, string(m.Incident.Status))
+	}
+	if want := "dispatching merged dispatching dispatching assigned on_scene transporting at_facility closed"; strings.Join(got, " ") != want {
+		t.Errorf("statuses %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
 func TestAnEventThatChangesNothingFor912SendsNothing(t *testing.T) {
 	events := upTo(sampleOf(t, incident.SevRed), incident.EvDispatchReady)
 	before := len(build(t, redOnly(t), events))
@@ -141,13 +160,12 @@ func TestAMergedCallPointsToTheIncidentThatContinues(t *testing.T) {
 	if last.Status != incident.StateMerged || last.MergedInto == nil || *last.MergedInto != exampleRef {
 		t.Fatalf("last record = %+v", last)
 	}
-	b.Reference = func(uuid.UUID) (incident.Reference, bool) { return "", false }
-	if _, err := b.Messages(events); err == nil {
-		t.Fatal("a merge into an unknown incident must fail, not send half a record")
-	}
-	b.Reference = nil
-	if _, err := b.Messages(events); err == nil {
-		t.Fatal("a builder that cannot look up a merge must fail")
+	// What came before must still reach 912.
+	for _, unknown := range []func(uuid.UUID) (incident.Reference, bool){nil, func(uuid.UUID) (incident.Reference, bool) { return "", false }} {
+		b.Reference = unknown
+		if ms, err := b.Messages(events); err == nil || len(ms) != 1 || ms[0].Type != IncidentCreated {
+			t.Errorf("a merge into an unknown incident: %d messages, err = %v; want the first message and an error", len(ms), err)
+		}
 	}
 }
 
@@ -181,6 +199,35 @@ func TestNoInternalIdentifierLeavesInAMessage(t *testing.T) {
 				t.Errorf("%s carries %q: %s", m.Type, s, data)
 			}
 		}
+	}
+}
+
+// The middle of a ward is not where the patient is.
+func TestAWardAloneCarriesNoSquare(t *testing.T) {
+	events := upTo(sampleOf(t, incident.SevRed), incident.EvDispatchReady)
+	last := &events[len(events)-1]
+	last.Payload = []byte(strings.Replace(string(last.Payload), `"landmark"`, `"ward"`, 1))
+	if loc := build(t, redOnly(t), events)[0].Incident.Location; loc.Quality != "ward" || loc.Zone != nil {
+		t.Fatalf("location = %+v, want the ward without a zone", loc)
+	}
+}
+
+// The place is looked up in the version that the incident was located with. If
+// that is missing, 912 gets the zone and is told to ask.
+func TestAnUnknownPlaceIsNeverSentAsALandmark(t *testing.T) {
+	events := upTo(sampleOf(t, incident.SevRed), incident.EvDispatchReady)
+	last := &events[len(events)-1]
+	last.Payload = []byte(strings.Replace(string(last.Payload), "{", `{"gazetteer_version":"v7",`, 1))
+	b, places, asked := redOnly(t), testPlaces(t), ""
+	b.Places = func(v string) (location.File, bool) { asked = v; return location.File{}, false }
+	loc := build(t, b, events)[0].Incident.Location
+	if asked != "v7" || loc.Quality != "fuzzy" || loc.Landmark != nil || loc.Zone == nil || loc.Ward.Name == "" {
+		t.Errorf("asked for %q, location = %+v", asked, loc)
+	}
+	places.Landmarks[0].Name.EN = "Home of a caller 0772 123 456"
+	b.Places = func(string) (location.File, bool) { return places, true }
+	if loc := build(t, b, events)[0].Incident.Location; loc.Landmark == nil || loc.Landmark.Name != places.Landmarks[0].ID {
+		t.Errorf("a landmark name with a phone number: %+v", loc.Landmark)
 	}
 }
 

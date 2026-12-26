@@ -57,7 +57,7 @@ func TestContractMatchesTheCode(t *testing.T) {
 	}
 	for name, v := range map[string]any{
 		"Incident": Incident{}, "Location": Location{}, "Place": Place{}, "Landmark": Landmark{}, "Zone": Zone{}, "Times": Times{},
-		"AmbulanceRequest": AmbulanceRequest{}, "Withdrawal": Withdrawal{}, "Erasure": Erasure{}, "Handover": Handover{},
+		"AmbulanceRequest": AmbulanceRequest{}, "Withdrawal": Withdrawal{}, "Erasure": Erasure{}, "Handover": Handover{}, "NoHandover": NoHandover{},
 		"Acknowledgement": Acknowledgement{}, "Ambulance": Ambulance{}, "Confirmation": Confirmation{}, "Page": Page{},
 	} {
 		var fields, required []string
@@ -99,7 +99,7 @@ func TestContractMatchesTheCode(t *testing.T) {
 		"severity": {strs(Severities), enum("Severity", "")}, "category": {Categories, enum("Category", "")}, "age band": {AgeBands, enum("AgeBand", "")},
 		"status": {strs(Statuses), enum("Incident", "status")}, "roles": {Roles, enum("Incident", "responders_arrived")},
 		"quality": {Qualities, enum("Location", "quality")}, "ambulance": {AmbulanceStatuses, enum("Ambulance", "status")},
-		"erasure": {ErasureReasons, enum("Erasure", "reason")}, "reasons": {PendingReasons, enum("AmbulanceRequest", "reason_code")},
+		"erasure": {ErasureReasons, enum("Erasure", "reason")}, "receiving unit": {ReceivingUnits, enum("Confirmation", "receiving_unit")}, "reasons": {PendingReasons, enum("AmbulanceRequest", "reason_code")},
 	} {
 		if !slices.Equal(sorted(pair[0]), sorted(pair[1])) {
 			t.Errorf("%s: code has %v, contract has %v", where, pair[0], pair[1])
@@ -124,5 +124,50 @@ func TestContractExamplesAreValidMessages(t *testing.T) {
 		if !seen[typ] && typ != IncidentUpdated {
 			t.Errorf("the contract has no example of %s", typ)
 		}
+	}
+}
+
+// The DPO and the partner must see how sensitive each field is, also a new one.
+func TestEveryFieldHasADataClass(t *testing.T) {
+	classes := []string{"health", "place", "pseudonym", "operational", "link"}
+	schemas := readContract(t).Components.Schemas
+	raw, err := os.ReadFile("../../api/ems/v1/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]map[string]any
+		}
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for name, s := range schemas {
+		// An answer about places or an error is not about an incident.
+		if name == "ReferenceData" || name == "ReferencePlace" || name == "Problem" || strings.HasSuffix(name, "Message") {
+			continue
+		}
+		for field, v := range s.Properties {
+			prop := v.(map[string]any)
+			class, own := prop["x-data-class"].(string)
+			if ref, ok := prop["$ref"].(string); ok && !own {
+				target := doc.Components.Schemas[ref[strings.LastIndex(ref, "/")+1:]]
+				if target["type"] == "object" {
+					continue // its fields have classes of their own
+				}
+				class, _ = target["x-data-class"].(string)
+			}
+			if items, ok := prop["items"].(map[string]any); ok && items["$ref"] != nil {
+				continue
+			}
+			if checked++; !slices.Contains(classes, class) {
+				t.Errorf("%s.%s has the data class %q", name, field, class)
+			}
+		}
+	}
+	if checked < 40 {
+		t.Errorf("only %d fields checked", checked)
 	}
 }

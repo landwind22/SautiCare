@@ -88,8 +88,11 @@ func (ca *TestCA) Issue(name string) (TestCert, error) {
 	if err != nil {
 		return TestCert{}, err
 	}
-	c := TestCert{CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})}
-	c.TLS, err = tls.X509KeyPair(c.CertPEM, c.KeyPEM)
-	return c, err
+	return ParseTestCert(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+}
+
+// ParseTestCert reads a certificate that Issue made.
+func ParseTestCert(certPEM, keyPEM []byte) (TestCert, error) {
+	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	return TestCert{TLS: c, CertPEM: certPEM, KeyPEM: keyPEM}, err
 }

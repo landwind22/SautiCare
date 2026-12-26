@@ -1,9 +1,8 @@
 package emslink
 
 import (
-	"context"
 	"errors"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -11,26 +10,11 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 )
 
-var incidentScope = Scope{Types: []Type{IncidentCreated, IncidentUpdated, AmbulanceRequested, ErasureRequested}}
-
-type fakePartner struct {
-	got  []uuid.UUID
-	fail map[int]error // by the number of the attempt
-	n    int
-}
-
-func (p *fakePartner) Send(_ context.Context, m Message) error {
-	p.n++
-	if err := p.fail[p.n]; err != nil {
-		return err
-	}
-	p.got = append(p.got, m.ID)
-	return nil
-}
+var incidentScope = EMS912().Reads
 
 func filled(t *testing.T) (*Journal, []uuid.UUID) {
 	t.Helper()
-	j := &Journal{}
+	j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
 	ms := build(t, redOnly(t), sampleOf(t, incident.SevRed))
 	if err := j.Publish(append(ms, ms...)...); err != nil {
 		t.Fatal(err)
@@ -42,34 +26,6 @@ func filled(t *testing.T) (*Journal, []uuid.UUID) {
 	return j, ids
 }
 
-func TestDeliverResumesInOrderAfterAFailure(t *testing.T) {
-	j, want := filled(t)
-	p := &fakePartner{fail: map[int]error{3: errors.New("connection reset")}}
-	none := func(m Message, err error) { t.Errorf("refused %s: %v", m.ID, err) }
-	cursor, err := Deliver(t.Context(), j, incidentScope, p, "", none)
-	if err == nil || len(p.got) != 2 {
-		t.Fatalf("err = %v after %d messages, want a failure after 2", err, len(p.got))
-	}
-	if _, err := Deliver(t.Context(), j, incidentScope, p, cursor, none); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(p.got, want) {
-		t.Fatalf("delivered %v, want %v", p.got, want)
-	}
-}
-
-func TestARefusedMessageIsReportedAndDoesNotHoldUpTheRest(t *testing.T) {
-	j, want := filled(t)
-	p := &fakePartner{fail: map[int]error{2: ErrRefused}}
-	var refused []uuid.UUID
-	if _, err := Deliver(t.Context(), j, incidentScope, p, "", func(m Message, _ error) { refused = append(refused, m.ID) }); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(refused, want[1:2]) || len(p.got) != len(want)-1 {
-		t.Fatalf("refused %v and delivered %d of %d", refused, len(p.got), len(want))
-	}
-}
-
 func TestTheFeedRefusesACursorItDidNotGive(t *testing.T) {
 	j, _ := filled(t)
 	other, _ := filled(t)
@@ -77,7 +33,7 @@ func TestTheFeedRefusesACursorItDidNotGive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{"-1", "999", "abc", "+1", "01", "1", page.Next} {
+	for _, c := range []string{"-1", "1", "abc", strings.Repeat("0", 32), page.Next, page.Next + "00"} {
 		if _, err := j.After(t.Context(), incidentScope, c, 10); !errors.Is(err, ErrCursor) {
 			t.Errorf("cursor %q: err = %v", c, err)
 		}
@@ -97,9 +53,9 @@ func TestRecordIsIdempotentAndRefusesAReusedID(t *testing.T) {
 	if _, err := j.Record(t.Context(), "facility", Scope{Types: []Type{HandoverRecorded}}, m); !errors.Is(err, ErrUnknownReference) {
 		t.Fatalf("an incident that another partner reads: err = %v", err)
 	}
-	for i, want := range []bool{true, false} {
-		if got, err := j.Record(t.Context(), "ems-912", incidentScope, m); err != nil || got != want {
-			t.Fatalf("attempt %d: recorded %v, err %v", i+1, got, err)
+	for i, duplicate := range []bool{false, true} {
+		if got, err := j.Record(t.Context(), "ems-912", incidentScope, m); err != nil || got.Duplicate != duplicate {
+			t.Fatalf("attempt %d: %+v, err %v", i+1, got, err)
 		}
 	}
 	changed := m
@@ -110,35 +66,41 @@ func TestRecordIsIdempotentAndRefusesAReusedID(t *testing.T) {
 	if n := len(j.Received()); n != 1 {
 		t.Fatalf("%d messages recorded, want 1", n)
 	}
+	// Two partners choose their IDs without knowing of each other.
+	if got, err := j.Record(t.Context(), "another", incidentScope, changed); err != nil || got.Duplicate {
+		t.Fatalf("the same ID from another partner: %+v, err %v", got, err)
+	}
 }
 
 func about(ref incident.Reference, typ Type) Message {
-	return Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: typ, Reference: ref, OccurredAt: time.Now()}
+	return Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: typ, Reference: ref, OccurredAt: begin.Add(50 * time.Minute)}
 }
 
 // Two facilities, one incident each: neither may see or answer for the other.
 func TestAFacilityHasOnlyItsOwnHandovers(t *testing.T) {
 	const a, b = "hc_a", "hc_b"
 	refA, refB := incident.Reference(exampleRef), incident.Reference("0000000000")
-	j := &Journal{}
+	j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
+	var erasures []Message
 	for ref, facility := range map[incident.Reference]string{refA: a, refB: b} {
 		h, e := about(ref, HandoverRecorded), about(ref, ErasureRequested)
 		h.Handover = &Handover{FacilityID: facility, Severity: incident.SevRed, Category: "trauma", AgeBand: "unknown"}
-		e.Erasure = &Erasure{Reason: "withdrawal"}
-		if err := j.Publish(h, e); err != nil {
+		e.Erasure = &Erasure{Reason: "consent_withdrawn"}
+		erasures = append(erasures, e)
+		if err := j.Publish(h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	scope := func(facilities ...string) Scope {
-		return Scope{Types: []Type{HandoverRecorded, ErasureRequested}, Facilities: facilities}
+		return Scope{Types: []Type{HandoverRecorded, HandoverWithdrawn, ErasureRequested}, Facilities: facilities}
 	}
-	for want, s := range map[int]Scope{0: scope(), 2: scope(a), 4: scope(a, b)} {
+	for want, s := range map[int]Scope{0: scope(), 1: scope(a), 2: scope(a, b)} {
 		page, err := j.After(t.Context(), s, "", 10)
 		if err != nil || len(page.Messages) != want {
 			t.Errorf("facilities %v read %d messages, want %d (%v)", s.Facilities, len(page.Messages), want, err)
 		}
 		for _, m := range page.Messages {
-			if want == 2 && m.Reference != refA {
+			if want == 1 && m.Reference != refA {
 				t.Errorf("facility %s learnt of the incident of another", a)
 			}
 		}
@@ -158,6 +120,76 @@ func TestAFacilityHasOnlyItsOwnHandovers(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrUnknownReference", name, err)
 		}
 	}
+	back := about(refA, HandoverWithdrawn)
+	back.NoHandover = &NoHandover{FacilityID: a}
+	if err := errors.Join(j.Publish(back), confirm(scope(a), refA, a)); !errors.Is(err, ErrHandoverWithdrawn) {
+		t.Errorf("confirming a handover that was withdrawn: err = %v", err)
+	}
+	gone := about(refB, HandoverWithdrawn)
+	gone.NoHandover = &NoHandover{FacilityID: b}
+	if err := j.Publish(append(erasures, gone)...); err != nil {
+		t.Fatal(err)
+	}
+	page, err := j.After(t.Context(), scope(a), "", 10)
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Reference != refA || page.Messages[0].Type != ErasureRequested {
+		t.Errorf("after both erasures, facility %s reads %+v (%v), want its own erasure only", a, page.Messages, err)
+	}
+	if err := confirm(scope(a), refA, a); !errors.Is(err, ErrUnknownReference) {
+		t.Errorf("an answer about an erased incident: err = %v", err)
+	}
+}
+
+// A desk must not learn too late that Sauti has taken a request back.
+func TestTheReceiptSaysWhetherARequestStillStands(t *testing.T) {
+	j, _ := filled(t)
+	ref := j.out[0].Reference
+	asked, back := about(ref, AmbulanceRequested), about(ref, AmbulanceWithdrawn)
+	asked.AmbulanceRequest = &AmbulanceRequest{RequestID: uuid.NewV7(), ReasonCode: PendingReasons[0], Location: j.out[0].Incident.Location}
+	back.Withdrawal = &Withdrawal{RequestID: asked.AmbulanceRequest.RequestID}
+	send := func() string {
+		m := about(ref, AmbulanceReported)
+		m.Ambulance = &Ambulance{Status: "accepted", RequestID: &asked.AmbulanceRequest.RequestID}
+		r, err := j.Record(t.Context(), "ems-912", incidentScope, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Request
+	}
+	if err := j.Publish(asked); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); got != RequestOpen {
+		t.Errorf("request is %q, want open", got)
+	}
+	if err := j.Publish(back); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); got != RequestWithdrawn {
+		t.Errorf("request is %q after its withdrawal", got)
+	}
+}
+
+func TestTimesAreInUTCAndNotInTheFuture(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.FixedZone("EAT", 3*3600))
+	j := &Journal{Now: func() time.Time { return now }}
+	first := build(t, redOnly(t), sampleOf(t, incident.SevRed))[0]
+	local := first
+	local.OccurredAt = first.OccurredAt.In(now.Location())
+	if err := j.Publish(local); err != nil {
+		t.Fatal(err)
+	}
+	page, err := j.After(t.Context(), incidentScope, "", 1)
+	if err != nil || page.Messages[0].OccurredAt.Location() != time.UTC || page.AsOf.Location() != time.UTC || !page.AsOf.Equal(now) {
+		t.Errorf("published at %v, as of %v (%v)", page.Messages[0].OccurredAt, page.AsOf, err)
+	}
+	for ahead, want := range map[time.Duration]error{time.Minute: nil, 3 * time.Minute: ErrInvalid, -31 * 24 * time.Hour: ErrInvalid} {
+		m := about(first.Reference, AmbulanceReported)
+		m.OccurredAt = now.Add(ahead)
+		m.Ambulance = &Ambulance{Status: "on_scene", Unit: "A-1"}
+		if _, err := j.Record(t.Context(), "ems-912", incidentScope, m); !errors.Is(err, want) {
+			t.Errorf("a time %v ahead: err = %v, want %v", ahead, err, want)
+		}
+	}
 }
 
 func TestAnAnswerNamesARequestOfThatIncident(t *testing.T) {
@@ -174,6 +206,42 @@ func TestAnAnswerNamesARequestOfThatIncident(t *testing.T) {
 		m.Ambulance = &Ambulance{Status: "declined", RequestID: id}
 		if _, err := j.Record(t.Context(), "ems-912", incidentScope, m); !errors.Is(err, want) {
 			t.Errorf("err = %v, want %v", err, want)
+		}
+	}
+}
+
+func TestPublishRefusesOtherContentUnderAKnownID(t *testing.T) {
+	j, _ := filled(t)
+	m := j.out[0]
+	changed := *m.Incident
+	changed.Severity = incident.SevYellow
+	m.Incident = &changed
+	if err := j.Publish(m); !errors.Is(err, ErrConflict) {
+		t.Errorf("err = %v, want ErrConflict", err)
+	}
+}
+
+// Nothing about an erased incident may stay in the journal or come back.
+func TestAnErasureRemovesWhatTheJournalHeld(t *testing.T) {
+	j, _ := filled(t)
+	ref := j.out[0].Reference
+	seen := about(ref, IncidentAcknowledged)
+	seen.Acknowledgement = &Acknowledgement{}
+	if _, err := j.Record(t.Context(), "ems-912", incidentScope, seen); err != nil {
+		t.Fatal(err)
+	}
+	e, late := about(ref, ErasureRequested), j.out[0]
+	e.Erasure, late.ID = &Erasure{Reason: "retention_end"}, uuid.NewV7()
+	if err := j.Publish(e, late); err != nil {
+		t.Fatal(err)
+	}
+	page, err := j.After(t.Context(), incidentScope, "", 100)
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].ID != e.ID || len(j.Received()) != 0 {
+		t.Errorf("after the erasure a partner reads %d messages and %d answers are kept (%v)", len(page.Messages), len(j.Received()), err)
+	}
+	for _, m := range j.out {
+		if m.Incident != nil {
+			t.Fatal("the journal still holds a record of the incident")
 		}
 	}
 }

@@ -13,10 +13,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/location"
@@ -37,11 +40,21 @@ func Pin(c *x509.Certificate) string {
 
 // Server is Sauti's side of the contract.
 type Server struct {
-	Partners map[string]emslink.Partner // by Pin
-	Feed     emslink.Feed
-	Inbox    emslink.Inbox
-	Places   location.File
-	Log      *slog.Logger
+	Feed    emslink.Feed
+	Inbox   emslink.Inbox
+	Places  location.File
+	Log     *slog.Logger
+	Metrics *Metrics // optional
+
+	partners atomic.Pointer[map[string]emslink.Partner] // by Pin
+	guard    *guard
+}
+
+// SetPartners replaces the list of who may call, by Pin. A partner that is no
+// longer on it is refused from its next request, also on an open connection.
+func (s *Server) SetPartners(byPin map[string]emslink.Partner) {
+	list := maps.Clone(byPin)
+	s.partners.Store(&list)
 }
 
 // TLSConfig accepts only clients whose certificate ca signed, on TLS 1.3.
@@ -49,30 +62,69 @@ func TLSConfig(cert tls.Certificate, ca *x509.CertPool) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientCAs: ca, ClientAuth: tls.RequireAndVerifyClientCert}
 }
 
-// Handler serves the contract's paths.
+// Handler serves the contract's paths. Call SetPartners first, and Handler once.
 func (s *Server) Handler() http.Handler {
+	var ids []string
+	if list := s.partners.Load(); list != nil {
+		for _, p := range *list {
+			ids = append(ids, p.ID)
+		}
+	}
+	s.guard = newGuard(time.Now, ids)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ems/v1/messages", s.withPartner(s.read))
 	mux.HandleFunc("POST /ems/v1/messages", s.withPartner(s.receive))
 	mux.HandleFunc("GET /ems/v1/reference-data", s.withPartner(s.reference))
+	mux.HandleFunc("/", s.withPartner(func(w http.ResponseWriter, _ *http.Request, _ emslink.Partner) {
+		problem(w, http.StatusNotFound, "unknown_path", "the contract has GET and POST /ems/v1/messages, and GET /ems/v1/reference-data")
+	}))
 	return mux
 }
 
 func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, emslink.Partner)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		w, partner, begin := &outcome{ResponseWriter: rw, status: http.StatusOK}, "unknown", time.Now()
+		defer func() { s.note(r, partner, w, time.Since(begin)) }()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			problem(w, http.StatusUnauthorized, "certificate_required", "a client certificate is required")
 			return
 		}
-		p, ok := s.Partners[Pin(r.TLS.PeerCertificates[0])]
+		cert := r.TLS.PeerCertificates[0]
+		if time.Now().After(cert.NotAfter) { // the handshake may have been long ago
+			problem(w, http.StatusUnauthorized, "certificate_required", "the client certificate has expired")
+			return
+		}
+		var p emslink.Partner
+		ok := false
+		if list := s.partners.Load(); list != nil {
+			p, ok = (*list)[Pin(cert)]
+		}
 		if !ok {
 			problem(w, http.StatusForbidden, "unknown_partner", "this certificate is not on the partner list")
 			return
 		}
+		partner = p.ID
+		wait, ok := s.guard.enter(p.ID)
+		if !ok {
+			retryAfter(w, wait)
+			problem(w, http.StatusTooManyRequests, "rate_limited", "too many requests at once; wait as Retry-After says, then send the same request again")
+			return
+		}
+		defer func() { s.guard.leave(p.ID, w.status < 500) }()
 		next(w, r, p)
 	}
+}
+
+// Silence is how long ago the quietest partner was last answered. A link that
+// is broken looks the same as one with nothing to say, so somebody must watch it.
+func (s *Server) Silence() time.Duration {
+	quiet := s.guard.silence()
+	if s.Metrics != nil {
+		s.Metrics.silence.Set(quiet.Seconds())
+	}
+	return quiet
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
@@ -100,6 +152,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner)
 type result struct {
 	MessageID string `json:"message_id"`
 	Result    string `json:"result"`
+	Request   string `json:"request,omitempty"`
 }
 
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
@@ -117,28 +170,47 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, p emslink.Partn
 		problem(w, http.StatusBadRequest, "unreadable", "the request body could not be read")
 		return
 	}
+	// Permission comes before the checks, whose answers say more.
+	if t, known := emslink.TypeOf(data); known && !slices.Contains(p.Sends, t) {
+		problem(w, http.StatusForbidden, "type_not_allowed", "this partner does not send "+string(t))
+		return
+	}
 	m, err := emslink.Decode(data)
 	if err != nil {
 		problem(w, http.StatusUnprocessableEntity, "invalid_message", err.Error())
 		return
 	}
-	if !slices.Contains(p.Sends, m.Type) {
-		problem(w, http.StatusForbidden, "type_not_allowed", "this partner does not send "+string(m.Type))
+	if err := p.Check(m); err != nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid_message", err.Error())
 		return
 	}
-	recorded, err := s.Inbox.Record(r.Context(), p.ID, p.Reads, m)
+	if o, ok := w.(*outcome); ok {
+		o.typ, o.message = string(m.Type), m.ID.String()
+	}
+	receipt, err := s.Inbox.Record(r.Context(), p.ID, p.Reads, m)
 	switch {
 	case errors.Is(err, emslink.ErrUnknownReference):
 		problem(w, http.StatusNotFound, "unknown_reference", "no such incident, request or handover was shared with this partner")
+	case errors.Is(err, emslink.ErrInvalid):
+		problem(w, http.StatusUnprocessableEntity, "invalid_message", err.Error())
+	case errors.Is(err, emslink.ErrHandoverWithdrawn):
+		problem(w, http.StatusConflict, "handover_withdrawn", "Sauti has withdrawn this handover; if the patient is with you, call Sauti")
 	case errors.Is(err, emslink.ErrConflict):
 		problem(w, http.StatusConflict, "message_id_reused", "this message_id was used for a different message")
 	case err != nil:
 		s.fail(w, r, p, err)
-	case recorded:
-		write(w, http.StatusCreated, "application/json", result{m.ID.String(), "recorded"})
+	case receipt.Duplicate:
+		done(w, http.StatusOK, result{m.ID.String(), "duplicate", receipt.Request})
 	default:
-		write(w, http.StatusOK, "application/json", result{m.ID.String(), "duplicate"})
+		done(w, http.StatusCreated, result{m.ID.String(), "recorded", receipt.Request})
 	}
+}
+
+func done(w http.ResponseWriter, status int, r result) {
+	if o, ok := w.(*outcome); ok {
+		o.code = r.Result
+	}
+	write(w, status, "application/json", r)
 }
 
 type place struct {
@@ -178,6 +250,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, p emslink.Partner,
 
 // problem answers in the RFC 9457 form.
 func problem(w http.ResponseWriter, status int, code, detail string) {
+	if o, ok := w.(*outcome); ok {
+		o.code = code
+	}
 	write(w, status, "application/problem+json", struct {
 		Title  string `json:"title"`
 		Status int    `json:"status"`

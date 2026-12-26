@@ -1,0 +1,236 @@
+package emslink
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"slices"
+	"sync"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/incident"
+)
+
+// Journal is a Feed and an Inbox in memory, for the sandbox and tests. Keeping
+// what 912 sends needs a new kind of record, which the DPO must approve first.
+type Journal struct {
+	// Now is the clock. The default is time.Now.
+	Now func() time.Time
+
+	mu       sync.RWMutex
+	seal     cipher.Block // makes the cursors
+	out      []Message    // an erased message leaves its place empty
+	known    map[uuid.UUID][sha256.Size]byte
+	about    map[incident.Reference][]int // the places in out
+	erased   map[incident.Reference]bool
+	received map[receivedKey][sha256.Size]byte
+	order    []Message
+}
+
+// receivedKey keeps the message IDs of two partners apart.
+type receivedKey struct {
+	partner string
+	id      uuid.UUID
+}
+
+func (j *Journal) now() time.Time {
+	if j.Now != nil {
+		return j.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// ready prepares an empty journal. The caller holds the lock for writing.
+func (j *Journal) ready() {
+	if j.seal != nil {
+		return
+	}
+	key := make([]byte, 32)
+	_, _ = rand.Read(key) // never fails: it ends the program instead
+	j.seal, _ = aes.NewCipher(key)
+	j.known, j.about = map[uuid.UUID][sha256.Size]byte{}, map[incident.Reference][]int{}
+	j.erased, j.received = map[incident.Reference]bool{}, map[receivedKey][sha256.Size]byte{}
+}
+
+// Publish adds messages to the feed. The same message again changes nothing.
+// An erasure removes what the journal holds about the incident, and nothing
+// about it is taken in afterwards.
+func (j *Journal) Publish(ms ...Message) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	for _, m := range ms {
+		m = m.inUTC()
+		data, err := Encode(m)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		if prev, ok := j.known[m.ID]; ok {
+			if prev != sum {
+				return ErrConflict
+			}
+			continue
+		}
+		if j.erased[m.Reference] {
+			continue
+		}
+		if m.Type == ErasureRequested {
+			j.forget(m.Reference)
+		}
+		j.known[m.ID] = sum
+		j.about[m.Reference] = append(j.about[m.Reference], len(j.out))
+		j.out = append(j.out, m)
+	}
+	return nil
+}
+
+// forget keeps of each message only what tells who has to hear of the erasure:
+// its type and, for a handover, the facility.
+func (j *Journal) forget(ref incident.Reference) {
+	j.erased[ref] = true
+	for _, i := range j.about[ref] {
+		m := j.out[i]
+		if m.Handover != nil {
+			m.Handover = &Handover{FacilityID: m.Handover.FacilityID}
+		}
+		j.out[i] = Message{Type: m.Type, Reference: ref, Handover: m.Handover, NoHandover: m.NoHandover}
+	}
+	j.order = slices.DeleteFunc(j.order, func(m Message) bool { return m.Reference == ref })
+}
+
+// cursor hides a position, which would tell a partner how many emergencies
+// there were. Only this journal can read it back.
+func (j *Journal) cursor(pos int) string {
+	b := make([]byte, aes.BlockSize)
+	binary.BigEndian.PutUint64(b, uint64(pos)) //nolint:gosec // G115: a place in a slice is never negative
+	j.seal.Encrypt(b, b)
+	return hex.EncodeToString(b)
+}
+
+func (j *Journal) position(cursor string) (int, error) {
+	b, err := hex.DecodeString(cursor)
+	if err != nil || len(b) != aes.BlockSize {
+		return 0, ErrCursor
+	}
+	j.seal.Decrypt(b, b)
+	pos := binary.BigEndian.Uint64(b)
+	if pos > uint64(len(j.out)) { // any other key gives a huge number
+		return 0, ErrCursor
+	}
+	return int(pos), nil //nolint:gosec // G115: at most len(j.out)
+}
+
+// After implements Feed.
+func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int) (Page, error) {
+	j.mu.Lock()
+	j.ready()
+	j.mu.Unlock()
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	pos := 0
+	if cursor != "" {
+		var err error
+		if pos, err = j.position(cursor); err != nil {
+			return Page{}, err
+		}
+	}
+	page := Page{Messages: []Message{}, AsOf: j.now()}
+	for ; pos < len(j.out) && len(page.Messages) < limit; pos++ {
+		if j.visible(scope, j.out[pos]) {
+			page.Messages = append(page.Messages, j.out[pos])
+		}
+	}
+	page.Next = j.cursor(pos)
+	return page, nil
+}
+
+// visible adds to Scope.sees that an erased incident leaves only its erasure
+// behind, and that a partner hears of that only if it was sent something else
+// about the incident.
+func (j *Journal) visible(scope Scope, m Message) bool {
+	if m.Type != ErasureRequested {
+		return scope.sees(m) && !j.erased[m.Reference]
+	}
+	return scope.sees(m) && slices.ContainsFunc(j.about[m.Reference], func(i int) bool {
+		return j.out[i].Type != ErasureRequested && scope.sees(j.out[i])
+	})
+}
+
+// Record implements Inbox.
+func (j *Journal) Record(_ context.Context, partner string, scope Scope, m Message) (Receipt, error) {
+	if err := m.CheckClock(j.now()); err != nil {
+		return Receipt{}, err
+	}
+	data, err := Encode(m)
+	if err != nil {
+		return Receipt{}, err
+	}
+	sum, key := sha256.Sum256(data), receivedKey{partner, m.ID}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	r, err := j.answer(scope, m)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if prev, dup := j.received[key]; dup {
+		if prev != sum {
+			return Receipt{}, ErrConflict
+		}
+		r.Duplicate = true
+		return r, nil
+	}
+	j.received[key] = sum
+	j.order = append(j.order, m.inUTC())
+	return r, nil
+}
+
+// answer finds what m is about among the things that were shared in this scope:
+// the request that a status names, the facility's own handover for a
+// confirmation, and otherwise the incident.
+func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
+	var found, back bool
+	for _, i := range j.about[m.Reference] {
+		o := j.out[i]
+		if !scope.sees(o) {
+			continue
+		}
+		switch {
+		case m.Confirmation != nil:
+			if o.Handover != nil && o.Handover.FacilityID == m.Confirmation.FacilityID {
+				found, back = true, false // a new record after a withdrawal counts
+			} else if o.NoHandover != nil && o.NoHandover.FacilityID == m.Confirmation.FacilityID {
+				back = true
+			}
+		case m.Ambulance != nil && m.Ambulance.RequestID != nil:
+			found = found || (o.AmbulanceRequest != nil && o.AmbulanceRequest.RequestID == *m.Ambulance.RequestID)
+			back = back || (o.Withdrawal != nil && o.Withdrawal.RequestID == *m.Ambulance.RequestID)
+		default:
+			found = true
+		}
+	}
+	switch {
+	case !found || j.erased[m.Reference]:
+		return Receipt{}, ErrUnknownReference
+	case m.Confirmation != nil && back:
+		return Receipt{}, ErrHandoverWithdrawn
+	case m.Ambulance == nil || m.Ambulance.RequestID == nil:
+		return Receipt{}, nil
+	case back:
+		return Receipt{Request: RequestWithdrawn}, nil
+	}
+	return Receipt{Request: RequestOpen}, nil
+}
+
+// Received lists what partners sent, in the order of arrival.
+func (j *Journal) Received() []Message {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return slices.Clone(j.order)
+}
