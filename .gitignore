@@ -1,6 +1,7 @@
 # --- Governing documents: confidential, never committed (public repo) ---
 # ISP v3.0 is classified "Confidential, internal"; see docs/adr/ADR-0008.
-/*.pdf
+# PDFs in any folder. Publish one only on purpose, with git add -f.
+*.pdf
 /sa/
 /protocol/
 /agreements/
