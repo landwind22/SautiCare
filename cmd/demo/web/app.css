@@ -20,7 +20,8 @@
   --bg: #f6f5f1;
   --panel: #ffffff;
   --line: #e3e0d9;
-  --line-strong: #c9c5bc;
+  /* Edges of controls: 3:1 or more on every surface (WCAG 1.4.11). */
+  --line-strong: #807a71;
   --focus: #466d00;
   /* Readings in text: each a text-safe step (4.5:1 or more on white). */
   --t-red: #b42318;
@@ -198,7 +199,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; font-weight: 600; }
 .phone-name { font-weight: 700; color: #fff; }
 .screen { background: var(--lcd); color: var(--lcd-ink); border-radius: 8px; padding: 10px 12px; min-height: 196px; display: flex; flex-direction: column; gap: 8px; box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.25); }
 .screen-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 14px; flex: 1; margin: 0; }
-.screen-meta { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
+.screen-meta { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
 .screen-input { font: 15px var(--mono); width: 100%; padding: 6px 8px; border: 1px solid #7a8c6a; border-radius: 4px; background: #eef4e8; color: var(--lcd-ink); }
 .screen-note { font-size: 12px; color: #7a271a; background: #fee4e2; border-radius: 4px; padding: 4px 6px; margin: 0; }
 .soft { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 10px; }
@@ -292,7 +293,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; font-weight: 600; }
 .sp-map .me-halo { fill: rgba(31, 95, 176, 0.18); }
 .sp-map .dest { fill: #b42318; stroke: #fff; stroke-width: 2; }
 .sp-map .fac { fill: #067647; stroke: #fff; stroke-width: 2; }
-.sp-map .lbl { font-size: 11px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.sp-map .lbl { font-size: 12px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
 .sp-map.pickable svg { cursor: crosshair; }
 .sp-fac { display: grid; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .sp-fac label { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; font-size: 14px; cursor: pointer; }
@@ -366,7 +367,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; font-weight: 600; }
 .qrow .q-role { display: block; font-size: 13px; overflow-wrap: anywhere; }
 .qrow .q-role b { font-weight: 600; color: var(--muted); margin-right: 6px; }
 .qrow .q-wait { text-align: right; font-weight: 750; font-variant-numeric: tabular-nums; font-size: 16px; }
-.qrow .q-wait small { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.qrow .q-wait small { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 .qrow .q-wait.overdue { color: var(--t-red); }
 .qrow .q-wait.overdue small { color: var(--t-red); }
 @media (max-width: 640px) {
@@ -385,7 +386,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; font-weight: 600; }
 .inc-head h3 { font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .state { font-size: 14px; font-weight: 700; }
 .clock { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 750; font-size: 20px; text-align: right; }
-.clock small { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.clock small { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 .facts { margin: 6px 0 10px; font-size: 15px; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--muted); font-weight: 600; }
 .tags li.esc { color: var(--t-red); }
@@ -411,9 +412,9 @@ th { color: var(--muted); font-weight: 700; }
 .tl { display: block; overflow: visible; }
 .tl-seg rect { fill: var(--tl-done); }
 .tl-seg.open rect { fill: var(--tl-open); }
-.tl-seg text { font-size: 11px; font-weight: 700; fill: #fff; }
+.tl-seg text { font-size: 12px; font-weight: 700; fill: #fff; }
 .tl-seg.open text { fill: var(--ink); }
-.tl-tick { font-size: 10px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.tl-tick { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 .cascade { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 20px; margin: 6px 0 12px; }
 .wave h4 { margin: 0 0 4px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .wave ul { list-style: none; margin: 0; padding: 0; }
@@ -442,7 +443,7 @@ th { color: var(--muted); font-weight: 700; }
 .ch-svg { display: block; overflow: visible; }
 .ch-grid { stroke: #e7e4dd; stroke-width: 1; }
 .ch-base { stroke: #c9c5bc; stroke-width: 1; }
-.ch-tick { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.ch-tick { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 .ch-label { font-size: 13px; fill: var(--ink); font-weight: 600; }
 .ch-value { font-size: 13px; fill: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .ch-n { font-size: 12px; fill: var(--muted); font-weight: 500; }
@@ -482,7 +483,7 @@ th { color: var(--muted); font-weight: 700; }
 .ward.t3 { fill: var(--ward-3); }
 .ward-name { font-size: 15px; font-weight: 750; text-anchor: middle; fill: #3a3733; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
 .landmark circle { fill: #7d7971; stroke: transparent; stroke-width: 10; }
-.landmark text { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.landmark text { font-size: 12px; fill: var(--muted); paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
 .leader { stroke: #57534d; stroke-width: 1.25; }
 .link { fill: none; stroke-width: 2; stroke-linecap: round; }
 .link.o-pending { stroke: var(--o-pending); stroke-dasharray: 6 4; animation: march 0.9s linear infinite; }
@@ -494,7 +495,7 @@ th { color: var(--muted); font-weight: 700; }
 .link.hl { stroke-width: 3.5; }
 @keyframes march { to { stroke-dashoffset: -10; } }
 .resp rect { fill: #fff; stroke: var(--ink); stroke-width: 1.5; }
-.resp text { font-size: 11px; font-weight: 800; text-anchor: middle; fill: var(--ink); }
+.resp text { font-size: 12px; font-weight: 800; text-anchor: middle; fill: var(--ink); }
 /* A responder shown where they are (a smartphone's fix, or the place a VHT
    sent): filled, so it reads apart from the ward groups. */
 .resp.located rect { fill: #1f5fb0; stroke: #fff; stroke-width: 2; }
@@ -502,7 +503,7 @@ th { color: var(--muted); font-weight: 700; }
 /* A registered health facility: a green square with a white cross. */
 .facility rect { fill: #067647; stroke: #fff; stroke-width: 1.5; }
 .facility .cross { stroke: #fff; stroke-width: 2.5; stroke-linecap: round; fill: none; }
-.facility text { font-size: 11px; font-weight: 700; fill: #055c37; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.facility text { font-size: 12px; font-weight: 700; fill: #055c37; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
 /* The VHT on a transporter's smartphone map. */
 .sp-map .vhtpt { fill: #7a3fb0; stroke: #fff; stroke-width: 2.5; }
 .sp-map .via { stroke: #7a3fb0; stroke-width: 2; stroke-dasharray: 4 3; fill: none; }
@@ -539,6 +540,19 @@ th { color: var(--muted); font-weight: 700; }
   .runbar { margin: 12px 16px 0; grid-template-columns: 1fr; padding: 14px; }
   .panel { padding: 14px; }
   .status { text-align: left; }
+}
+
+/* Fingers get 44px targets; a mouse keeps the denser layout. */
+@media (pointer: coarse) {
+  :is(button, select, summary, .demo-nav a, label:has(> input), input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 44px; }
+  :is(summary, .demo-nav a, label:has(> input)) { align-content: center; }
+  .demo-nav a { display: inline-flex; align-items: center; }
+  .mode button, .tab, .filter { min-width: 44px; justify-content: center; align-items: center; }
+}
+
+/* Forced colours drop fills, so the chosen control needs an edge. */
+@media (forced-colors: active) {
+  :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -37,7 +37,7 @@
 .tab-state.st-unavailable { color: var(--muted); }
 .tab[aria-selected="true"] .tab-state { color: var(--lime); }
 
-.chip { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
+.chip { display: inline-block; font-size: 12px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
 .chip.st-notified { background: #dbe9fb; color: #174a8b; }
 .chip.st-standby { background: #fdf0d2; color: #7a4a00; }
 .chip.st-engaged { background: #d7f2e5; color: #05603a; }
@@ -66,7 +66,7 @@
 .crew.driven { box-shadow: 0 0 0 3px var(--lime), 0 10px 24px rgba(16, 13, 16, 0.2); }
 .crew-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; padding: 2px 4px 10px; border-bottom: 1px solid #2a3542; }
 .crew-head h3 { font-size: 18px; color: #fff; }
-.crew-brand { margin: 0 0 2px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #ff8a7a; }
+.crew-brand { margin: 0 0 2px; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #ff8a7a; }
 .crew-meta { margin: 0; font-size: 12px; color: #a9b6c3; text-align: right; }
 .crew-body { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; min-height: 420px; }
 .crew .sp-card { border-color: #2a3542; background: #16212c; color: #e7edf3; }
@@ -86,7 +86,7 @@
 /* The map of actors. */
 .ems-map-panel .map-mount { height: clamp(520px, 78vh, 860px); }
 .ems-base path { fill: #dbe9fb; stroke: #174a8b; stroke-width: 1.5; }
-.ems-base text { font-size: 11px; font-weight: 700; fill: #174a8b; text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.ems-base text { font-size: 12px; font-weight: 700; fill: #174a8b; text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
 .vht-radius { fill: rgba(122, 63, 176, 0.06); stroke: var(--k-vht); stroke-width: 1.25; stroke-dasharray: 4 4; }
 .ln { stroke-linecap: round; fill: none; }
 .ln.offer { stroke: var(--st-notified); stroke-width: 2; stroke-dasharray: 6 4; animation: march 0.9s linear infinite; }
@@ -111,7 +111,7 @@
 .actor.k-vht .body { fill: var(--k-vht); }
 .actor.k-boda .body { fill: var(--k-boda); }
 .actor.k-ambulance .body { fill: var(--k-amb); }
-.actor .tag { font-size: 10.5px; font-weight: 800; text-anchor: middle; fill: #fff; pointer-events: none; }
+.actor .tag { font-size: 12px; font-weight: 800; text-anchor: middle; fill: #fff; pointer-events: none; }
 .actor .halo { fill: none; stroke: transparent; stroke-width: 3; }
 .actor.st-notified .halo { stroke: var(--st-notified); animation: pulse 1.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
 .actor.st-standby .halo { stroke: var(--st-standby); }
@@ -120,7 +120,7 @@
 .actor.sel .body { stroke: var(--brand); stroke-width: 3; }
 .actor:focus-visible .halo { stroke: var(--focus); }
 .actor .gps { fill: #fff; stroke: #1f5fb0; stroke-width: 2; }
-.actor .rider { font-size: 11px; font-weight: 800; fill: var(--k-vht); paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.actor .rider { font-size: 12px; font-weight: 800; fill: var(--k-vht); paint-order: stroke; stroke: #fff; stroke-width: 3px; }
 .ring-key { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 3px solid; vertical-align: -1px; }
 .ring-key.st-notified { border-color: var(--st-notified); }
 .ring-key.st-standby { border-color: var(--st-standby); }
@@ -139,7 +139,7 @@
 .tl-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; display: grid; gap: 4px; }
 .tl-list li { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .tl-list time { font-variant-numeric: tabular-nums; font-weight: 700; margin-right: 8px; color: var(--muted); }
-.msg-chip, .rule-chip { display: inline-block; font-size: 11px; font-weight: 800; padding: 1px 6px; border-radius: 6px; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.msg-chip, .rule-chip { display: inline-block; font-size: 12px; font-weight: 800; padding: 1px 6px; border-radius: 6px; margin-right: 4px; font-variant-numeric: tabular-nums; }
 .msg-chip { background: #e6edf7; color: #174a8b; }
 .rule-chip { background: #f4eedf; color: #6b4a00; }
 .ans-declined, .ans-no_answer { color: var(--t-declined); font-weight: 600; }

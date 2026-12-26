@@ -70,7 +70,7 @@ export class SmartApp {
     this.alerted = new Set();
     this.tapped = "";
     this.lock = h("p", { class: "phone-lock", hidden: true });
-    this.body = h("div", { class: crew ? "crew-body" : "sp-body" });
+    this.body = h("div", { class: crew ? "crew-body" : "sp-body", tabindex: crew ? null : "0", role: "group", "aria-label": crew ? "Crew screen" : "Phone screen" });
     this.live = h("p", { class: "visually-hidden", "aria-live": "polite" });
     if (crew) {
       this.head = h("div", { class: "crew-head" });

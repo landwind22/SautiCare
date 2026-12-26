@@ -32,7 +32,7 @@ function attempts(list) {
   return list.map((a) => a.kind + " by " + a.channel + ": " + a.status + (a.delivery ? " (" + a.delivery + ")" : "")).join("; ") || "—";
 }
 
-const TEXT_W = 6.4; // px per character at the chart's 11px labels
+const TEXT_W = 7; // px per character at the chart's 12px labels
 
 // timelineChart draws an incident's intervals from T1 as one row of
 // blocks, sized to width px. The T-times list under it is its table view.
