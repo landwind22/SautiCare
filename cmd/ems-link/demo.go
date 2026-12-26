@@ -57,10 +57,17 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	yes.Ambulance = &emslink.Ambulance{Status: "accepted", RequestID: &asked}
 	unit := envelope(emslink.AmbulanceReported, ref, begin.Add(12*time.Minute))
 	unit.Ambulance = &emslink.Ambulance{Status: "dispatched", RequestID: &asked, Unit: "TEST-AMB-1", ExpectedArrivalAt: &eta}
+	if err := errors.Join(send(c.desk, ack), send(c.desk, yes), send(c.desk, unit), send(c.desk, unit), p.publish(begin.Add(30*time.Minute))); err != nil {
+		return err
+	}
+	coming, err := read(facility)
+	if err != nil {
+		return err
+	}
+	i = slices.IndexFunc(coming, func(m emslink.Message) bool { return m.Handover != nil && m.Reference == ref })
 	taken := envelope(emslink.HandoverConfirmed, ref, begin.Add(31*time.Minute))
-	taken.Confirmation = &emslink.Confirmation{FacilityID: places.Facilities[0].ID, ReceivingUnit: "maternity"}
-	if err := errors.Join(send(c.desk, ack), send(c.desk, yes), send(c.desk, unit), send(c.desk, unit),
-		p.publish(begin.Add(30*time.Minute)), send(c.facility, taken), p.publish(begin.Add(48*time.Minute))); err != nil {
+	taken.Confirmation = &emslink.Confirmation{HandoverID: coming[i].ID, FacilityID: places.Facilities[0].ID, ReceivingUnit: "maternity"}
+	if err := errors.Join(send(c.facility, taken), p.publish(begin.Add(48*time.Minute))); err != nil {
 		return err
 	}
 	show := func(side string, ms []emslink.Message) {

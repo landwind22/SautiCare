@@ -82,11 +82,13 @@ func TestAFacilityHasOnlyItsOwnHandovers(t *testing.T) {
 	refA, refB := incident.Reference(exampleRef), incident.Reference("0000000000")
 	j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
 	var erasures []Message
+	record := map[incident.Reference]uuid.UUID{}
 	for ref, facility := range map[incident.Reference]string{refA: a, refB: b} {
 		h, e := about(ref, HandoverRecorded), about(ref, ErasureRequested)
 		h.Handover = &Handover{FacilityID: facility, Severity: incident.SevRed, Category: "trauma", AgeBand: "unknown"}
 		e.Erasure = &Erasure{Reason: "consent_withdrawn"}
 		erasures = append(erasures, e)
+		record[ref] = h.ID
 		if err := j.Publish(h); err != nil {
 			t.Fatal(err)
 		}
@@ -105,13 +107,17 @@ func TestAFacilityHasOnlyItsOwnHandovers(t *testing.T) {
 			}
 		}
 	}
-	confirm := func(s Scope, ref incident.Reference, facility string) error {
+	confirmation := func(ref incident.Reference, facility string) Message {
 		m := about(ref, HandoverConfirmed)
-		m.Confirmation = &Confirmation{FacilityID: facility}
-		_, err := j.Record(t.Context(), "one", s, m)
+		m.Confirmation = &Confirmation{HandoverID: record[ref], FacilityID: facility}
+		return m
+	}
+	confirm := func(s Scope, ref incident.Reference, facility string) error {
+		_, err := j.Record(t.Context(), "one", s, confirmation(ref, facility))
 		return err
 	}
-	if err := confirm(scope(a), refA, a); err != nil {
+	first := confirmation(refA, a)
+	if _, err := j.Record(t.Context(), "one", scope(a), first); err != nil {
 		t.Errorf("its own handover: %v", err)
 	}
 	for name, err := range map[string]error{"another's handover": confirm(scope(a), refB, b), "its own handover for another": confirm(scope(a), refA, b),
@@ -124,6 +130,20 @@ func TestAFacilityHasOnlyItsOwnHandovers(t *testing.T) {
 	back.NoHandover = &NoHandover{FacilityID: a}
 	if err := errors.Join(j.Publish(back), confirm(scope(a), refA, a)); !errors.Is(err, ErrHandoverWithdrawn) {
 		t.Errorf("confirming a handover that was withdrawn: err = %v", err)
+	}
+	// The facility never heard that its answer had arrived, and asks again.
+	if got, err := j.Record(t.Context(), "one", scope(a), first); err != nil || !got.Duplicate {
+		t.Errorf("repeating what was recorded before the withdrawal: %+v, err = %v", got, err)
+	}
+	// A new record for the same facility does not bring the old one back.
+	again := about(refA, HandoverRecorded)
+	again.Handover = &Handover{FacilityID: a, Severity: incident.SevRed, Category: "trauma", AgeBand: "unknown"}
+	if err := errors.Join(j.Publish(again), confirm(scope(a), refA, a)); !errors.Is(err, ErrHandoverWithdrawn) {
+		t.Errorf("confirming the old record after a new one: err = %v", err)
+	}
+	record[refA] = again.ID
+	if err := confirm(scope(a), refA, a); err != nil {
+		t.Errorf("confirming the new record: %v", err)
 	}
 	gone := about(refB, HandoverWithdrawn)
 	gone.NoHandover = &NoHandover{FacilityID: b}

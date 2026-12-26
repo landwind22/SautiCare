@@ -5,8 +5,10 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sautihealth.com/sauti/internal/platform/metrics"
@@ -24,20 +26,27 @@ const (
 // Metrics counts what the link does. No name or value holds incident data.
 type Metrics struct {
 	requests, refused, limited, failed, recorded, duplicates *metrics.Counter
-	silence                                                  *metrics.Gauge
+	watched                                                  atomic.Pointer[guard]
 }
 
 // NewMetrics registers the link's metrics.
 func NewMetrics(r *metrics.Registry) *Metrics {
-	return &Metrics{
+	m := &Metrics{
 		requests:   r.Counter("sauti_ems_requests_total", "Requests from partners of the 912 link."),
 		refused:    r.Counter("sauti_ems_refused_total", "Partner requests refused with a 4xx status."),
 		limited:    r.Counter("sauti_ems_rate_limited_total", "Partner requests refused by a limit."),
 		failed:     r.Counter("sauti_ems_failed_total", "Partner requests that ended in a 5xx status."),
 		recorded:   r.Counter("sauti_ems_messages_recorded_total", "Messages from partners that were recorded."),
 		duplicates: r.Counter("sauti_ems_messages_duplicate_total", "Messages from partners that were recorded before."),
-		silence:    r.Gauge("sauti_ems_partner_silence_seconds", "Seconds since the quietest expected partner was last answered."),
 	}
+	// Worked out at each scrape: a partner that is silent causes no request.
+	r.GaugeFunc("sauti_ems_partner_silence_seconds", "Seconds since the quietest expected partner was last answered.", func() float64 {
+		if g := m.watched.Load(); g != nil {
+			return g.silence().Seconds()
+		}
+		return 0
+	})
+	return m
 }
 
 // guard limits each partner and remembers when it was last answered.
@@ -55,10 +64,29 @@ type partnerState struct {
 
 func newGuard(now func() time.Time, ids []string) *guard {
 	g := &guard{now: now, state: map[string]*partnerState{}}
-	for _, id := range ids {
-		g.state[id] = &partnerState{tokens: burst, at: now(), seen: now()}
-	}
+	g.expect(ids)
 	return g
+}
+
+func (g *guard) fresh() *partnerState {
+	return &partnerState{tokens: burst, at: g.now(), seen: g.now()}
+}
+
+// expect sets who is on the partner list. Those who stay keep their limits and
+// their last contact.
+func (g *guard) expect(ids []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id := range g.state {
+		if !slices.Contains(ids, id) {
+			delete(g.state, id)
+		}
+	}
+	for _, id := range ids {
+		if g.state[id] == nil {
+			g.state[id] = g.fresh()
+		}
+	}
 }
 
 // enter takes one token. When it reports false, wait is when to try again.
@@ -67,9 +95,8 @@ func (g *guard) enter(id string) (wait time.Duration, ok bool) {
 	defer g.mu.Unlock()
 	now := g.now()
 	s := g.state[id]
-	if s == nil {
-		s = &partnerState{tokens: burst, at: now, seen: now}
-		g.state[id] = s
+	if s == nil { // taken off the list a moment ago
+		return time.Second, false
 	}
 	s.tokens = min(burst, s.tokens+now.Sub(s.at).Seconds()*ratePerSecond)
 	s.at = now
@@ -87,9 +114,13 @@ func (g *guard) enter(id string) (wait time.Duration, ok bool) {
 func (g *guard) leave(id string, answered bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.state[id].inFlight--
+	s := g.state[id]
+	if s == nil {
+		return
+	}
+	s.inFlight = max(0, s.inFlight-1)
 	if answered {
-		g.state[id].seen = g.now()
+		s.seen = g.now()
 	}
 }
 
@@ -135,7 +166,11 @@ func (s *Server) note(r *http.Request, partner string, o *outcome, took time.Dur
 	case o.status >= 400:
 		level = slog.LevelWarn
 	}
-	s.Log.LogAttrs(r.Context(), level, "ems link request", slog.String("partner", partner), slog.String("method", r.Method), slog.String("path", r.Pattern),
+	method := r.Method
+	if method != http.MethodGet && method != http.MethodPost {
+		method = "other" // the caller may choose any word
+	}
+	s.Log.LogAttrs(r.Context(), level, "ems link request", slog.String("partner", partner), slog.String("method", method), slog.String("path", r.Pattern),
 		slog.Int("status", o.status), slog.String("result", o.code), slog.String("type", o.typ), slog.String("message", o.message), slog.Duration("took", took))
 	if s.Metrics == nil {
 		return

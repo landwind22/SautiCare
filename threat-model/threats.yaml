@@ -781,6 +781,8 @@ threats:
       - internal/emslink/message_test.go::TestOnlyTheAgreedFormOfAnIdentifierPasses
       - internal/emslink/build_test.go::TestNoInternalIdentifierLeavesInAMessage
       - internal/emslink/delivery_test.go::TestOneIncidentThatFailsDoesNotHoldUpAnother
+      - internal/emslink/delivery_test.go::TestFailingIncidentsDoNotStarveTheOthers
+      - internal/emslink/delivery_test.go::TestNothingErasedIsSentWhenThePartnerRecovers
       - internal/emslink/exchange_test.go::TestAFacilityHasOnlyItsOwnHandovers
       - internal/emslink/exchange_test.go::TestAnErasureRemovesWhatTheJournalHeld
       - internal/platform/emshttp/emshttp_test.go::TestOnlyAListedCertificateGetsIn

@@ -82,9 +82,9 @@ func (p *player) begin(now time.Time) error {
 	erasure := envelope(emslink.ErasureRequested, ref, s.At(end+10*time.Minute))
 	erasure.Erasure = &emslink.Erasure{Reason: "retention_end"}
 
-	answered := func() bool { return p.answered(ask.AmbulanceRequest.RequestID) }
+	served := func() bool { return p.served(ask.AmbulanceRequest.RequestID) }
 	if merges {
-		back.OccurredAt, answered = s.At(14*time.Minute), nil // the responder no longer needs it
+		back.OccurredAt, served = s.At(14*time.Minute), nil // the responder no longer needs it
 	}
 	msgs = append(msgs, ask, handover, erasure)
 	if merges {
@@ -95,17 +95,18 @@ func (p *player) begin(now time.Time) error {
 	for _, m := range msgs {
 		p.due = append(p.due, scheduled{m: m})
 	}
-	p.due = append(p.due, scheduled{m: back, unless: answered})
+	p.due = append(p.due, scheduled{m: back, unless: served})
 	slices.SortStableFunc(p.due, func(a, b scheduled) int { return a.m.OccurredAt.Compare(b.m.OccurredAt) })
 	p.n++
 	p.last.id, p.last.ref, p.last.ends = events[0].IncidentID, ref, s.At(emslink.SampleEnd)
 	return p.publish(now)
 }
 
-// answered reports whether 912 has said that it sends something.
-func (p *player) answered(request uuid.UUID) bool {
+// served reports whether a unit has taken the patient to a facility. Until
+// then the end of the emergency takes the request back, whatever 912 answered.
+func (p *player) served(request uuid.UUID) bool {
 	return slices.ContainsFunc(p.journal.Received(), func(m emslink.Message) bool {
-		return m.Ambulance != nil && m.Ambulance.RequestID != nil && *m.Ambulance.RequestID == request && m.Ambulance.Status != "declined"
+		return m.Ambulance != nil && m.Ambulance.RequestID != nil && *m.Ambulance.RequestID == request && m.Ambulance.Status == "at_facility"
 	})
 }
 

@@ -16,9 +16,9 @@ You need Go and this repository. No database is used, and all data is synthetic.
 
 All three listen on this computer only.
 
-**The sandbox** starts an emergency at once and another one every two minutes. Each runs 20 times faster than in life; `-pace` and `-every` change that. Every second emergency is a second call about the one before it. It merges, is split off again, and its ambulance request and handover are withdrawn. Ten minutes after an emergency ends, in its own time, Sauti asks for its erasure.
+**The sandbox** starts an emergency at once and another one every two minutes. Each runs 10 times faster than in life; `-pace` and `-every` change that. Every second emergency is a second call about the one before it, as long as that one has not ended. It merges, is split off again, and its ambulance request and handover are withdrawn. Ten minutes after an emergency ends, in its own time, Sauti asks for its erasure.
 
-The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` command that reads the messages for 912. Use `facility.pem` and `facility-key.pem` to read as a facility. The certificates are valid for one day, and a new start uses them again while they are. A new start forgets everything else: an old read position gets `invalid_cursor`, and an old reference gets `unknown_reference`.
+The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` command that reads the messages for 912. Use `facility.pem` and `facility-key.pem` to read as a facility. The certificates are valid for one day. A new start uses them again while they are good for at least another hour. After that it writes a new set with a new authority, so load all the files again. A new start forgets everything else: an old read position gets `invalid_cursor`, and an old reference gets `unknown_reference`.
 
 **The desk** shows the emergencies that wait for an answer first. It sends nothing by itself. "Practise a lost link" cuts the connection, so that staff can practise going back to the telephone. The page works on a phone, with a keyboard alone, and with a screen reader's announcements. No person who uses a screen reader has tested it.
 
@@ -52,7 +52,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Reason for an ambulance request | placeholder codes | the clinical team and the Ministry |
 | Ambulance status | seven codes | 912's own list |
 | Receiving unit | eight codes | the facilities' own list |
-| Form of 912's incident numbers and call signs | a draft form | 912 |
+| Form of 912's incident numbers and call signs | a placeholder form | 912. Its own form must replace the placeholder before use |
 | Sex, vital signs, consciousness, care given on scene | no | agreement, the clinical team, and the DPO: each is a new kind of record |
 | Names, telephone numbers, national IDs, notes | never | there is no field for them |
 
@@ -80,7 +80,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Authenticate, authorise, then validate (REC-API-14) | certificate, partner list and message type come before the content |
 | Limits for each caller (REC-API-15, 16) | 10 requests a second, bursts of 60, 8 at a time, 16 KiB, and time limits |
 | Block one caller at once (REC-API-17) | a partner that is taken off the list is refused from its next request |
-| Watch use and refusals (REC-API-18) | counters, a log line for each request without incident data, and the time that the quietest partner has been silent |
+| Watch use and refusals (REC-API-18) | counters, a log line without incident data for each message that arrives and each refusal, and the time that the quietest partner has been silent. An ordinary read is logged at debug level only, which the sandbox does not show |
 | NENA's [EIDO](https://kb.nena.org/wiki/EIDO_(Emergency_Incident_Data_Object)), the North American format for this purpose | the same idea: each message is a snapshot of the whole incident. The fields are not mapped. If 912's system reads EIDO, map them then |
 
 EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-and-EROs-data-Exchange-PDF.pdf) finds no common European standard for this exchange. A small contract that can be mapped later is therefore a reasonable start.

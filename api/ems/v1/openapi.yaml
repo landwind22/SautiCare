@@ -18,15 +18,15 @@ info:
 
     ## Answers that only a person gives
     `incident.acknowledged` means that a person at the 912 desk has seen the incident. `handover.confirmed` means that
-    the facility has taken over the patient. **Never send either automatically,** for example when a message arrives.
+    the facility has taken over the patient of that handover record. **Never send either automatically,** for example when a message arrives.
 
     ## Ambulance requests
     - 912 answers with `accepted` or `declined`, or directly with the status of a unit.
     - 912 may change its decision. For a request, the newest answer counts. For a unit, its newest status counts.
     - Several units may answer one request.
     - A request keeps the `reference` that it was made with, also after a merge. Answer with that reference.
-    - Sauti takes a request back with `ambulance.request_withdrawn`, also when the incident closes. 912 decides what a
-      unit on its way does. The answer to a status says in `request` whether the request still stands.
+    - Sauti takes a request back with `ambulance.request_withdrawn`, also when the incident closes before a unit has
+      brought the patient to a facility. 912 decides what a unit on its way does. The answer to a status says in `request` whether the request still stands.
     - How soon 912 answers, and what Sauti then does, is not agreed yet.
 
     ## Order and time
@@ -481,9 +481,10 @@ components:
     Confirmation:
       type: object
       description: The facility has taken over the patient. `occurred_at` is the time of the handover. Never send this automatically.
-      required: [facility_id]
+      required: [handover_id, facility_id]
       additionalProperties: false
       properties:
+        handover_id: {type: string, format: uuid, x-data-class: link, description: The `message_id` of the `handover.record` that is confirmed}
         facility_id: {$ref: "#/components/schemas/Code"}
         receiving_unit: {enum: [emergency, maternity, newborn, paediatrics, theatre, intensive_care, ward, other], x-data-class: operational}
     Page:
@@ -647,4 +648,4 @@ components:
         type: handover.confirmed
         reference: "1234567894"
         occurred_at: "2026-12-01T06:31:00Z"
-        confirmation: {facility_id: hc_test_1, receiving_unit: maternity}
+        confirmation: {handover_id: 019b5a00-0000-7000-8000-000000000004, facility_id: hc_test_1, receiving_unit: maternity}

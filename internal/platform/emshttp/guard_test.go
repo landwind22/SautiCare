@@ -70,7 +70,10 @@ func TestSilenceFollowsTheQuietestPartner(t *testing.T) {
 
 func TestTheLimitAnswersWithATimeToWait(t *testing.T) {
 	r := newRig(t)
-	r.api.guard.state["ems-912"].tokens = 0
+	now := time.Now()
+	g := r.api.guarded()
+	g.now = func() time.Time { return now } // or a slow machine would earn a new token
+	g.state["ems-912"].tokens, g.state["ems-912"].at = 0, now
 	a := r.do(r.desk, "GET", "/messages", "", "")
 	if a.Status != http.StatusTooManyRequests || a.Code != "rate_limited" || a.Header.Get("Retry-After") != "1" {
 		t.Errorf("%d %s, Retry-After %q", a.Status, a.raw, a.Header.Get("Retry-After"))
@@ -86,13 +89,14 @@ func TestEachRequestIsCountedAndLoggedWithoutTheIncident(t *testing.T) {
 	var log bytes.Buffer
 	reg := metrics.NewRegistry()
 	r.api.Log, r.api.Metrics = slog.New(slog.NewJSONHandler(&log, nil)), NewMetrics(reg)
+	r.do(r.desk, "SARAH-NAKATO", "/messages", "", "")
 	body := r.encoded(emslink.IncidentAcknowledged)
 	for range 2 {
 		r.do(r.desk, "POST", "/messages", "application/json", body)
 	}
 	r.do(r.desk, "POST", "/messages", "application/json", `{"caller":"0772123456"}`)
 	r.do(must[TestCert](t)(r.ca.Issue("stranger")), "GET", "/messages", "", "")
-	for name, want := range map[string]float64{"sauti_ems_requests_total": 4, "sauti_ems_refused_total": 2,
+	for name, want := range map[string]float64{"sauti_ems_requests_total": 5, "sauti_ems_refused_total": 3,
 		"sauti_ems_messages_recorded_total": 1, "sauti_ems_messages_duplicate_total": 1, "sauti_ems_failed_total": 0} {
 		if got, ok := reg.Value(name); !ok || got != want {
 			t.Errorf("%s = %v, want %v", name, got, want)
@@ -103,7 +107,7 @@ func TestEachRequestIsCountedAndLoggedWithoutTheIncident(t *testing.T) {
 			t.Errorf("the log has no %s:\n%s", want, log.String())
 		}
 	}
-	for _, secret := range []string{string(r.ref), "TEST-1", "0772123456", "obstetric"} {
+	for _, secret := range []string{string(r.ref), "TEST-1", "0772123456", "obstetric", "SARAH"} {
 		if strings.Contains(log.String(), secret) {
 			t.Errorf("the log holds %q", secret)
 		}
@@ -116,4 +120,36 @@ func TestPermissionIsCheckedBeforeTheContent(t *testing.T) {
 	if a := r.do(r.desk, "POST", "/messages", "application/json", bad); a.Code != "type_not_allowed" {
 		t.Errorf("a type that 912 may not send, with bad content: %s", a.raw)
 	}
+}
+
+// The gauge must rise although nobody calls, and forget who is off the list.
+func TestTheSilenceOfAPartnerIsSeenAtEachScrape(t *testing.T) {
+	now := time.Now()
+	reg := metrics.NewRegistry()
+	s := &Server{Metrics: NewMetrics(reg)}
+	g := s.guarded()
+	g.now = func() time.Time { return now }
+	a, b := emslink.EMS912(), emslink.Facility("clinic", "hc")
+	s.SetPartners(map[string]emslink.Partner{"a": a, "b": b})
+	s.Handler()
+	value := func() float64 { v, _ := reg.Value("sauti_ems_partner_silence_seconds"); return v }
+	now = now.Add(time.Minute)
+	if value() != 60 {
+		t.Fatalf("silence is %v s after a minute without a call", value())
+	}
+	if _, ok := g.enter(a.ID); !ok {
+		t.Fatal("refused")
+	}
+	g.leave(a.ID, true)
+	if value() != 60 {
+		t.Errorf("silence is %v s, but the clinic has been silent for a minute", value())
+	}
+	s.SetPartners(map[string]emslink.Partner{"a": a})
+	if value() != 0 {
+		t.Errorf("silence is %v s after the silent partner left the list", value())
+	}
+	if _, ok := g.enter(b.ID); ok {
+		t.Error("a partner that is off the list was let in")
+	}
+	g.leave(b.ID, true)
 }

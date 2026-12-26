@@ -38,10 +38,10 @@ const clock = (iso) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Af
 const newest = (a, b) => (a && Date.parse(a.occurred_at) > Date.parse(b.occurred_at) ? a : b);
 
 let state = null;
-let failedSince = null;
+let received = 0; // when state came, on this page's own clock
 let selected = null;
 let busy = false;
-let outcome = { text: "", bad: false };
+const outcomes = new Map(); // by emergency, so that a late answer stays with its own
 let shown = "";
 let heard = null;
 const drafts = new Map();
@@ -152,7 +152,7 @@ function requestSection(e, r) {
 					active.length ? "Send another unit" : "Send this unit",
 					() => {
 						const minutes = Number(draft.minutes);
-						if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) return tell("Enter the minutes as a whole number from 1 to 240.", true, `min-${r.id}`);
+						if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) return tell(e.ref, "Enter the minutes as a whole number from 1 to 240.", true, `min-${r.id}`);
 						say("unit", `${draft.unit} is on its way.`, { unit: draft.unit, status: "dispatched", minutes });
 					},
 					!active.length,
@@ -188,6 +188,7 @@ function requestSection(e, r) {
 }
 
 function drawDetail(e) {
+	const outcome = outcomes.get(selected) ?? { text: "", bad: false };
 	if (!e) {
 		$("detail").replaceChildren(el("h2", { id: "detail-h", tabIndex: -1 }, "Choose an emergency"), el("p", { className: "muted" }, selected ? "Sauti has asked to erase the emergency that was open here." : "Its details and your answers appear here."));
 		return;
@@ -221,7 +222,9 @@ function drawDetail(e) {
 
 /** Draws again only when something has changed, and keeps the focus where it was. */
 function draw() {
-	const lost = failedSince ?? (state && Date.parse(state.now) - Date.parse(state.as_of) > LOST_AFTER_MS ? state.as_of : null);
+	// The age grows by itself, also while a request hangs and nothing comes back.
+	const age = state ? Date.parse(state.now) - Date.parse(state.as_of) + performance.now() - received : performance.now();
+	const lost = age > LOST_AFTER_MS ? (state?.as_of ?? new Date(Date.now() - age).toISOString()) : null;
 	const alarm = lost ? `No contact with Sauti since ${clock(lost)}. What you see may be old. Go back to the telephone.` : "";
 	if ($("alarm").textContent !== alarm) $("alarm").textContent = alarm;
 	if (!state) return;
@@ -231,7 +234,7 @@ function draw() {
 
 	const list = emergencies(state);
 	announce(list);
-	const now = JSON.stringify([list.map((e) => [e, [...e.requests.values()].map((r) => [r, [...r.units]])]), selected, busy, outcome, Boolean(lost)]);
+	const now = JSON.stringify([list.map((e) => [e, [...e.requests.values()].map((r) => [r, [...r.units]])]), selected, busy, [...outcomes], Boolean(lost)]);
 	if (now === shown) return;
 	shown = now;
 	const focus = document.activeElement?.id;
@@ -257,21 +260,22 @@ function announce(list) {
 
 function open(ref) {
 	selected = ref;
-	outcome = { text: "", bad: false };
+	outcomes.delete(ref);
 	document.body.dataset.view = "detail";
 	draw();
 	$("detail-h").focus();
 }
 
-function tell(text, bad = false, focus = "outcome") {
-	outcome = { text, bad };
+/** Shows what became of an answer, at the emergency that it was about. */
+function tell(ref, text, bad = false, focus = "outcome") {
+	outcomes.set(ref, { text, bad });
 	draw();
-	$(focus)?.focus();
-	$("news").textContent = text;
+	$("news").textContent = ref === selected ? text : `${spoken(ref)}: ${text}`;
+	if (ref === selected) $(focus)?.focus();
 }
 
 async function post(path, body) {
-	const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+	const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
 	if (!res.ok) throw new Error(String(res.status));
 	return res.json();
 }
@@ -283,22 +287,22 @@ async function decide(decision, done) {
 	try {
 		answer = await post("api/decide", decision);
 	} catch {
-		answer = { ok: false, problem: "This page lost its server, so nothing was sent. Telephone Sauti." };
+		answer = { ok: false, problem: "Nobody confirmed this answer. It may have arrived. Press again, or telephone Sauti." };
 	}
 	await load();
 	busy = false;
-	if (!answer.ok) return tell(answer.problem, true);
-	tell(answer.request === "withdrawn" ? `${done} But Sauti has taken this request back.` : done);
+	if (!answer.ok) return tell(decision.reference, answer.problem, true);
+	tell(decision.reference, answer.request === "withdrawn" ? `${done} But Sauti has taken this request back.` : done);
 }
 
 async function load() {
 	try {
-		const res = await fetch("api/state");
+		const res = await fetch("api/state", { signal: AbortSignal.timeout(4000) });
 		if (!res.ok) throw new Error(String(res.status));
 		state = await res.json();
-		failedSince = null;
+		received = performance.now();
 	} catch {
-		failedSince ??= new Date().toISOString();
+		// The age of what is shown says it.
 	}
 	draw();
 }
@@ -317,6 +321,7 @@ $("back").onclick = () => {
 	($(`open-${selected}`) ?? $("list-h")).focus();
 };
 
+setInterval(draw, 1000);
 for (;;) {
 	await load();
 	await new Promise((resolve) => setTimeout(resolve, 1000));

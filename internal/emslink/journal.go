@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -176,15 +177,20 @@ func (j *Journal) Record(_ context.Context, partner string, scope Scope, m Messa
 	defer j.mu.Unlock()
 	j.ready()
 	r, err := j.answer(scope, m)
-	if err != nil {
+	if errors.Is(err, ErrUnknownReference) {
 		return Receipt{}, err
 	}
+	// What was recorded once stays recorded, also if Sauti has changed its mind
+	// before the partner asks again.
 	if prev, dup := j.received[key]; dup {
 		if prev != sum {
 			return Receipt{}, ErrConflict
 		}
 		r.Duplicate = true
 		return r, nil
+	}
+	if err != nil {
+		return Receipt{}, err
 	}
 	j.received[key] = sum
 	j.order = append(j.order, m.inUTC())
@@ -203,8 +209,9 @@ func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
 		}
 		switch {
 		case m.Confirmation != nil:
-			if o.Handover != nil && o.Handover.FacilityID == m.Confirmation.FacilityID {
-				found, back = true, false // a new record after a withdrawal counts
+			// A withdrawal takes back the records before it, not one that follows.
+			if o.Handover != nil && o.ID == m.Confirmation.HandoverID && o.Handover.FacilityID == m.Confirmation.FacilityID {
+				found, back = true, false
 			} else if o.NoHandover != nil && o.NoHandover.FacilityID == m.Confirmation.FacilityID {
 				back = true
 			}

@@ -22,72 +22,74 @@ type Delivery struct {
 
 	cursor string
 	held   map[incident.Reference][]Message
-	order  []incident.Reference // of held, the longest wait first
+	order  []incident.Reference // of held, the next to try first
 }
 
-// linkDown is how many incidents in a row must fail, with none getting
-// through, before a round gives up and leaves the rest for the next one.
+// linkDown is how many incidents must fail, with none getting through, before
+// a round gives up and leaves the rest for the next one.
 const linkDown = 3
 
 const pageSize = 50
 
-// Round sends what is waiting and then what is new. An error means that
-// something is still waiting; call Round again later.
+// Round reads what is new and then sends all that waits. An error means that
+// something still waits; call Round again later. The feed comes first, because
+// an erasure in it takes back what waits about that incident.
 func (d *Delivery) Round(ctx context.Context) error {
-	if d.held == nil {
-		d.held = map[incident.Reference][]Message{}
+	if err := d.read(ctx); err != nil {
+		return err
 	}
 	var last error
 	failed, sent := 0, 0
-	try := func(m Message) bool {
-		if ctx.Err() != nil || (failed >= linkDown && sent == 0) {
-			return false
-		}
-		err := d.To.Send(ctx, m)
-		if errors.Is(err, ErrRefused) {
-			d.Refused(m, err)
-			err = nil
-		}
-		if err != nil {
-			last, failed = err, failed+1
-			return false
-		}
-		sent++
-		return true
-	}
 	for _, ref := range slices.Clone(d.order) {
+		if ctx.Err() != nil || (failed >= linkDown && sent == 0) {
+			break
+		}
 		queue := d.held[ref]
-		for len(queue) > 0 && try(queue[0]) {
+		for len(queue) > 0 {
+			err := d.To.Send(ctx, queue[0])
+			if errors.Is(err, ErrRefused) {
+				d.Refused(queue[0], err)
+			} else if err != nil {
+				last, failed = err, failed+1
+				break
+			}
+			sent++
 			queue = queue[1:]
 		}
-		if d.held[ref] = queue; len(queue) == 0 {
-			delete(d.held, ref)
-			d.order = slices.DeleteFunc(d.order, func(r incident.Reference) bool { return r == ref })
-		}
-	}
-	for ctx.Err() == nil {
-		page, err := d.Feed.After(ctx, d.Scope, d.cursor, pageSize)
-		if err != nil {
-			return errors.Join(last, err)
-		}
-		for _, m := range page.Messages {
-			queue, waiting := d.held[m.Reference]
-			switch {
-			case waiting && m.Type == ErasureRequested:
-				d.held[m.Reference] = []Message{m} // what waits must not be sent any more
-			case waiting:
-				d.held[m.Reference] = append(queue, m)
-			case !try(m):
-				d.held[m.Reference] = []Message{m}
-				d.order = append(d.order, m.Reference)
-			}
-		}
-		d.cursor = page.Next
-		if len(page.Messages) == 0 {
-			break
+		// An incident that fails goes to the end, so that the next round begins
+		// with others. One that is done leaves.
+		d.order = slices.DeleteFunc(d.order, func(r incident.Reference) bool { return r == ref })
+		if delete(d.held, ref); len(queue) > 0 {
+			d.held[ref], d.order = queue, append(d.order, ref)
 		}
 	}
 	return errors.Join(last, ctx.Err())
+}
+
+// read puts what is new in the feed behind what waits.
+func (d *Delivery) read(ctx context.Context) error {
+	if d.held == nil {
+		d.held = map[incident.Reference][]Message{}
+	}
+	for {
+		page, err := d.Feed.After(ctx, d.Scope, d.cursor, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, m := range page.Messages {
+			queue, waits := d.held[m.Reference]
+			if !waits {
+				d.order = append(d.order, m.Reference)
+			}
+			if m.Type == ErasureRequested {
+				queue = nil // what waits must not be sent any more
+			}
+			d.held[m.Reference] = append(queue, m)
+		}
+		if d.cursor = page.Next; len(page.Messages) == 0 {
+			return ctx.Err()
+		}
+	}
 }
 
 // Waiting is how many messages are held back, and since when the oldest one is

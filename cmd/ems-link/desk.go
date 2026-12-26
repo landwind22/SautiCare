@@ -10,9 +10,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -33,12 +35,18 @@ type desk struct {
 	client *http.Client
 	player *player
 
+	polling sync.Mutex // held for a whole read of the feed
+
 	mu     sync.Mutex
 	cursor string
 	got    []emslink.Message
 	sent   []emslink.Message
 	asOf   time.Time // when the feed last answered
 	cut    bool      // staff practise a lost link
+	erased map[incident.Reference]bool
+	// unsure holds answers that Sauti did not confirm. The same decision again
+	// is the same message, so it cannot count twice.
+	unsure map[string]emslink.Message
 }
 
 // deskState is what the page shows.
@@ -84,6 +92,8 @@ func (d *desk) call(ctx context.Context, method, query string, body []byte, into
 
 // poll reads the feed until it is empty.
 func (d *desk) poll(ctx context.Context) {
+	d.polling.Lock()
+	defer d.polling.Unlock()
 	for {
 		d.mu.Lock()
 		query := "?after=" + d.cursor
@@ -98,6 +108,11 @@ func (d *desk) poll(ctx context.Context) {
 			if m.Type == emslink.ErasureRequested {
 				about := func(o emslink.Message) bool { return o.Reference == m.Reference }
 				d.got, d.sent = slices.DeleteFunc(d.got, about), slices.DeleteFunc(d.sent, about)
+				maps.DeleteFunc(d.unsure, func(_ string, o emslink.Message) bool { return about(o) })
+				if d.erased == nil {
+					d.erased = map[incident.Reference]bool{}
+				}
+				d.erased[m.Reference] = true
 				continue
 			}
 			d.got = append(d.got, m)
@@ -138,6 +153,17 @@ func (c decision) message(now time.Time) (emslink.Message, error) {
 	return m, m.Validate()
 }
 
+// key tells two decisions apart.
+func (c decision) key() string {
+	request := ""
+	if c.RequestID != nil {
+		request = c.RequestID.String()
+	}
+	return strings.Join([]string{c.Kind, string(c.Reference), request, c.Unit, c.Status}, " ")
+}
+
+const unconfirmed = "Sauti did not confirm this answer. It may have arrived. Press again, or telephone Sauti."
+
 type reply struct {
 	OK      bool   `json:"ok"`
 	Request string `json:"request,omitempty"`
@@ -145,9 +171,14 @@ type reply struct {
 }
 
 func (d *desk) decide(ctx context.Context, c decision) reply {
-	m, err := c.message(time.Now())
-	if err != nil {
-		return reply{Problem: "This answer cannot be sent."}
+	d.mu.Lock()
+	m, again := d.unsure[c.key()]
+	d.mu.Unlock()
+	if !again {
+		var err error
+		if m, err = c.message(time.Now()); err != nil {
+			return reply{Problem: "This answer cannot be sent."}
+		}
 	}
 	data, err := emslink.Encode(m)
 	if err != nil {
@@ -159,13 +190,24 @@ func (d *desk) decide(ctx context.Context, c decision) reply {
 	}
 	status, err := d.call(ctx, http.MethodPost, "", data, &res)
 	switch {
-	case err != nil:
-		return reply{Problem: "Sauti did not answer, so nothing was sent. Telephone Sauti."}
+	case err != nil || status >= http.StatusInternalServerError:
+		d.mu.Lock()
+		if d.unsure == nil {
+			d.unsure = map[string]emslink.Message{}
+		}
+		if !d.erased[m.Reference] {
+			d.unsure[c.key()] = m
+		}
+		d.mu.Unlock()
+		return reply{Problem: unconfirmed}
 	case status != http.StatusCreated && status != http.StatusOK:
 		return reply{Problem: "Sauti refused the answer (" + res.Code + "). Telephone Sauti."}
 	}
 	d.mu.Lock()
-	d.sent = append(d.sent, m)
+	delete(d.unsure, c.key())
+	if !d.erased[m.Reference] { // Sauti may have asked for the erasure meanwhile
+		d.sent = append(d.sent, m)
+	}
 	d.mu.Unlock()
 	return reply{OK: true, Request: res.Request}
 }

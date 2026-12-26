@@ -92,12 +92,13 @@ func TestOneIncidentThatFailsDoesNotHoldUpAnother(t *testing.T) {
 
 func TestALinkThatIsDownLosesNothingAndIsNotFlooded(t *testing.T) {
 	j := &Journal{}
-	var all []Message
+	var all [][]Message
+	total := 0
 	for range 10 {
-		all = append(all, build(t, redOnly(t), sampleOf(t, incident.SevRed))...)
-	}
-	if err := j.Publish(all...); err != nil {
-		t.Fatal(err)
+		ms := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+		if all, total = append(all, ms), total+len(ms); j.Publish(ms...) != nil {
+			t.Fatal("not published")
+		}
 	}
 	p := &fakePartner{fail: func(Message) error { return errLater }}
 	d := delivery(t, j, p)
@@ -110,8 +111,13 @@ func TestALinkThatIsDownLosesNothingAndIsNotFlooded(t *testing.T) {
 		t.Errorf("%d attempts in 5 rounds, want at most %d", p.tries, 5*linkDown)
 	}
 	p.fail = nil
-	if err := d.Round(t.Context()); err != nil || !slices.Equal(p.got, ids(all)) {
-		t.Fatalf("err = %v, %d of %d delivered in order", err, len(p.got), len(all))
+	if err := d.Round(t.Context()); err != nil || len(p.got) != total {
+		t.Fatalf("err = %v, %d of %d delivered", err, len(p.got), total)
+	}
+	for _, ms := range all {
+		if !slices.Equal(only(p.got, ms), ids(ms)) {
+			t.Error("the messages of an incident are out of order")
+		}
 	}
 }
 
@@ -160,5 +166,61 @@ func TestARoundEndsWithItsContext(t *testing.T) {
 	p := &fakePartner{}
 	if err := delivery(t, j, p).Round(ctx); !errors.Is(err, context.Canceled) || p.tries != 0 {
 		t.Errorf("err = %v after %d attempts", err, p.tries)
+	}
+}
+
+// Three incidents that 912 cannot take must not keep a fourth from it.
+func TestFailingIncidentsDoNotStarveTheOthers(t *testing.T) {
+	j := &Journal{}
+	var bad []incident.Reference
+	for range linkDown {
+		ms := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+		bad = append(bad, ms[0].Reference)
+		if err := j.Publish(ms...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &fakePartner{fail: func(m Message) error {
+		if slices.Contains(bad, m.Reference) {
+			return errLater
+		}
+		return nil
+	}}
+	d := delivery(t, j, p)
+	for range 3 {
+		_ = d.Round(t.Context())
+	}
+	next := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+	if err := j.Publish(next...); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		_ = d.Round(t.Context())
+	}
+	if !slices.Equal(p.got, ids(next)) {
+		t.Fatalf("the next emergency got %d of %d messages after two rounds", len(p.got), len(next))
+	}
+}
+
+// An erasure that is already in the feed counts, also when the partner has
+// just recovered.
+func TestNothingErasedIsSentWhenThePartnerRecovers(t *testing.T) {
+	j, a, _ := two(t)
+	p := &fakePartner{fail: func(m Message) error {
+		if m.Reference == a[0].Reference {
+			return errLater
+		}
+		return nil
+	}}
+	d := delivery(t, j, p)
+	_ = d.Round(t.Context())
+	e := about(a[0].Reference, ErasureRequested)
+	e.Erasure = &Erasure{Reason: "consent_withdrawn"}
+	if err := j.Publish(e); err != nil {
+		t.Fatal(err)
+	}
+	p.fail, p.got = nil, nil
+	if err := d.Round(t.Context()); err != nil || !slices.Equal(p.got, []uuid.UUID{e.ID}) {
+		t.Fatalf("err = %v, sent %d messages, want the erasure only", err, len(p.got))
 	}
 }

@@ -132,6 +132,9 @@ func start(ctx context.Context, places location.File, addr string, c *certs, log
 	if err := loopback(addr); err != nil {
 		return nil, err
 	}
+	if len(places.Wards) == 0 || len(places.Landmarks) == 0 || len(places.Facilities) == 0 {
+		return nil, errors.New("ems-link: the gazetteer needs a ward, a landmark and a facility")
+	}
 	l := &lab{journal: &emslink.Journal{}, served: make(chan error, 1)}
 	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: places, Log: log, Metrics: emshttp.NewMetrics(metrics.NewRegistry())}
 	api.SetPartners(map[string]emslink.Partner{emshttp.Pin(c.desk.TLS.Leaf): emslink.EMS912(),

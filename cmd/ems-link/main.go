@@ -36,8 +36,15 @@ func main() {
 
 const usage = `usage:
   ems-link demo
-  ems-link sandbox [-addr 127.0.0.1:7870] [-dir var/ems-sandbox] [-pace 20] [-every 2m]
+  ems-link sandbox [-addr 127.0.0.1:7870] [-dir var/ems-sandbox] [-pace 10] [-every 2m]
   ems-link desk    [-addr 127.0.0.1:7871] [-pace 10] [-every 0]`
+
+// A second call merges into the emergency before it, so the next one must begin
+// before that one ends.
+const (
+	sandboxPace  = 10
+	sandboxEvery = 2 * time.Minute
+)
 
 func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) error {
 	senv, err := env.Environment()
@@ -62,7 +69,7 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		addr, dir string
 		pace      float64
 		every     time.Duration
-	}{"demo": {}, "sandbox": {"127.0.0.1:7870", "var/ems-sandbox", 20, 2 * time.Minute}, "desk": {"127.0.0.1:7871", "", 10, 0}}
+	}{"demo": {}, "sandbox": {"127.0.0.1:7870", "var/ems-sandbox", sandboxPace, sandboxEvery}, "desk": {"127.0.0.1:7871", "", 10, 0}}
 	d, known := defaults[args[0]]
 	fs := flag.NewFlagSet("ems-link", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

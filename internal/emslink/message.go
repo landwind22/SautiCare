@@ -178,8 +178,11 @@ type Ambulance struct {
 
 // Confirmation says that the facility has taken over the patient.
 type Confirmation struct {
-	FacilityID    string `json:"facility_id"`
-	ReceivingUnit string `json:"receiving_unit,omitempty"`
+	// HandoverID is the message ID of the record that is confirmed. A patient
+	// can be announced twice at one facility.
+	HandoverID    uuid.UUID `json:"handover_id"`
+	FacilityID    string    `json:"facility_id"`
+	ReceivingUnit string    `json:"receiving_unit,omitempty"`
 }
 
 // The closed code lists. The contract repeats them, and a test compares the two.
@@ -439,6 +442,9 @@ func (m Message) inUTC() Message {
 }
 
 func (c *Confirmation) validate(Type) error {
+	if c.HandoverID == uuid.Nil() {
+		return invalid("confirmation.handover_id is required")
+	}
 	if err := checkCode("confirmation.facility_id", c.FacilityID); err != nil || c.ReceivingUnit == "" {
 		return err
 	}

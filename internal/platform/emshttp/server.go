@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,13 +48,24 @@ type Server struct {
 	Metrics *Metrics // optional
 
 	partners atomic.Pointer[map[string]emslink.Partner] // by Pin
+	once     sync.Once
 	guard    *guard
+}
+
+func (s *Server) guarded() *guard {
+	s.once.Do(func() { s.guard = newGuard(time.Now, nil) })
+	return s.guard
 }
 
 // SetPartners replaces the list of who may call, by Pin. A partner that is no
 // longer on it is refused from its next request, also on an open connection.
 func (s *Server) SetPartners(byPin map[string]emslink.Partner) {
 	list := maps.Clone(byPin)
+	var ids []string
+	for _, p := range list {
+		ids = append(ids, p.ID)
+	}
+	s.guarded().expect(ids)
 	s.partners.Store(&list)
 }
 
@@ -62,15 +74,11 @@ func TLSConfig(cert tls.Certificate, ca *x509.CertPool) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientCAs: ca, ClientAuth: tls.RequireAndVerifyClientCert}
 }
 
-// Handler serves the contract's paths. Call SetPartners first, and Handler once.
+// Handler serves the contract's paths to the partners that SetPartners names.
 func (s *Server) Handler() http.Handler {
-	var ids []string
-	if list := s.partners.Load(); list != nil {
-		for _, p := range *list {
-			ids = append(ids, p.ID)
-		}
+	if s.Metrics != nil {
+		s.Metrics.watched.Store(s.guarded())
 	}
-	s.guard = newGuard(time.Now, ids)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ems/v1/messages", s.withPartner(s.read))
 	mux.HandleFunc("POST /ems/v1/messages", s.withPartner(s.receive))
@@ -106,26 +114,20 @@ func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, emsli
 			return
 		}
 		partner = p.ID
-		wait, ok := s.guard.enter(p.ID)
+		wait, ok := s.guarded().enter(p.ID)
 		if !ok {
 			retryAfter(w, wait)
 			problem(w, http.StatusTooManyRequests, "rate_limited", "too many requests at once; wait as Retry-After says, then send the same request again")
 			return
 		}
-		defer func() { s.guard.leave(p.ID, w.status < 500) }()
+		defer func() { s.guarded().leave(p.ID, w.status < 500) }()
 		next(w, r, p)
 	}
 }
 
 // Silence is how long ago the quietest partner was last answered. A link that
 // is broken looks the same as one with nothing to say, so somebody must watch it.
-func (s *Server) Silence() time.Duration {
-	quiet := s.guard.silence()
-	if s.Metrics != nil {
-		s.Metrics.silence.Set(quiet.Seconds())
-	}
-	return quiet
-}
+func (s *Server) Silence() time.Duration { return s.guarded().silence() }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
 	limit := defaultLimit

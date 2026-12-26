@@ -209,3 +209,40 @@ test("new events are said once to a screen reader", async ({ page }) => {
   await page.waitForTimeout(2500);
   await expect(page.locator("#news")).toBeEmpty();
 });
+
+test("a request that hangs does not hide a lost link", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/state", (route) => {
+    calls += 1;
+    if (calls > 1) return; // no answer ever comes
+    return route.fulfill({
+      json: { now: at(300), as_of: at(300), cut: false, messages: [incident(REF)], sent: [] },
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator("#link")).toContainText("In contact with Sauti");
+  await expect(page.getByRole("alert")).toContainText("Go back to the telephone", {
+    timeout: 12_000,
+  });
+  await expect(page.locator("#link")).toHaveText("No contact");
+});
+
+test("a late answer is shown at its own emergency only", async ({ page }) => {
+  const OTHER = "0000000000";
+  await show(page, { messages: [incident(REF), request, incident(OTHER)] });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/decide", async (route) => {
+    await held;
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.locator(`#open-${REF}`).click();
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  await page.locator(`#open-${OTHER}`).click();
+  release();
+  await expect(page.locator("#news")).toHaveText("123 456 7894: Accepted. Choose a unit.");
+  await expect(page.locator("#detail-h")).toHaveText("Emergency 000 000 0000");
+  await expect(page.locator("#outcome")).toBeEmpty();
+});

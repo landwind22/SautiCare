@@ -34,6 +34,7 @@ type rig struct {
 	other         TestCert
 	partners      map[string]emslink.Partner
 	server        TestCert
+	handover      uuid.UUID
 	ref           incident.Reference
 	incidentCount int
 }
@@ -57,6 +58,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{t: t, ca: must[*TestCA](t)(NewTestCA()), journal: &emslink.Journal{}, ref: ms[0].Reference, incidentCount: len(ms)}
 	handover := emslink.Message{ID: uuid.NewV7(), SchemaVersion: emslink.SchemaVersion, Type: emslink.HandoverRecorded, Reference: r.ref, OccurredAt: time.Now(),
 		Handover: &emslink.Handover{FacilityID: places.Facilities[0].ID, Severity: incident.SevRed, Category: "obstetric", AgeBand: "age_18_59"}}
+	r.handover = handover.ID
 	if err := r.journal.Publish(append(ms, handover)...); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +120,7 @@ func (r *rig) message(typ emslink.Type) emslink.Message {
 	case emslink.IncidentAcknowledged:
 		m.Acknowledgement = &emslink.Acknowledgement{PartnerIncidentID: "TEST-1"}
 	case emslink.HandoverConfirmed:
-		m.Confirmation = &emslink.Confirmation{FacilityID: "hc_test_1"}
+		m.Confirmation = &emslink.Confirmation{HandoverID: r.handover, FacilityID: "hc_test_1"}
 	}
 	return m
 }

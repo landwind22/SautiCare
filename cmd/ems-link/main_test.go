@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,11 +14,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"sautihealth.com/sauti/internal/emslink"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
 )
@@ -162,16 +166,18 @@ func TestSandboxServesAPartnerWithTheWrittenCertificates(t *testing.T) {
 	}
 }
 
-// A request that 912 has answered is not taken back when the emergency ends.
-func TestTheSandboxTakesBackOnlyARequestThatNobodyAnswered(t *testing.T) {
+// The end of an emergency takes the request back, whatever 912 answered, unless
+// a unit has already brought the patient to a facility.
+func TestTheEndOfAnEmergencyTakesTheRequestBack(t *testing.T) {
 	places := testPlaces(t)
-	for _, status := range []string{"", "accepted", "declined"} {
+	for name, c := range map[string]struct {
+		statuses []string
+		want     int
+	}{"no answer": {nil, 1}, "accepted": {[]string{"accepted"}, 1}, "accepted, then declined": {[]string{"accepted", "declined"}, 1},
+		"on its way": {[]string{"dispatched"}, 1}, "done": {[]string{"dispatched", "at_facility"}, 0}} {
 		p := &player{places: places, journal: &emslink.Journal{}, pace: 1}
 		at := time.Now().Add(-2 * time.Hour)
-		if err := p.begin(at); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.publish(at.Add(12 * time.Minute)); err != nil {
+		if err := errors.Join(p.begin(at), p.publish(at.Add(12*time.Minute))); err != nil {
 			t.Fatal(err)
 		}
 		reads := emslink.EMS912().Reads
@@ -183,9 +189,12 @@ func TestTheSandboxTakesBackOnlyARequestThatNobodyAnswered(t *testing.T) {
 		if last.AmbulanceRequest == nil {
 			t.Fatalf("the last message is %s, want the request", last.Type)
 		}
-		if status != "" {
-			m := envelope(emslink.AmbulanceReported, last.Reference, at.Add(13*time.Minute))
+		for i, status := range c.statuses {
+			m := envelope(emslink.AmbulanceReported, last.Reference, at.Add(time.Duration(13+i)*time.Minute))
 			m.Ambulance = &emslink.Ambulance{Status: status, RequestID: &last.AmbulanceRequest.RequestID}
+			if status != "accepted" && status != "declined" {
+				m.Ambulance.Unit = "TEST-AMB-1"
+			}
 			if _, err := p.journal.Record(t.Context(), "ems-912", reads, m); err != nil {
 				t.Fatal(err)
 			}
@@ -203,9 +212,80 @@ func TestTheSandboxTakesBackOnlyARequestThatNobodyAnswered(t *testing.T) {
 				back++
 			}
 		}
-		if want := map[string]int{"": 1, "accepted": 0, "declined": 1}[status]; back != want {
-			t.Errorf("answer %q: taken back %d times, want %d", status, back, want)
+		if back != c.want {
+			t.Errorf("%s: taken back %d times, want %d", name, back, c.want)
 		}
+	}
+}
+
+// With the values that a partner gets without any option.
+func TestTheSandboxPlaysAMergeByDefault(t *testing.T) {
+	p := &player{places: testPlaces(t), journal: &emslink.Journal{}, pace: sandboxPace}
+	at := time.Now().Add(-time.Hour)
+	if err := errors.Join(p.begin(at), p.begin(at.Add(sandboxEvery)), p.publish(at.Add(sandboxEvery+time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	page, err := p.journal.After(t.Context(), emslink.EMS912().Reads, "", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(page.Messages, func(m emslink.Message) bool { return m.Incident != nil && m.Incident.MergedInto != nil }) {
+		t.Error("the second call did not merge into the first")
+	}
+}
+
+func TestAGazetteerWithoutAFacilityIsAnErrorAndNotAPanic(t *testing.T) {
+	places := testPlaces(t)
+	places.Facilities = nil
+	c, err := newCerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t.Context(), places, "127.0.0.1:0", c, quiet); err == nil || !strings.Contains(err.Error(), "facility") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// An answer that nobody confirmed may have arrived. The same decision again
+// must be the same message, and nothing about an erased incident may return.
+func TestAnUnconfirmedAnswerIsSentAgainAsTheSameMessage(t *testing.T) {
+	var mu sync.Mutex // the server has goroutines of its own
+	var got []emslink.Message
+	reach := false
+	d := &desk{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		m, err := emslink.Decode(data)
+		if err != nil {
+			t.Errorf("not a valid message: %v", err)
+		}
+		mu.Lock()
+		got = append(got, m)
+		lost := !reach
+		mu.Unlock()
+		if lost {
+			panic(http.ErrAbortHandler) // recorded, and the answer is lost
+		}
+		_, _ = io.WriteString(w, `{"result":"duplicate"}`)
+	}))
+	defer srv.Close()
+	d.url, d.client = srv.URL, srv.Client()
+	seen := decision{Kind: "seen", Reference: "1234567894"}
+	if r := d.decide(t.Context(), seen); r.OK || !strings.Contains(r.Problem, "may have arrived") {
+		t.Errorf("a lost answer: %+v", r)
+	}
+	mu.Lock()
+	reach = true
+	mu.Unlock()
+	r := d.decide(t.Context(), seen)
+	mu.Lock()
+	if !r.OK || len(got) != 2 || got[0].ID != got[1].ID || len(d.sent) != 1 {
+		t.Errorf("again: %+v, %d messages: %v", r, len(got), got)
+	}
+	mu.Unlock()
+	d.sent, d.erased = nil, map[incident.Reference]bool{"1234567894": true}
+	if r := d.decide(t.Context(), seen); !r.OK || len(d.sent) != 0 {
+		t.Errorf("an answer that arrives after the erasure is kept: %+v", d.sent)
 	}
 }
 
@@ -280,7 +360,7 @@ func TestTheDeskWorksOverTheContract(t *testing.T) {
 	}
 	var r reply
 	call("POST", "/api/link", `{"cut":true}`, &r)
-	if call("POST", "/api/decide", `{"kind":"accept",`+about+`}`, &r); r.OK || !strings.Contains(r.Problem, "nothing was sent") {
+	if call("POST", "/api/decide", `{"kind":"accept",`+about+`}`, &r); r.OK || !strings.Contains(r.Problem, "did not confirm") {
 		t.Errorf("an answer without a link: %+v", r)
 	}
 	call("GET", "/api/state", "", &st)
