@@ -40,6 +40,8 @@ Behavioural configuration is versioned YAML in Git, loaded by `internal/config/l
 | `config/asr-dev.yaml` (ungated) | DEV/TEST whisper.cpp pin: repo, revision, filename, SHA-256, loopback listen | `ggml-tiny-q5_1.bin` | ADR-0052: not the production SALT identity; not in the fingerprint |
 | | `out_of_area_escalate_after_danger` | `false` (protocol flag, PENDING the PI and the amendment gate) | F-07, ADR-0034: on, "Somewhere else" after a danger yes or a red classification flags and escalates the incident (`out_of_area_after_danger`) and leaves it open instead of closing it |
 | | `capability_aware_forwarding` | `false` (protocol flag, PENDING the Medical Director and PI) | ADR-0047: on, facility forwarding ranks forwarding-enabled facilities by MoH clinical capability match (CEmONC, NICU, Emergency Unit) before Chebyshev distance, falling back to nearest |
+| | `ems_desk_notify` | `false` (PENDING the Ministry, 912 and the Medical Director) | [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md): on, `ivr-controller` rings the 912 dispatch centre of the ward about each red incident |
+| | `ems_ambulance_request` | `false` (PENDING the Ministry, 912 and the Medical Director) | ADR-0063: on, a responder who has arrived can ask for an ambulance on the USSD menu, and take it back. 912 decides |
 | `config/gated/screens.yaml` | `internal_error` (`en`, `lg`) | names the free voice line; Luganda `PENDING-TRANSLATION` | blocks production |
 | `config/platform.yaml` (ungated) | `checkpoint_interval` | `5m` | Build Prompt §4 |
 | | `outbox_batch_size` / `relay_poll_interval` | `100` / `1s` | tuning |

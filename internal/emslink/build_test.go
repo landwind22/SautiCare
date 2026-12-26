@@ -64,6 +64,91 @@ func add(t *testing.T, events []incident.Event, typ incident.EventType, actor st
 		RecordedAt: last.RecordedAt.Add(time.Second), ActorKind: actor, Payload: payload})
 }
 
+// incidents are the messages that carry the incident record.
+func incidents(ms []Message) []Message {
+	return slices.DeleteFunc(slices.Clone(ms), func(m Message) bool { return m.Incident == nil })
+}
+
+func kinds(ms []Message) string {
+	var out []string
+	for _, m := range ms {
+		if m.Incident == nil {
+			out = append(out, string(m.Type))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// The responder asks and may take it back. Sauti takes it back when the patient
+// has arrived or the incident ends. Asking twice is one request.
+func TestTheRespondersWordBecomesARequest(t *testing.T) {
+	flag := func(events []incident.Event, f string) []incident.Event {
+		return add(t, events, incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": f})
+	}
+	const asked, back, handover = "ambulance.requested", "ambulance.request_withdrawn", "handover.record"
+	scene := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
+	need, no := incident.FlagAmbulanceNeeded, incident.FlagAmbulanceNotNeeded
+	closed := func(events []incident.Event) []incident.Event {
+		return add(t, events, incident.EvClosed, incident.ActorSystem, map[string]any{})
+	}
+	for name, c := range map[string]struct {
+		events []incident.Event
+		want   string
+	}{
+		"nobody asks":             {closed(scene), ""},
+		"asked":                   {flag(scene, need), asked},
+		"asked twice":             {flag(flag(scene, need), need), asked},
+		"taken back":              {flag(flag(scene, need), no), asked + " " + back},
+		"taken back, never asked": {flag(scene, no), ""},
+		"asked again":             {flag(flag(flag(scene, need), no), need), asked + " " + back + " " + asked},
+		"the incident ends":       {closed(flag(scene, need)), asked + " " + back},
+		"the patient arrives":     {sampleOf(t, incident.SevRed), asked + " " + back + " " + handover},
+	} {
+		ms := build(t, redOnly(t), c.events)
+		if got := kinds(ms); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+		seen := map[uuid.UUID]bool{}
+		for _, m := range ms {
+			if seen[m.ID] {
+				t.Errorf("%s: two messages have the ID %s", name, m.ID)
+			}
+			seen[m.ID] = true
+		}
+	}
+	ms := build(t, redOnly(t), flag(flag(scene, need), no))
+	if q, w := ms[len(ms)-2].AmbulanceRequest, ms[len(ms)-1].Withdrawal; q.RequestID != w.RequestID {
+		t.Errorf("the withdrawal names %s, the request is %s", w.RequestID, q.RequestID)
+	}
+}
+
+// One state that cannot be sent must not hide the emergency for good.
+func TestAStateThatCannotBeSentIsPassedOver(t *testing.T) {
+	events := upTo(sampleOf(t, incident.SevRed), incident.EvAlertIssued)
+	i := slices.IndexFunc(events, func(e incident.Event) bool { return strings.Contains(string(e.Payload), `"category"`) })
+	events = slices.Delete(events, i, i+1)
+	for k := range events {
+		events[k].Seq = int64(k + 1)
+	}
+	ms, err := redOnly(t).Messages(events)
+	if err == nil || len(ms) != 0 {
+		t.Fatalf("%d messages, err = %v", len(ms), err)
+	}
+	later := add(t, events, incident.EvScreenAnswered, incident.ActorCaller, map[string]any{"screen": 3, "field": "category", "value": "obstetric"})
+	ms, err = redOnly(t).Messages(later)
+	if err != nil || len(ms) != 1 || ms[0].Type != IncidentCreated || ms[0].Incident.Category != "obstetric" {
+		t.Errorf("after a good answer: %+v, err = %v", ms, err)
+	}
+}
+
+func TestAFacilityThatNobodyKnowsGetsNoRecord(t *testing.T) {
+	b := redOnly(t)
+	b.Places = func(string) (location.File, bool) { p := testPlaces(t); p.Facilities = nil; return p, true }
+	if got := kinds(build(t, b, sampleOf(t, incident.SevRed))); strings.Contains(got, "handover") {
+		t.Errorf("messages: %s", got)
+	}
+}
+
 func upTo(events []incident.Event, typ incident.EventType) []incident.Event {
 	i := slices.IndexFunc(events, func(e incident.Event) bool { return e.Type == typ })
 	return events[:i+1]
@@ -76,7 +161,7 @@ func TestAnIncidentIsSharedFromT2(t *testing.T) {
 	}
 	ms := build(t, redOnly(t), events)
 	var status []string
-	for i, m := range ms {
+	for i, m := range incidents(ms) {
 		if want := map[bool]Type{true: IncidentCreated, false: IncidentUpdated}[i == 0]; m.Type != want {
 			t.Errorf("message %d is %s, want %s", i, m.Type, want)
 		}
@@ -85,7 +170,7 @@ func TestAnIncidentIsSharedFromT2(t *testing.T) {
 	if got, want := strings.Join(status, " "), "dispatching dispatching assigned on_scene transporting at_facility closed"; got != want {
 		t.Errorf("statuses %q, want %q", got, want)
 	}
-	last := ms[len(ms)-1].Incident
+	last := incidents(ms)[6].Incident
 	if last.Times.T7 == nil || !last.Times.T7.Equal(begin.Add(27*time.Minute)) || !slices.Equal(last.RespondersArrived, []string{"transporter"}) {
 		t.Errorf("last record = %+v", last)
 	}
@@ -118,7 +203,7 @@ func TestASampleCanMergeAndSplitAgain(t *testing.T) {
 	b := redOnly(t)
 	b.Reference = func(id uuid.UUID) (incident.Reference, bool) { return exampleRef, id == survivor }
 	var got []string
-	for _, m := range build(t, b, events) {
+	for _, m := range incidents(build(t, b, events)) {
 		got = append(got, string(m.Incident.Status))
 	}
 	if want := "dispatching merged dispatching dispatching assigned on_scene transporting at_facility closed"; strings.Join(got, " ") != want {

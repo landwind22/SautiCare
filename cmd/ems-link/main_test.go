@@ -24,6 +24,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 var quiet = slog.New(slog.DiscardHandler)
@@ -41,7 +42,7 @@ func inLab(t *testing.T) context.Context {
 func TestRunRefusesProduction(t *testing.T) {
 	ctx := inLab(t)
 	t.Setenv("SAUTI_ENV", "production")
-	for _, args := range [][]string{{"demo"}, {"sandbox"}, {"desk"}, nil} {
+	for _, args := range [][]string{{"demo"}, {"sandbox"}, {"desk"}, {"serve"}, nil} {
 		var out bytes.Buffer
 		if err := run(ctx, args, &out, quiet); err == nil || !strings.Contains(err.Error(), "refusing to start") || out.Len() > 0 {
 			t.Errorf("%v: err = %v, output %q", args, err, out.String())
@@ -51,7 +52,7 @@ func TestRunRefusesProduction(t *testing.T) {
 
 func TestWrongArgumentsGetTheUsage(t *testing.T) {
 	ctx := inLab(t)
-	for _, args := range [][]string{nil, {"serve"}, {"desk", "-pace", "0"}, {"sandbox", "-every", "-1s"}, {"demo", "now"}} {
+	for _, args := range [][]string{nil, {"unknown"}, {"desk", "-pace", "0"}, {"sandbox", "-every", "-1s"}, {"demo", "now"}} {
 		if err := run(ctx, args, io.Discard, quiet); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 			t.Errorf("%v: err = %v", args, err)
 		}
@@ -80,7 +81,7 @@ func TestDemoShowsEveryMessage(t *testing.T) {
 
 func TestNothingListensForOthers(t *testing.T) {
 	ctx := inLab(t)
-	for _, what := range []string{"sandbox", "desk"} {
+	for _, what := range []string{"sandbox", "desk", "serve"} {
 		for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "localhost:0", "127.0.0.2:0", "nonsense"} {
 			if err := run(ctx, []string{what, "-addr", addr, "-dir", t.TempDir()}, io.Discard, quiet); err == nil {
 				t.Errorf("the %s listened on %q", what, addr)
@@ -241,7 +242,7 @@ func TestAGazetteerWithoutAFacilityIsAnErrorAndNotAPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := start(t.Context(), places, "127.0.0.1:0", c, quiet); err == nil || !strings.Contains(err.Error(), "facility") {
+	if _, err := start(t.Context(), places, "127.0.0.1:0", c, &emslink.Journal{}, metrics.NewRegistry(), quiet); err == nil || !strings.Contains(err.Error(), "facility") {
 		t.Errorf("err = %v", err)
 	}
 }

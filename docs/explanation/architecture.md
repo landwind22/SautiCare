@@ -42,7 +42,7 @@ Container(ctl, "sautictl", "Go CLI", "migrate, verify-ledger, verify-projections
 Container(dispatch, "dispatch-worker", "Go + DBOS", "Rings, alert ladder, forwarding (M2)")
 Container(ivr, "ivr-controller", "Go + Asterisk ARI", "Tool 1 on the voice line (M1); alert calls, masked bridge (M2)")
 Container(console, "console-api + console", "Go Connect / React", "Live board (M5)")
-Container(emslink, "ems-link", "Go", "Laboratory only: sandbox and practice desk for the draft 912 contract; no store")
+Container(emslink, "ems-link", "Go", "Laboratory only: sandbox, practice desk and read-only feed for the draft 912 contract")
 ContainerDb(op, "operational", "PostgreSQL 18", "Incidents, events, outbox")
 ContainerDb(audit, "audit", "PostgreSQL 18", "Hash-chained ledger")
 ContainerDb(an, "analytic", "PostgreSQL 18", "Pseudonymised MEDS")
@@ -52,6 +52,7 @@ Rel(intake, op, "op_intake: write functions only")
 Rel(relay, op, "op_relay: claim / mark outbox")
 Rel(relay, audit, "audit_appender: append")
 Rel(dispatch, op, "op_dispatch")
+Rel(emslink, op, "op_readonly: development systems only")
 ```
 
 ## Bounded contexts and the dependency rule
@@ -117,7 +118,7 @@ The laboratory path now covers Tool 1 on USSD and the voice line, signed triage,
 
 ## Link with 912 (draft, not live)
 
-Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident. Neither the Ministry of Health nor 912 has agreed to it.
+Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident, and [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) builds three ways to work together. All ship off. Neither the Ministry of Health nor 912 has agreed to it.
 
 The link sits beside the core and changes nothing in it. Every change to an incident is already an event with a time from the database, so the messages are derived from the event log and need no table of their own. Dispatch never waits for the link.
 
@@ -127,7 +128,7 @@ sequenceDiagram
     participant B as emslink.Builder
     participant S as emshttp server (mutual TLS)
     participant E as 912 desk
-    Note over EV,B: NOT CONNECTED: today the events are synthetic
+    Note over EV,B: development systems only, with op_readonly
     EV-->>B: events of one incident
     B->>S: whole record from T2 (message ID = event ID)
     E->>S: read messages after a position
@@ -143,9 +144,12 @@ sequenceDiagram
 | Contract | `api/ems/v1/openapi.yaml` | messages, meanings, limits, a sensitivity label for each field |
 | Domain | `internal/emslink` | checks, derivation, delivery, what each partner may see and send |
 | Adapter | `internal/platform/emshttp` | certificates, limits, log, counters |
-| Process | `cmd/ems-link` | `demo`, `sandbox` and `desk`, on this computer only |
+| Feed | `internal/platform/emsfeed` | reads the event log and fills the messages |
+| Process | `cmd/ems-link` | `demo`, `sandbox`, `desk` and `serve`, on this computer only |
+| Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, off by default |
+| Option C | `internal/responder/community.go`, in `sautictl` | moves community users with their consent |
 
-Two parts are missing on purpose. Nothing reads the operational store for the link yet. What 912 sends is kept in memory, because it is a new kind of record that the DPO must approve. The [interface reference](../reference/ems-link.md) lists what must be agreed and built before a live link, and [traceability](../traceability.md#draft-link-with-912-adr-0062) maps each rule to its test.
+What Sauti records about the link are codes of the existing `incident.flagged` event, so no table was added. One part is missing on purpose. What 912 sends is kept in memory, because it is a new kind of record that the DPO must approve. The [interface reference](../reference/ems-link.md) lists what must be agreed and built before a live link, and [traceability](../traceability.md#draft-link-with-912-adr-0062) maps each rule to its test.
 
 ## Speech assist (flagged off)
 

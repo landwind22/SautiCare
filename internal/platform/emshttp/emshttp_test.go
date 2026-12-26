@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,7 @@ func newRig(t *testing.T) *rig {
 	places := must[location.File](t)(location.ParseFile(raw))
 	events := must[[]incident.Event](t)(emslink.Sample{Places: places, Severity: incident.SevRed, Start: time.Now().Add(-time.Hour)}.Events())
 	ms := must[[]emslink.Message](t)(emslink.Builder{Share: []incident.Severity{incident.SevRed}, Places: func(string) (location.File, bool) { return places, true }}.Messages(events))
+	ms = slices.DeleteFunc(ms, func(m emslink.Message) bool { return m.Handover != nil }) // the rig has one of its own
 	r := &rig{t: t, ca: must[*TestCA](t)(NewTestCA()), journal: &emslink.Journal{}, ref: ms[0].Reference, incidentCount: len(ms)}
 	handover := emslink.Message{ID: uuid.NewV7(), SchemaVersion: emslink.SchemaVersion, Type: emslink.HandoverRecorded, Reference: r.ref, OccurredAt: time.Now(),
 		Handover: &emslink.Handover{FacilityID: places.Facilities[0].ID, Severity: incident.SevRed, Category: "obstetric", AgeBand: "age_18_59"}}

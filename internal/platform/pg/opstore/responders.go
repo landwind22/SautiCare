@@ -120,3 +120,17 @@ func (s *Store) ResponderByPhone(ctx context.Context, macs []crypto.MAC) (uuid.U
 	}
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
+
+// PhoneRegistered reports whether any entry that is not retired has the number,
+// also when several do.
+func (s *Store) PhoneRegistered(ctx context.Context, macs []crypto.MAC) (bool, error) {
+	sums := make([][]byte, len(macs))
+	for i, m := range macs {
+		sums[i] = m.Sum
+	}
+	ids, err := s.q.ResponderByPhone(ctx, sums)
+	if err != nil {
+		return false, fmt.Errorf("opstore: phone registered: %w", err)
+	}
+	return len(ids) > 0, nil
+}

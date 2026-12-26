@@ -252,6 +252,15 @@ func run(log *slog.Logger) error {
 			loops = append(loops,
 				func(lctx context.Context) error { return calls.Run(lctx, 2*time.Second, onErr) },
 				func(lctx context.Context) error { return forwards.Run(lctx, 2*time.Second, onErr) })
+			// The ward's 912 dispatch centre hears of each red incident
+			// (ADR-0063, Option A). It ships off.
+			if cfg.Flags.EMSDeskNotify {
+				if out.Desk, err = ivr.NewDeskCalls(ivr.DeskCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
+					Gazetteer: built.Gazetteer, Log: log, NoInput: noInput}); err != nil {
+					return err
+				}
+				loops = append(loops, func(lctx context.Context) error { return out.Desk.Run(lctx, 2*time.Second, onErr) })
+			}
 		} else {
 			log.Warn("SAUTI_ARI_DIAL is not set: no voice alerts or forwarding calls (SMS and the USSD menu only)")
 		}

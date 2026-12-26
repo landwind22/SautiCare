@@ -1,20 +1,33 @@
 # Link with 912: interface reference
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 · **Decision:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.2 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.2 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
 
 This page says what each message carries, where Sauti gets it, and what it waits for. The contract file is the source for exact types and rules.
 
+## The three options
+
+All three are built. All are off, and none is agreed.
+
+| Option | What happens | How it is switched on | What is missing before live use |
+|---|---|---|---|
+| **A.** The desk by telephone | Sauti rings the ward's 912 centre about each red incident. A person presses 1 | `ems_desk_notify: true`, and `SAUTI_ARI_DIAL` | the numbers of the centres, the script and its recordings, enough lines, and who acts when nobody answers |
+| **B.** Messages | 912 reads each step of a red incident and answers | `ems-link serve`, on a development system only. `ems_ambulance_request: true` lets responders ask for an ambulance | everything under [Before a live link](#before-a-live-link) |
+| **C.** The community layer | registered community users move to Sauti, and Sauti runs that layer | `sautictl responder import`, on a development system only | the list, each person's consent, a place to store that consent, and a date |
+
+Sauti's gazetteer has placeholder numbers in a range that reaches nobody. Option A therefore cannot ring a real centre yet.
+
 ## Try it
 
-You need Go and this repository. No database is used, and all data is synthetic.
+You need Go and this repository. The first three commands use no database, and all data is synthetic.
 
 | Command, after `SAUTI_ENV=dev go run ./cmd/ems-link` | What it does |
 |---|---|
 | `demo` | plays two emergencies through every message and prints them |
 | `sandbox` | serves the contract at `https://127.0.0.1:7870` for a partner's developer |
 | `desk` | opens a page at `http://127.0.0.1:7871` on which staff practise the part of the 912 desk |
+| `serve` | serves the red incidents of a development system from its database. It needs `SAUTI_OP_READONLY_DSN` |
 
-All three listen on this computer only.
+All four listen on this computer only.
 
 **The sandbox** starts an emergency at once and another one every two minutes. Each runs 10 times faster than in life; `-pace` and `-every` change that. Every second emergency is a second call about the one before it, as long as that one has not ended. It merges, is split off again, and its ambulance request and handover are withdrawn. Ten minutes after an emergency ends, in its own time, Sauti asks for its erasure.
 
@@ -22,22 +35,24 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 
 **The desk** shows the emergencies that wait for an answer first. It sends nothing by itself. "Practise a lost link" cuts the connection, so that staff can practise going back to the telephone. The page works on a phone, with a keyboard alone, and with a screen reader's announcements. No person who uses a screen reader has tested it.
 
+**`serve`** reads the database once a second and changes nothing in it. Health, counters and what 912 has answered are at `http://127.0.0.1:7872` (`/readyz`, `/metrics`, `/answers`). With `-to`, `-to-ca` and `-to-pin` it also sends each message to a partner's own address on this computer. It shares incidents that changed in the last 48 hours.
+
 ## Messages
 
 | Message | Direction | Carries | Source in Sauti today |
 |---|---|---|---|
 | `incident.created` | Sauti to 912 | the whole incident record, from T2 | event log |
 | `incident.updated` | Sauti to 912 | the whole incident record again, when something in it changed | event log |
-| `ambulance.requested` | Sauti to 912 | a request ID, a reason code and the location | none: no event asks for an ambulance |
-| `ambulance.request_withdrawn` | Sauti to 912 | the request ID | none |
+| `ambulance.requested` | Sauti to 912 | a request ID, a reason code and the location | the responder's menu, off by default. The reason is a placeholder |
+| `ambulance.request_withdrawn` | Sauti to 912 | the request ID | the responder's menu; the arrival at a facility; the end of the incident |
 | `incident.erasure_requested` | Sauti to both | the reason: withdrawn consent, or end of retention | none: not connected to the retention agent |
-| `handover.record` | Sauti to the facility | facility, severity, category, age band | none: the destination is unknown before arrival |
+| `handover.record` | Sauti to the facility | facility, severity, category, age band | the arrival at a facility. Sauti does not know the destination earlier |
 | `handover.withdrawn` | Sauti to the facility | facility | none |
 | `incident.acknowledged` | 912 to Sauti | 912's own incident number, if it opened one | not kept yet |
 | `ambulance.status` | 912 to Sauti | the answer to a request, or a unit's status, expected arrival and destination | not kept yet |
 | `handover.confirmed` | facility to Sauti | facility, receiving unit; the time is `occurred_at` | not kept yet |
 
-"Not kept yet" means that the sandbox holds the message in memory. A table for it needs the DPO's approval first.
+"Not kept yet" means that `ems-link` holds the message in memory. A table for it needs the DPO's approval first.
 
 ## What each field waits for
 
@@ -64,9 +79,10 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 
 | Subject | Where it stands |
 |---|---|
-| A telephone call or SMS to the 912 desk for each red incident | not built. It needs a desk number, an agreed script and a way to confirm, and not this contract |
+| A telephone call to the 912 desk for each red incident | Option A. It is not part of this contract |
+| An SMS to the 912 desk | not built |
 | Several 912 centres | the draft knows one 912 partner, which sees every shared incident. The gazetteer already ties each ward to a dispatch centre ([ADR-0045](../adr/ADR-0045-moh-reference-data-and-dispatch-hubs.md)), so incidents can be divided once that is agreed |
-| Sending to a partner's own address | the client and the delivery rules exist and are tested. No process uses them yet: the sandbox and the desk only serve a partner that reads |
+| Sending to a partner's own address | `serve -to`, to this computer only |
 | Monthly indicators for the Ministry | not part of the link. Sauti has a separate DHIS2 export ([ADR-0046](../adr/ADR-0046-moh-sp2-kpi-mpdsr-hnap-reporting.md)) |
 | Ambulance bases and parishes | no field. The reference data has Sauti's wards and facilities only |
 | HL7 FHIR | deferred until the fields are agreed |
@@ -82,6 +98,9 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | What do both sides do while the link is down? This belongs to [P-12](open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down). | the Medical Director and 912 |
 | What must be erased, by when, and how is it confirmed? | the DPO and 912 |
 | Which 912 centre receives which incidents? | the Ministry and 912 |
+| Who telephones 912 when nobody at the desk confirms a call of Option A? | the Medical Director and the coordinators |
+| When may a responder ask for an ambulance? | the clinical team and the Ministry |
+| Which wards move to Sauti, when, and who asks each community user for consent? | the PI, the Ministry and the DPO |
 | How does each side tell the other about a data breach, and how fast? | the DPO and 912 |
 | How long does an old version go on working? | both engineering teams |
 
@@ -94,7 +113,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Authenticate, authorise, then validate (REC-API-14) | certificate, partner list and message type come before the content |
 | Limits for each caller (REC-API-15, 16) | 10 requests a second, bursts of 60, 8 at a time, 16 KiB, and time limits |
 | Block one caller at once (REC-API-17) | a partner that is taken off the list is refused from its next request |
-| Watch use and refusals (REC-API-18) | counters, a log line without incident data for each message that arrives and each refusal, and the time that the quietest partner has been silent. An ordinary read is logged at debug level only, which the sandbox does not show. The sandbox keeps the counters and does not publish them |
+| Watch use and refusals (REC-API-18) | counters, a log line without incident data for each message that arrives and each refusal, and the time that the quietest partner has been silent. An ordinary read is logged at debug level only, which the sandbox does not show. The sandbox keeps the counters and does not publish them. `serve` publishes them on this computer |
 | NENA's [EIDO](https://kb.nena.org/wiki/EIDO_(Emergency_Incident_Data_Object)), the North American format for this purpose | the same idea: each message is a snapshot of the whole incident. The fields are not mapped. If 912's system reads EIDO, map them then |
 
 EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-and-EROs-data-Exchange-PDF.pdf) finds no common European standard for this exchange. A small contract that can be mapped later is therefore a reasonable start.
@@ -106,7 +125,7 @@ EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-a
 3. The DPO approves the records for what 912 and a facility send.
 4. Both servers are in Uganda, and the hosts are on the egress allowlist.
 5. Each side has issued certificates and given the pins of its servers, and names a contact for day and night.
-6. Sauti adds a reader of the operational store, storage for the read positions and the messages that wait, published counters with alerts on a silent partner and on messages that wait, and a view for coordinators.
+6. Sauti adds storage for the read positions and the messages that wait, alerts on a silent partner and on messages that wait, and a view for coordinators. That view shows what 912 answered, and calls of Option A that nobody confirmed.
 7. Both sides test together with synthetic data, including a lost link, and 912 staff have practised.
 
 `cmd/ems-link` refuses production until this work is done.

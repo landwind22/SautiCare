@@ -429,7 +429,9 @@ components:
           description: "`consent_withdrawn`: the person has withdrawn consent. `retention_end`: the agreed time is over."
     Handover:
       type: object
-      description: A patient is expected at this facility. It can be taken back with `handover.withdrawn`.
+      description: |
+        A patient is expected at this facility, or has just arrived there. Sauti often learns the facility only on
+        arrival. It can be taken back with `handover.withdrawn`.
       required: [facility_id, severity, category, age_band]
       additionalProperties: false
       properties:

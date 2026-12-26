@@ -50,6 +50,11 @@ menu:
   field_facility: {en: "Facility", lg: "PENDING-TRANSLATION"}
   cannot_find: {en: "PENDING-FIELD Cannot find", lg: "PENDING-TRANSLATION"}
   withdrew: {en: "PENDING-FIELD Unsafe", lg: "PENDING-TRANSLATION"}
+  # Shown only with ems_ambulance_request (ADR-0063). 912 decides.
+  ambulance_ask: {en: "Ask ambulance", lg: "PENDING-TRANSLATION"}
+  ambulance_cancel: {en: "No ambulance", lg: "PENDING-TRANSLATION"}
+  ambulance_asked: {en: "PENDING-FIELD Ambulance asked for. 912 decides. Stay with the patient.", lg: "PENDING-TRANSLATION"}
+  ambulance_cancelled: {en: "PENDING-FIELD Ambulance no longer asked for.", lg: "PENDING-TRANSLATION"}
   field_saved: {en: "PENDING-FIELD Saved.", lg: "PENDING-TRANSLATION"}
   tool2: {en: "PENDING-TOOL2 Report", lg: "PENDING-TRANSLATION"}
   tool2_saved: {en: "PENDING-TOOL2 Saved.", lg: "PENDING-TRANSLATION"}

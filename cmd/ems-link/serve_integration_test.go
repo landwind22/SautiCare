@@ -1,0 +1,181 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json/v2"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/emslink"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/emshttp"
+	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
+)
+
+func TestMain(m *testing.M) { pgtest.Main(m) }
+
+// Option B as a running program: a red incident in the database reaches 912 both
+// ways, by its own reading and at its own address, and 912's answer comes back.
+func TestServeSharesARealIncidentBothWays(t *testing.T) {
+	c := pgtest.Cluster(t)
+	t.Setenv("SAUTI_ENV", "test")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_OP_READONLY_DSN", c.DSN(pg.StoreOperational, "op_readonly"))
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	raw, err := os.ReadFile("../../config/gated/gazetteer.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := testPlaces(t)
+	if _, err := opstore.LoadGazetteer(ctx, c.Owner(t, pg.StoreOperational), places, raw); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pg.Connect(ctx, c.DSN(pg.StoreOperational, "op_intake"), "test", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	store := opstore.New(pool)
+
+	// 912's own address, with a certificate of its own authority.
+	dir := t.TempDir()
+	theirs, err := emshttp.NewTestCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := theirs.Issue("912")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs, err := newCerts() // Sauti's, which 912 must know
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := certs.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var pushed []emslink.Message
+	partner := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if m, err := emslink.Decode(data); err == nil {
+			mu.Lock()
+			pushed = append(pushed, m)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	partner.TLS = emshttp.TLSConfig(cert.TLS, certs.pool)
+	partner.StartTLS()
+	defer partner.Close()
+	ca := filepath.Join(dir, "912-ca.pem")
+	if block, _ := pem.Decode(theirs.PEM()); block == nil || os.WriteFile(ca, theirs.PEM(), 0o600) != nil {
+		t.Fatal("no authority")
+	}
+
+	text, stop := begin(t, ctx, "serve", "-addr", "127.0.0.1:0", "-admin", "127.0.0.1:0", "-dir", dir,
+		"-to", partner.URL+"/in", "-to-ca", ca, "-to-pin", emshttp.Pin(cert.TLS.Leaf))
+	defer stop()
+	admin := regexp.MustCompile(`http://[0-9.:]+`).FindString(text)
+	api := regexp.MustCompile(`https://\S+/messages`).FindString(text)
+
+	// The incident comes after the start.
+	ref, err := incident.NewReference(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := store.OpenIncident(ctx, incident.OpenParams{Reference: ref, Channel: incident.ChannelUSSDAT, SessionID: uuid.NewV7(), ProviderSessionID: "ATUid_x",
+		NetworkCode: "64110", IdemKey: "ussd:at:start", Phone: crypto.Sealed{KeyID: "dev:k:2", Ciphertext: []byte{1}}, PhoneMAC: crypto.MAC{KeyID: "dev:k:2", Sum: make([]byte, 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := places.Landmarks[0]
+	const answer = `{"screen":%d,"field":%q,"value":%q}`
+	for i, e := range []incident.AppendParams{
+		{Type: incident.EvScreenAnswered, Payload: fmt.Appendf(nil, answer, 3, "category", "trauma")},
+		{Type: incident.EvScreenAnswered, Payload: fmt.Appendf(nil, answer, 4, "age_band", "under_5")},
+		{Type: incident.EvScreenAnswered, Payload: fmt.Appendf(nil, answer, 6, "ward", mark.WardID)},
+		{Type: incident.EvScreenAnswered, Payload: fmt.Appendf(nil, answer, 7, "landmark", mark.ID)},
+		{Type: incident.EvClassified, Payload: []byte(`{"severity":"red"}`), LogicVersion: "tool1-test+sha256:000000000000"},
+		{Type: incident.EvDispatchReady, Payload: fmt.Appendf(nil, `{"zone":{"col":%d,"row":%d},"location_quality":"landmark","gazetteer_version":%q}`, mark.Cell.Col, mark.Cell.Row, places.Version)},
+	} {
+		e.IncidentID, e.ActorKind, e.IdemKey = o.IncidentID, incident.ActorSystem, fmt.Sprint(i)
+		if _, err := store.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client := egress.NewClientWithTransport([]string{"127.0.0.1"}, 5*time.Second, &http.Transport{TLSClientConfig: certs.client(certs.desk)})
+	read := func() (page emslink.Page) {
+		t.Helper()
+		res, err := client.Get(api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		if err := json.UnmarshalRead(res.Body, &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	var page emslink.Page
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		page = read()
+		mu.Lock()
+		n := len(pushed)
+		mu.Unlock()
+		if len(page.Messages) == 1 && n == 1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("912 reads %d messages and was sent %d, want 1 and 1", len(page.Messages), n)
+		}
+	}
+	got := page.Messages[0]
+	if got.Reference != ref || got.Incident.AgeBand != "under_5" || got.Incident.Location.Landmark.ID != mark.ID || pushed[0].ID != got.ID {
+		t.Errorf("912 reads %+v and was sent %+v", got.Incident, pushed[0].Incident)
+	}
+	if age := time.Since(page.AsOf); age > 5*time.Second {
+		t.Errorf("as_of is %v old", age)
+	}
+
+	ack := envelope(emslink.IncidentAcknowledged, ref, time.Now())
+	ack.Acknowledgement = &emslink.Acknowledgement{PartnerIncidentID: "TEST-7"}
+	to912, err := emshttp.NewClient(api, []string{"127.0.0.1"}, certs.client(certs.desk), emshttp.Pin(certs.sauti.TLS.Leaf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := to912.Send(ctx, ack); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"/answers": `"partner_incident_id":"TEST-7"`, "/readyz": "", "/metrics": "sauti_ems_waiting_messages 0"} {
+		res, err := http.Get(admin + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK || !strings.Contains(string(data), want) {
+			t.Errorf("%s: %d %s", path, res.StatusCode, data)
+		}
+	}
+}

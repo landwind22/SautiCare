@@ -26,7 +26,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | Not in the reference | `cmd/asr-sidecar/` | deviation | Loopback DEV/TEST ASR sidecar ([ADR-0052](../adr/ADR-0052-dev-test-gguf-asr-and-production-speech-stack.md)); refuses production |
 | Not in the reference | `cmd/asr-eval/` | deviation | Synthetic/dev ASR wiring harness ([ADR-0053](../adr/ADR-0053-speech-assist-air004-controls-and-gated-capture.md)); not a clinical WER study |
 | `cmd/` payments | `cmd/payments/` | present | Lab simulator and three payment rails; production refuses without OpenBao and live MoMo/Airtel credentials ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md)) |
-| Not in the reference | `cmd/ems-link/` | deviation | Demo, loopback sandbox and practice desk for that contract with synthetic data; refuses production |
+| Not in the reference | `cmd/ems-link/` | deviation | Demo, loopback sandbox, practice desk and read-only feed for that contract; refuses production ([ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md)) |
 | `cmd/` pseudonymiser | `cmd/pseudonymiser/` | present | Lab consented export; production refuses without OpenBao. The only process allowed to link the operational and analytic stores (archcheck R4) |
 | `cmd/` retention agent | `cmd/retention-agent/` | present | Lab retention evaluation; production crypto-shredding refuses without OpenBao and the DPO control group |
 | `internal/` incident | `internal/incident/` | present | State machine and Damm-checked reference ([ADR-0007](../adr/ADR-0007-incident-reference.md)) |

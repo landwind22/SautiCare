@@ -130,7 +130,8 @@ func run(log *slog.Logger) error {
 	responderCodes := env.List("SAUTI_USSD_RESPONDER_CODES")
 	menu, err := respond.New(respond.Config{Store: store, Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
 		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: built.Gazetteer, AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended,
-		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2})
+		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2,
+		AskAmbulance: cfg.Flags.EMSAmbulanceRequest})
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 //go:embed desk
@@ -289,7 +290,7 @@ func deskPage(ctx context.Context, places location.File, addr string, pace float
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, "127.0.0.1:0", c, log)
+	l, err := start(ctx, places, "127.0.0.1:0", c, &emslink.Journal{}, metrics.NewRegistry(), log)
 	if err != nil {
 		return err
 	}

@@ -249,3 +249,19 @@ The contract is a proposal. It is not agreed and not live, and it closes no requ
 | Nothing goes to a host that is not on the egress allowlist, or to a server without the agreed certificate (constraint 1) | `internal/platform/emshttp/emshttp_test.go::TestClientReachesOnlyAllowedHTTPSHosts` |
 | The command refuses production and stays on loopback, and only its own page can use the practice desk | `cmd/ems-link/main_test.go::TestRunRefusesProduction`, `::TestNothingListensForOthers`, `::TestTheDeskAnswersOnlyItsOwnPage` |
 | The practice desk works on a phone, with a keyboard alone and with doubled text, has no fault that axe finds, and never shows a lost link as an all-clear | `web/console/tests/desk/desk.spec.ts`; no test with people yet |
+
+## Three ways to work with 912 (ADR-0063)
+
+All are built and off. They close no requirement above, and nobody at the Ministry or 912 has agreed to them.
+
+| Capability / invariant | Proof |
+|---|---|
+| Both flags ship off | `internal/config/config_test.go::TestLinkWith912ShipsOff` |
+| **A.** The ward's own centre is rung about a red incident, hears the place, and a person confirms | `internal/platform/wiring/ems_integration_test.go::TestTheDeskConfirmsByTelephone`; `internal/platform/ivr/emsdesk_test.go::TestTheWardsCentreIsRungAndConfirms` |
+| **A.** It is rung until somebody confirms, at most three times, and never twice at once | `internal/platform/wiring/ems_integration_test.go::TestDeskCallsAreDueUntilSomebodyConfirms`; `internal/platform/ivr/emsdesk_test.go::TestADeskThatDoesNotConfirmIsRecordedAfterThreeCalls`, `::TestAWardWithoutACentreIsRecordedAndNobodyIsRung` |
+| **B.** A responder's steps reach 912 from the event log, and the feed's login cannot change an incident | `internal/platform/wiring/ems_integration_test.go::TestAResponderOnTheMenuReaches912` |
+| **B.** The running program serves and sends the same message, and takes 912's answer | `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays` |
+| **B.** A failed read shows in `as_of`, and one bad incident or state hides no other | `internal/platform/emsfeed/feed_test.go::TestAStoreThatFailsLeavesTheTimeOfTheLastRead`, `::TestOneIncidentThatCannotBeReadDoesNotStopTheOthers`; `internal/emslink/build_test.go::TestAStateThatCannotBeSentIsPassedOver` |
+| **B.** The responder's last word counts, and a repeated answer changes nothing | `internal/platform/wiring/ems_integration_test.go::TestTheLastWordAboutAnAmbulanceCounts`; `internal/respond/ussd_test.go::TestAResponderOnSceneAsksForAnAmbulance` |
+| **C.** A community user moves once, only with consent, and is not alerted before the checks | `cmd/sautictl/community_integration_test.go::TestCommunityUsersMoveOnceAndOnlyWithTheirConsent`; `internal/responder/community_test.go::TestEveryProblemOfTheListIsNamedWithoutAValue`, `::TestAWardIsReadyOnlyWithSomebodyWhoPassesTheGates` |
+| A coordinator sees what 912 answered, and calls that nobody confirmed | none: the console does not show them |

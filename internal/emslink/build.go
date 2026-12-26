@@ -1,6 +1,7 @@
 package emslink
 
 import (
+	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,8 +31,9 @@ type Builder struct {
 // has to be stored first. An incident is shared from T2, once its severity is on
 // the list, and stays shared.
 //
-// With an error come the messages up to the event that caused it. Send them:
-// 912 must hear of an emergency even if a later event cannot be read.
+// A state that cannot be sent does not end it: the next one that can is sent.
+// With an error come the messages that there are. Send them: 912 must hear of
+// an emergency even if one event of it is of no use.
 func (b Builder) Messages(events []incident.Event) ([]Message, error) {
 	var (
 		out     []Message
@@ -39,7 +41,17 @@ func (b Builder) Messages(events []incident.Event) ([]Message, error) {
 		p       incident.Projection
 		arrived = []string{}
 		places  location.File
+		needed  bool       // the last word of the responders about an ambulance
+		request *uuid.UUID // the request that stands
+		unsent  error      // why the latest state could not be sent
 	)
+	add := func(m Message) error {
+		if err := m.Validate(); err != nil {
+			return err
+		}
+		out = append(out, m)
+		return nil
+	}
 	for _, e := range events {
 		var err error
 		if p, err = incident.Apply(p, e); err != nil {
@@ -65,27 +77,98 @@ func (b Builder) Messages(events []incident.Event) ([]Message, error) {
 				arrived = append(slices.Clone(arrived), fact.Role)
 			}
 		}
+		if e.Type == incident.EvFlagged {
+			switch flagOf(e) {
+			case incident.FlagAmbulanceNeeded:
+				needed = true
+			case incident.FlagAmbulanceNotNeeded:
+				needed = false
+			}
+		}
+		if p.State == incident.StateAtFacility || p.State.Terminal() {
+			needed = false // the patient has arrived, or Sauti has ended the incident
+		}
 		if p.T[2] == nil || (last == nil && !slices.Contains(b.Share, p.Severity)) {
 			continue
 		}
 		next, err := b.record(p, places, arrived)
-		if err != nil {
-			return out, err
+		if err == nil {
+			err = next.validate(IncidentUpdated)
 		}
-		typ := IncidentUpdated
-		if last == nil {
-			typ = IncidentCreated
-		} else if same(*last, *next) {
+		if err != nil {
+			unsent = err // wait for a state that can be sent
 			continue
 		}
-		last = next
-		m := Message{ID: e.ID, SchemaVersion: SchemaVersion, Type: typ, Reference: p.Reference, OccurredAt: e.RecordedAt.UTC(), Incident: next}
-		if err := m.Validate(); err != nil {
-			return out, err
+		message := func(id uuid.UUID, typ Type) Message {
+			return Message{ID: id, SchemaVersion: SchemaVersion, Type: typ, Reference: p.Reference, OccurredAt: e.RecordedAt.UTC()}
 		}
-		out = append(out, m)
+		if last == nil || !same(*last, *next) {
+			m := message(e.ID, IncidentUpdated)
+			if last == nil {
+				m.Type = IncidentCreated
+			}
+			last, m.Incident = next, next
+			if err := add(m); err != nil {
+				return out, err
+			}
+		}
+		unsent = nil
+		switch {
+		case needed && request == nil:
+			m := message(derived(e.ID, AmbulanceRequested), AmbulanceRequested)
+			// No list of reasons is agreed. The contract has placeholders.
+			m.AmbulanceRequest = &AmbulanceRequest{RequestID: e.ID, ReasonCode: PendingReasons[0], Location: next.Location}
+			if err := add(m); err != nil {
+				return out, err
+			}
+			request = &e.ID
+		case !needed && request != nil:
+			m := message(derived(e.ID, AmbulanceWithdrawn), AmbulanceWithdrawn)
+			m.Withdrawal = &Withdrawal{RequestID: *request}
+			if err := add(m); err != nil {
+				return out, err
+			}
+			request = nil
+		}
+		// Sauti learns the destination only when the patient arrives there. The
+		// record lets the facility say when it took over.
+		if f, ok := arrivedAt(e, places); ok {
+			m := message(derived(e.ID, HandoverRecorded), HandoverRecorded)
+			m.Handover = &Handover{FacilityID: f, Severity: next.Severity, Category: next.Category, AgeBand: next.AgeBand}
+			if err := add(m); err != nil {
+				return out, err
+			}
+		}
 	}
-	return out, nil
+	return out, unsent
+}
+
+func flagOf(e incident.Event) string {
+	var fact struct {
+		Flag string `json:"flag"`
+	}
+	_ = json.Unmarshal(e.Payload, &fact) // Apply has checked it
+	return fact.Flag
+}
+
+// arrivedAt is the facility of an arrival, if the gazetteer has it.
+func arrivedAt(e incident.Event, places location.File) (string, bool) {
+	if e.Type != incident.EvAtFacility {
+		return "", false
+	}
+	var fact struct {
+		Facility string `json:"facility"`
+	}
+	_ = json.Unmarshal(e.Payload, &fact)
+	return fact.Facility, slices.ContainsFunc(places.Facilities, func(f location.Facility) bool { return f.ID == fact.Facility })
+}
+
+// derived makes a second message ID from an event, always the same one.
+func derived(event uuid.UUID, typ Type) uuid.UUID {
+	sum := sha256.Sum256(append(event[:], typ...))
+	id := uuid.UUID(sum[:16])
+	id[6], id[8] = id[6]&0x0f|0x80, id[8]&0x3f|0x80 // version 8 of RFC 9562
+	return id
 }
 
 // same compares two records and ignores the revision, which rises with every

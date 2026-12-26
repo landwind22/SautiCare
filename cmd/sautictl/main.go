@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -70,7 +71,7 @@ var commands = map[string]command{
 	"demo":               {"m0 --admin-dsn <DSN> [--config-dir config] [--keep]", cmdDemo},
 	"gazetteer":          {"load --file <gazetteer.yaml> --dsn <operational owner DSN>", cmdGazetteer},
 	"dispatch":           {"status --dsn <DSN> | suspend|resume --dsn <op_console DSN> --reason <code> --staff <UUID> [--config D]", cmdDispatch},
-	"responder":          {"add --dsn <op_console DSN> --devkeys-dir D --role R --name N --phone P --ward W --stage S | available --dsn <DSN> --id <id> [--off]", cmdResponder},
+	"responder":          {"add --dsn <op_console DSN> --devkeys-dir D --role R --name N --phone P --ward W --stage S | available --dsn <DSN> --id <id> [--off] | import --file <CSV> --dsn <op_console DSN> --lookup-dsn <op_intake DSN> --devkeys-dir D [--commit] | readiness --dsn <op_dispatch DSN>", cmdResponder},
 	"incident":           {"split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff UUID> | escalate-handover --dsn <op_ivr DSN> --call <call ID>", cmdIncident},
 	"escalations":        {"[--dsn <op_readonly DSN>] [--json] (default $SAUTI_DSN)", cmdEscalations},
 	"report":             {"moh-sp2|financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv]", cmdReport},
@@ -551,8 +552,14 @@ func cmdResponder(ctx context.Context, args []string, out io.Writer) error {
 	} else if senv != "dev" && senv != "test" {
 		return devkeys.ErrProductionForbidden
 	}
-	if len(args) == 0 || (args[0] != "add" && args[0] != "available") {
-		return errors.New("usage: sautictl responder add|available [flags]")
+	if len(args) == 0 || !slices.Contains([]string{"add", "available", "import", "readiness"}, args[0]) {
+		return errors.New("usage: sautictl responder add|available|import|readiness [flags]")
+	}
+	switch args[0] {
+	case "import":
+		return responderImport(ctx, args[1:], out)
+	case "readiness":
+		return responderReadiness(ctx, args[1:], out)
 	}
 	fs := flags("responder " + args[0])
 	dsn := fs.String("dsn", "", "operational store DSN as op_console")

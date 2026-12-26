@@ -33,7 +33,8 @@ type Outbound struct {
 	Alerts      *AlertCalls
 	Forwards    *ForwardCalls
 	Coordinator *CoordinatorCalls
-	Bridge      *Bridge // the masked bridge's calls (bridge, bridge-leg)
+	Desk        *DeskCalls // the 912 desk (Option A; ADR-0063)
+	Bridge      *Bridge    // the masked bridge's calls (bridge, bridge-leg)
 }
 
 type outboundHandler interface {
@@ -51,6 +52,9 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	}
 	if o.Coordinator != nil {
 		byKind["escalation"] = o.Coordinator
+	}
+	if o.Desk != nil {
+		byKind["ems-desk"] = o.Desk
 	}
 	if o.Bridge != nil {
 		byKind["bridge"], byKind["bridge-leg"] = o.Bridge, o.Bridge
@@ -78,7 +82,7 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 		return
 	}
 	// Every other event goes to each kind once (the bridge serves two kinds).
-	for _, h := range []outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Bridge} {
+	for _, h := range []outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Desk, o.Bridge} {
 		if h != nil && !reflect.ValueOf(h).IsNil() {
 			h.Handle(ctx, e)
 		}
@@ -926,7 +930,7 @@ func OutboundSounds(copy config.Responder) []string {
 		b := "sauti/" + lang + "/"
 		out = append(out, b+"forward-intro", b+"forward-options", b+"forward-acknowledged",
 			b+"escalation-intro", b+"escalation-options", b+"escalation-acknowledged", b+"escalation-reason-other",
-			b+"role-vht", b+"role-transporter")
+			b+"role-vht", b+"role-transporter", b+"ems-desk-intro", b+"ems-desk-options", b+"ems-desk-confirmed")
 		for _, r := range incident.EscalationReasons {
 			out = append(out, b+"escalation-reason-"+r)
 		}
