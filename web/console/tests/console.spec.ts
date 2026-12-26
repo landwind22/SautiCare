@@ -40,7 +40,7 @@ test("coordinator console end-to-end flows, multi-role RBAC, DPPA §23 breach cl
   await page.screenshot({ path: "test-results/01-login.png", fullPage: true });
 
   await page.getByRole("button", { name: /Coordinator/i }).click();
-  await expect(page.getByText("Live stream")).toBeVisible();
+  await expect(page.getByText("Live stream", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Zone & facility map" })).toBeVisible();
   await expect(page.getByLabel("Search incidents")).toBeVisible();
 
@@ -73,7 +73,7 @@ test("coordinator console end-to-end flows, multi-role RBAC, DPPA §23 breach cl
 
   await page.getByLabel(/Opaque subject ref/i).fill(subjectRef);
   await page.getByRole("button", { name: "Open DSR" }).click();
-  await expect(page.getByText(subjectRef)).toBeVisible();
+  await expect(page.getByText(subjectRef, { exact: true })).toBeVisible();
 
   await page.getByLabel(/Coded summary/i).fill(breachCode);
   await page.getByRole("button", { name: "Log breach" }).click();
@@ -111,7 +111,7 @@ test("coordinator console end-to-end flows, multi-role RBAC, DPPA §23 breach cl
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Sauti Dispatch" })).toBeVisible();
   await page.getByRole("button", { name: /Read-only observer/i }).click();
-  await expect(page.getByText("Live stream")).toBeVisible();
+  await expect(page.getByText("Live stream", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "Audit & Control" }).click();
   await expect(page.getByText(/Reveal audit entries are restricted/i)).toBeVisible();
