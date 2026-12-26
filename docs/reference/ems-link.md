@@ -60,6 +60,18 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 
 **Sensitivity.** Each field in the contract has an `x-data-class`. Severity, category, age band and the reason are about a person's health. Uganda's Data Protection and Privacy Act, 2019, treats health status as special personal data (section 9). The DPO decides on what basis it may be shared.
 
+## What the draft does not cover
+
+| Subject | Where it stands |
+|---|---|
+| A telephone call or SMS to the 912 desk for each red incident | not built. It needs a desk number, an agreed script and a way to confirm, and not this contract |
+| Several 912 centres | the draft knows one 912 partner, which sees every shared incident. The gazetteer already ties each ward to a dispatch centre ([ADR-0045](../adr/ADR-0045-moh-reference-data-and-dispatch-hubs.md)), so incidents can be divided once that is agreed |
+| Sending to a partner's own address | the client and the delivery rules exist and are tested. No process uses them yet: the sandbox and the desk only serve a partner that reads |
+| Monthly indicators for the Ministry | not part of the link. Sauti has a separate DHIS2 export ([ADR-0046](../adr/ADR-0046-moh-sp2-kpi-mpdsr-hnap-reporting.md)) |
+| Ambulance bases and parishes | no field. The reference data has Sauti's wards and facilities only |
+| HL7 FHIR | deferred until the fields are agreed |
+| Telling each other about a data breach | a term of the data-sharing agreement, and not a message |
+
 ## What has to be agreed
 
 | Question | Who decides |
@@ -69,6 +81,8 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Who at 912 presses "seen", and what does Sauti do when nobody does? | 912 and the coordinators |
 | What do both sides do while the link is down? This belongs to [P-12](open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down). | the Medical Director and 912 |
 | What must be erased, by when, and how is it confirmed? | the DPO and 912 |
+| Which 912 centre receives which incidents? | the Ministry and 912 |
+| How does each side tell the other about a data breach, and how fast? | the DPO and 912 |
 | How long does an old version go on working? | both engineering teams |
 
 ## Compared with published guidance
@@ -80,7 +94,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Authenticate, authorise, then validate (REC-API-14) | certificate, partner list and message type come before the content |
 | Limits for each caller (REC-API-15, 16) | 10 requests a second, bursts of 60, 8 at a time, 16 KiB, and time limits |
 | Block one caller at once (REC-API-17) | a partner that is taken off the list is refused from its next request |
-| Watch use and refusals (REC-API-18) | counters, a log line without incident data for each message that arrives and each refusal, and the time that the quietest partner has been silent. An ordinary read is logged at debug level only, which the sandbox does not show |
+| Watch use and refusals (REC-API-18) | counters, a log line without incident data for each message that arrives and each refusal, and the time that the quietest partner has been silent. An ordinary read is logged at debug level only, which the sandbox does not show. The sandbox keeps the counters and does not publish them |
 | NENA's [EIDO](https://kb.nena.org/wiki/EIDO_(Emergency_Incident_Data_Object)), the North American format for this purpose | the same idea: each message is a snapshot of the whole incident. The fields are not mapped. If 912's system reads EIDO, map them then |
 
 EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-and-EROs-data-Exchange-PDF.pdf) finds no common European standard for this exchange. A small contract that can be mapped later is therefore a reasonable start.
@@ -92,7 +106,7 @@ EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-a
 3. The DPO approves the records for what 912 and a facility send.
 4. Both servers are in Uganda, and the hosts are on the egress allowlist.
 5. Each side has issued certificates and given the pins of its servers, and names a contact for day and night.
-6. Sauti adds a reader of the operational store, storage for the read positions and the messages that wait, alerts on a silent partner and on messages that wait, and a view for coordinators.
+6. Sauti adds a reader of the operational store, storage for the read positions and the messages that wait, published counters with alerts on a silent partner and on messages that wait, and a view for coordinators.
 7. Both sides test together with synthetic data, including a lost link, and 912 staff have practised.
 
 `cmd/ems-link` refuses production until this work is done.
