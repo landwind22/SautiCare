@@ -5,7 +5,8 @@ import { type AuthSession, fetchSession } from "./auth";
 export const WARN_BEFORE_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const FIRST_CHECK_MS = 1_000;
-const LONGEST_WAIT_MS = 60 * 60_000;
+/** One long timer stops while a computer sleeps, so the clock is compared this often. */
+const TICK_MS = 15_000;
 
 export interface SessionWarning {
   endsAt: Date;
@@ -48,7 +49,14 @@ export function useSessionGuard(
 
     const wait = (ms: number) => {
       clearTimeout(timer);
-      timer = setTimeout(() => void check(), ms);
+      const dueAt = Date.now() + ms;
+      const tick = () => {
+        const left = dueAt - Date.now();
+        // More left than at the start means that the device's clock was set back.
+        if (left <= 0 || left > ms) void check();
+        else timer = setTimeout(tick, Math.min(left, TICK_MS));
+      };
+      timer = setTimeout(tick, Math.min(ms, TICK_MS));
     };
     const check = async () => {
       let latest: AuthSession;
@@ -70,7 +78,7 @@ export function useSessionGuard(
       const left = next.endsAt.getTime() - (Date.now() - (latest.clock_ahead_ms ?? 0));
       if (left > WARN_BEFORE_MS) {
         setWarning(null);
-        wait(Math.min(left - WARN_BEFORE_MS, LONGEST_WAIT_MS));
+        wait(left - WARN_BEFORE_MS);
       } else {
         setWarning(next);
         wait(left > 0 ? Math.min(left + 1_000, RETRY_MS) : RETRY_MS);
@@ -86,8 +94,12 @@ export function useSessionGuard(
   }, [authenticated]);
 
   const extend = useCallback(async () => {
-    await touch();
-    await checkRef.current();
+    try {
+      await touch();
+    } finally {
+      // Also after a failure: if the session has ended, this finds out and says so.
+      await checkRef.current();
+    }
   }, [touch]);
 
   return { warning, extend };

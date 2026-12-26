@@ -16,8 +16,10 @@ import {
   ListTasksResponseSchema,
   LocationCallbackTaskSchema,
   RevealReason,
+  TaskCountsSchema,
 } from "../gen/sauti/v1/console_pb";
 import type { ConsoleRole } from "../lib/auth";
+import { UNATTENDED } from "../lib/useFollowedQuery";
 import { AuditView } from "./AuditView";
 import { BoardView } from "./BoardView";
 import { FacilityMap } from "./FacilityMap";
@@ -308,6 +310,124 @@ describe("Console component safety & workflow guarantees", () => {
     expect(question()).toContain("Assigned responders are released (1 shown here).");
   });
 
+  describe("IncidentDrawer on a moving board", () => {
+    const summary = (version: bigint, state = "dispatching") =>
+      create(IncidentSummarySchema, { id: "i", reference: "SD-9", state, version });
+    const detail = (version: bigint, state?: string, escalations: bigint[] = []) => ({
+      detail: create(IncidentDetailSchema, {
+        incident: summary(version, state),
+        events: escalations.map((seq) => ({ seq, type: "incident.escalated", payloadJson: "{}" })),
+      }),
+    });
+    let client: QueryClient;
+    const role: ConsoleRole = "coordinator";
+    const show = async (...board: ReturnType<typeof summary>[]) => {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <IncidentDrawer
+              incidentId="i"
+              role={role}
+              incidents={board}
+              onClose={() => {}}
+              onMutated={() => {}}
+            />
+          </QueryClientProvider>,
+        ),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+    };
+    const heading = () => container.querySelector("dialog p")?.textContent;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    });
+
+    it("catches up when the board moves again during a reload", async () => {
+      mocks.getIncident.mockResolvedValueOnce(detail(1n));
+      await show(summary(1n));
+      let answer: (value: unknown) => void = () => {};
+      mocks.getIncident
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValue(detail(3n));
+      await show(summary(2n));
+      await show(summary(3n));
+      await act(async () => answer(detail(2n)));
+      expect(heading()).toContain("v3");
+    });
+
+    it("tries again by itself after a failed reload", async () => {
+      mocks.getIncident
+        .mockResolvedValueOnce(detail(1n))
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue(detail(2n));
+      await show(summary(1n));
+      await show(summary(2n));
+      expect(heading()).toContain("v1");
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(heading()).toContain("v2");
+    });
+
+    it("shows that someone else closed the incident, which takes it off the board", async () => {
+      mocks.getIncident.mockResolvedValueOnce(detail(1n)).mockResolvedValue(detail(2n, "closed"));
+      await show(summary(1n));
+      expect(button(container, "Close incident")).toBeDefined();
+      await show();
+      expect(heading()).toContain("Closed");
+      expect(button(container, "Close incident")).toBeUndefined();
+    });
+
+    it("does not acknowledge an escalation that arrived under the pointer", async () => {
+      mocks.acknowledgeEscalation.mockResolvedValue({});
+      mocks.getIncident
+        .mockResolvedValueOnce(detail(4n, undefined, [4n]))
+        .mockResolvedValue(detail(7n, undefined, [4n, 7n]));
+      await show(summary(4n));
+      await act(async () => vi.advanceTimersByTimeAsync(700));
+      expect(button(container, "Acknowledge through #4")?.ariaDisabled).toBeFalsy();
+      await show(summary(7n));
+      await press(button(container, "Acknowledge through #7"));
+      expect(mocks.acknowledgeEscalation).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(700));
+      await press(button(container, "Acknowledge through #7"));
+      expect(mocks.acknowledgeEscalation).toHaveBeenCalledWith({ incidentId: "i", seq: 7n });
+    });
+
+    it("tells the server which reloads nobody asked for", async () => {
+      mocks.getIncident.mockResolvedValueOnce(detail(1n)).mockResolvedValue(detail(2n));
+      await show(summary(1n));
+      await show(summary(2n));
+      expect(mocks.getIncident.mock.calls.map(([, options]) => options)).toEqual([{}, UNATTENDED]);
+    });
+  });
+
+  it("the task lists follow the live counts, so they cannot give a false all-clear", async () => {
+    const callback = create(LocationCallbackTaskSchema, { incidentId: "i", reference: "SD-3" });
+    mocks.listTasks
+      .mockResolvedValueOnce(create(ListTasksResponseSchema, {}))
+      .mockResolvedValue(create(ListTasksResponseSchema, { locationCallbacks: [callback] }));
+    const client = new QueryClient();
+    const role: ConsoleRole = "coordinator";
+    const tasks = (locationCallbacks: number) => (
+      <QueryClientProvider client={client}>
+        <TasksView
+          role={role}
+          counts={create(TaskCountsSchema, { locationCallbacks })}
+          onMutated={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    await act(async () => root.render(tasks(0)));
+    await flush();
+    expect(container.textContent).toContain("No active incidents are waiting");
+    await act(async () => root.render(tasks(1)));
+    await flush();
+    expect(container.textContent).not.toContain("No active incidents are waiting");
+    expect(container.textContent).toContain("SD-3");
+    expect(mocks.listTasks).toHaveBeenLastCalledWith({}, UNATTENDED);
+  });
+
   it("IncidentDrawer names the call before a split and starts the form again after it", async () => {
     const merged = ["call-aaaa1111", "call-bbbb2222"].map((from, i) => ({
       seq: BigInt(i + 1),
@@ -325,7 +445,13 @@ describe("Console component safety & workflow guarantees", () => {
     await act(async () => {
       root.render(
         withQuery(
-          <IncidentDrawer incidentId="inc-7" role={role} onClose={() => {}} onMutated={() => {}} />,
+          <IncidentDrawer
+            incidentId="inc-7"
+            role={role}
+            incidents={[incident]}
+            onClose={() => {}}
+            onMutated={() => {}}
+          />,
         ),
       );
     });

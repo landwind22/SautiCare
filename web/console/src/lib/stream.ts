@@ -2,6 +2,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
 import { consoleClient } from "./client";
+import { UNATTENDED } from "./useFollowedQuery";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
 
@@ -112,7 +113,7 @@ export function useBoardStream(
         const fallbackSeq = refreshSeqRef.current + 1;
         refreshSeqRef.current = fallbackSeq;
         try {
-          const fallback = await consoleClient.getBoardSnapshot({ includeTerminal });
+          const fallback = await consoleClient.getBoardSnapshot({ includeTerminal }, UNATTENDED);
           if (
             active &&
             !myController.signal.aborted &&

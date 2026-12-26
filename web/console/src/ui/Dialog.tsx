@@ -84,7 +84,10 @@ export function Dialog({
     >
       <div className="flex h-full max-h-[inherit] min-h-0 flex-col">
         {/* A confirmation is one short decision, so it stays free of other messages. */}
-        {role === "alertdialog" ? null : alerts}
+        {role === "alertdialog" ? null : (
+          // On a short screen the alerts scroll, so that they leave room for the work.
+          <div className="max-h-[40dvh] shrink-0 overflow-y-auto">{alerts}</div>
+        )}
         <div className="console-card flex items-start justify-between gap-3 border-b border-line">
           <div className="min-w-0">
             <h2 id={titleId} className="flex flex-wrap items-center gap-2 text-lg font-bold">

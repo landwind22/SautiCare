@@ -1,12 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
 import { CircleAlert } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
-import type { IncidentSummary } from "../gen/sauti/v1/console_pb";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { IncidentSummary, TaskCounts } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canViewBreaches, canViewDSRs, canViewFollowUps } from "../lib/auth";
 import { consoleClient } from "../lib/client";
 import { formatEATDate } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
+import { useFollowedQuery } from "../lib/useFollowedQuery";
 import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Empty } from "../ui/QueryState";
@@ -20,18 +20,43 @@ interface TasksViewProps {
   role: ConsoleRole | undefined;
   /** The loaded queue, so forms accept a reference instead of an internal ID. */
   incidents?: readonly IncidentSummary[];
+  /** The live counts. The lists reload when these change. */
+  counts?: TaskCounts | undefined;
   onMutated: () => void;
 }
 
 const NO_INCIDENTS: readonly IncidentSummary[] = [];
+/** One task done and another added leaves the live counts as they were. */
+const RECHECK_MS = 30_000;
 
-export function TasksView({ role, incidents = NO_INCIDENTS, onMutated }: TasksViewProps) {
+export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }: TasksViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const outcome = useOutcome();
-  const query = useQuery({
-    queryKey: ["tasks", role],
-    queryFn: async () => consoleClient.listTasks({}),
-  });
+  const { query, follow } = useFollowedQuery(["tasks", role], async (options) =>
+    consoleClient.listTasks({}, options),
+  );
+
+  // Without this a list could still say that nobody is waiting while the tab shows two.
+  const liveCounts = counts
+    ? [
+        counts.locationCallbacks,
+        counts.followUpsPending,
+        counts.dsrsOpen,
+        counts.dsrsOverdue,
+        counts.breachesOpen,
+        counts.expiringCertifications,
+      ].join()
+    : "";
+  const seenCounts = useRef(liveCounts);
+  useEffect(() => {
+    if (seenCounts.current === liveCounts) return;
+    seenCounts.current = liveCounts;
+    void follow();
+  }, [liveCounts, follow]);
+  useEffect(() => {
+    const timer = setInterval(() => void follow(), RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [follow]);
 
   const { data, refetch } = query;
   const onChanged = useCallback(() => {

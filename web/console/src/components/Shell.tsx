@@ -185,18 +185,25 @@ function SessionBar({
 
 const keyOf = (e: EscalationItem) => `${e.incidentId}:${e.seq}`;
 
-interface Announcement {
-  /** The escalation it is about. */
-  key: string;
-  text: string;
+function newEscalationText(items: readonly EscalationItem[]): string {
+  const first = items[0];
+  if (!first) return "";
+  const detail = `incident ${first.reference}: ${first.reasons.map(labelInline).join(", ")}`;
+  return items.length > 1
+    ? `${items.length} new escalations. One is ${detail}.`
+    : `New escalation on ${detail}.`;
 }
 
-/** Announces, chimes and counts new escalations, whichever section is open. */
+/**
+ * Announces and chimes for new escalations, whichever section is open. `waiting` holds
+ * all that arrived while staff were watching and that nobody has acknowledged, newest first.
+ */
 function useEscalationAlerts(
   snapshot: BoardSnapshot | null,
   soundEnabled: boolean,
-): Announcement | null {
-  const [announcement, setAnnouncement] = useState<Announcement | null>(null);
+): { latest: readonly EscalationItem[]; waiting: readonly EscalationItem[] } {
+  const [latest, setLatest] = useState<readonly EscalationItem[]>([]);
+  const [arrivedKeys, setArrivedKeys] = useState<readonly string[]>([]);
   const seenRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
@@ -205,20 +212,15 @@ function useEscalationAlerts(
     seenRef.current = new Set(snapshot.escalations.map(keyOf));
     if (seen === null) return;
     const arrived = snapshot.escalations.filter((e) => !seen.has(keyOf(e)));
-    const first = arrived[0];
-    if (!first) return;
-    const detail = `incident ${first.reference}: ${first.reasons.map(labelInline).join(", ")}`;
-    setAnnouncement({
-      key: keyOf(first),
-      text:
-        arrived.length > 1
-          ? `${arrived.length} new escalations. One is ${detail}.`
-          : `New escalation on ${detail}.`,
-    });
+    if (arrived.length === 0) return;
+    setLatest(arrived);
+    setArrivedKeys((keys) => [...arrived.map(keyOf), ...keys]);
     if (soundEnabled) playChime();
   }, [snapshot, soundEnabled]);
 
-  return announcement;
+  const escalations = snapshot?.escalations ?? [];
+  const waiting = arrivedKeys.flatMap((key) => escalations.filter((e) => keyOf(e) === key));
+  return { latest, waiting };
 }
 
 export function Shell({
@@ -234,7 +236,7 @@ export function Shell({
   children,
 }: ShellProps) {
   const [soundEnabled, setSoundEnabled] = useState(false);
-  const announcement = useEscalationAlerts(snapshot, soundEnabled);
+  const { latest, waiting } = useEscalationAlerts(snapshot, soundEnabled);
   const mainRef = useRef<HTMLElement | null>(null);
   const activeLinkRef = useRef<HTMLAnchorElement | null>(null);
   const shownTabRef = useRef(activeTab);
@@ -253,25 +255,34 @@ export function Shell({
     mainRef.current?.focus({ preventScroll: true });
   }, [activeTab]);
 
+  const suspended = Boolean(snapshot?.control?.suspended);
+  const urgentBar =
+    "console-gutter border-b border-t-red bg-red-tint py-2 font-semibold text-t-red";
+  const standingAlerts = (
+    <>
+      <StaleBar lastReceivedMs={lastReceivedMs} streamStatus={streamStatus} onRefresh={onRefresh} />
+      {suspended ? (
+        <div role="alert" className={urgentBar}>
+          Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}
+        </div>
+      ) : null}
+      {sessionWarning ? <SessionBar warning={sessionWarning} onExtend={onExtendSession} /> : null}
+    </>
+  );
   const alertsOverDialogs = (
     <div className="no-print">
-      <StaleBar lastReceivedMs={lastReceivedMs} streamStatus={streamStatus} onRefresh={onRefresh} />
-      {sessionWarning ? <SessionBar warning={sessionWarning} onExtend={onExtendSession} /> : null}
       <div aria-live="assertive" aria-atomic="true">
-        {announcement && snapshot?.escalations.some((e) => keyOf(e) === announcement.key) ? (
-          <p
-            key={announcement.key}
-            className="console-gutter border-b border-t-red bg-red-tint py-2 font-semibold text-t-red"
-          >
-            {announcement.text}
+        {waiting[0] ? (
+          <p key={keyOf(waiting[0])} className={urgentBar}>
+            {newEscalationText(waiting)}
           </p>
         ) : null}
       </div>
+      {standingAlerts}
     </div>
   );
 
   const badges = tabBadges(snapshot);
-  const suspended = Boolean(snapshot?.control?.suspended);
   const surge = Boolean(snapshot?.surge?.surge);
   const role = session.role ? ROLE_LABELS[session.role] : "Unknown role";
 
@@ -292,25 +303,10 @@ export function Shell({
 
       <div aria-live="assertive" aria-atomic="true" className="sr-only">
         {/* A new key replaces the node, so the same words are announced again. */}
-        {announcement ? <p key={announcement.key}>{announcement.text}</p> : null}
+        {latest[0] ? <p key={keyOf(latest[0])}>{newEscalationText(latest)}</p> : null}
       </div>
 
-      <div className="alert-bar no-print">
-        <StaleBar
-          lastReceivedMs={lastReceivedMs}
-          streamStatus={streamStatus}
-          onRefresh={onRefresh}
-        />
-        {suspended ? (
-          <div
-            role="alert"
-            className="console-gutter border-b border-t-red bg-red-tint py-2 font-semibold text-t-red"
-          >
-            Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}
-          </div>
-        ) : null}
-        {sessionWarning ? <SessionBar warning={sessionWarning} onExtend={onExtendSession} /> : null}
-      </div>
+      <div className="alert-bar no-print">{standingAlerts}</div>
 
       {!suspended && surge ? (
         <div

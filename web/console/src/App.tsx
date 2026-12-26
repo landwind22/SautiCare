@@ -142,6 +142,7 @@ export function App() {
       <TasksView
         role={role}
         incidents={stream.snapshot?.incidents ?? []}
+        counts={stream.snapshot?.taskCounts}
         onMutated={() => void stream.refreshNow()}
       />
     ),

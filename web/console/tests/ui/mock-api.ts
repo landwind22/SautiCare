@@ -517,7 +517,9 @@ const server = createServer(async (req, res) => {
     }
     if (scenario === "down")
       return json(res, 503, { code: "unavailable", message: "store unavailable" });
-    if (method === "GetBoardSnapshot") res.setHeader("Set-Cookie", "mock_extended=1; Path=/");
+    // As on the server, a call that nobody asked for does not extend the session.
+    if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
+      res.setHeader("Set-Cookie", "mock_extended=1; Path=/");
     const handler = RPC[method];
     // Writes answer with an empty message: the UI refetches, tests assert the request.
     return json(

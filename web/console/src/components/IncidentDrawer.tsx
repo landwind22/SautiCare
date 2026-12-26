@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Check, Lock, Split } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
@@ -7,6 +7,8 @@ import { consoleClient } from "../lib/client";
 import { formatEAT } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
+import { useFollowedQuery } from "../lib/useFollowedQuery";
+import { SETTLE_MS, useSettled } from "../lib/useSettled";
 import { SeverityBadge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
@@ -16,10 +18,13 @@ import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { QueryState } from "../ui/QueryState";
 import { RevealDialog } from "./RevealDialog";
 
+/** How often to look again while the board cannot confirm what the drawer shows. */
+const RECHECK_MS = 10_000;
+
 interface IncidentDrawerProps {
   incidentId: string;
   role: ConsoleRole | undefined;
-  /** The loaded queue, used to name merged calls by reference where it holds them. */
+  /** The live queue. The drawer follows it, and names merged calls from it. */
   incidents?: readonly IncidentSummary[];
   onClose: () => void;
   onMutated: () => void;
@@ -157,20 +162,27 @@ export function IncidentDrawer({
   const [revealOpen, setRevealOpen] = useState(false);
   const outcome = useOutcome();
 
-  const query = useQuery({
-    queryKey: ["incident", incidentId, role],
-    queryFn: async () => (await consoleClient.getIncident({ incidentId })).detail ?? null,
-  });
+  const { query, follow } = useFollowedQuery(
+    ["incident", incidentId, role],
+    async (options) => (await consoleClient.getIncident({ incidentId }, options)).detail ?? null,
+  );
 
-  // The board is live and this detail is not, so follow the board's version.
-  const { refetch } = query;
-  const loadedVersion = query.data?.incident?.version;
+  const detail = query.data;
+  const inc = detail?.incident;
+  const open = inc !== undefined && inc.state !== "closed" && inc.state !== "merged";
+  const loadedVersion = inc?.version;
   const liveVersion = incidents.find((i) => i.id === incidentId)?.version;
-  const behind =
-    loadedVersion !== undefined && liveVersion !== undefined && liveVersion > loadedVersion;
+
+  // The board is live and this detail is not. A closed or merged incident leaves the
+  // board, and a long queue is cut short, so an open one that is not on it is in doubt.
   useEffect(() => {
-    if (behind) void refetch();
-  }, [behind, refetch]);
+    if (loadedVersion === undefined) return;
+    const inDoubt = liveVersion === undefined ? open : liveVersion > loadedVersion;
+    if (!inDoubt) return;
+    void follow();
+    const timer = setInterval(() => void follow(), RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [loadedVersion, liveVersion, open, follow]);
 
   const done = (message: string) => {
     outcome.succeed(message);
@@ -202,12 +214,11 @@ export function IncidentDrawer({
     onError: (err) => outcome.fail(err, "Split merged call"),
   });
 
-  const detail = query.data;
-  const inc = detail?.incident;
   const escalations = (detail?.events ?? []).filter((ev) => ev.type === "incident.escalated");
   const latestEscSeq = escalations.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
   const escSummaries = [...new Set(escalations.map((ev) => escalationSummary(ev.payloadJson)))];
-  const open = inc && inc.state !== "closed" && inc.state !== "merged";
+  // The number on the button changes while it is on screen.
+  const ackSettled = useSettled(latestEscSeq.toString(), SETTLE_MS);
   const assigned = detail?.assignments.filter((a) => !a.releasedAt).length ?? 0;
 
   return (
@@ -240,7 +251,7 @@ export function IncidentDrawer({
                 <Button
                   variant="primary"
                   icon={Check}
-                  busy={ackMut.isPending}
+                  busy={ackMut.isPending || !ackSettled}
                   onClick={() => ackMut.mutate(latestEscSeq)}
                 >
                   Acknowledge through #{latestEscSeq.toString()}

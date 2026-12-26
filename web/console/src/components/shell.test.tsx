@@ -11,6 +11,7 @@ import {
 } from "../gen/sauti/v1/console_pb";
 import type { AuthSession } from "../lib/auth";
 import { useSessionGuard, WARN_BEFORE_MS } from "../lib/session";
+import { Dialog } from "../ui/Dialog";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { mergedMembers } from "./IncidentDrawer";
 import { placeIncidents } from "./map/markers";
@@ -69,6 +70,7 @@ function escalation(reference: string, seq: bigint) {
 function shell(
   snapshot: MessageInitShape<typeof BoardSnapshotSchema> | null,
   lastReceivedMs = Date.now(),
+  children: ReactNode = "content",
 ) {
   return (
     <Shell
@@ -82,7 +84,7 @@ function shell(
       sessionWarning={null}
       onExtendSession={async () => {}}
     >
-      content
+      {children}
     </Shell>
   );
 }
@@ -100,6 +102,29 @@ describe("Shell alerts", () => {
     );
     expect(live()).toBe("New escalation on incident 101-204-7711: red with no responder accepted.");
     expect(document.title).toBe("(2) Audit & Control · Sauti Dispatch");
+  });
+
+  it("repeats over a drawer what the page behind it cannot show", async () => {
+    HTMLDialogElement.prototype.showModal ??= () => {};
+    HTMLDialogElement.prototype.close ??= () => {};
+    const drawer = (
+      <Dialog title="Incident" layout="drawer" onClose={() => {}}>
+        detail
+      </Dialog>
+    );
+    const board = (snapshot: MessageInitShape<typeof BoardSnapshotSchema>) =>
+      render(shell(snapshot, Date.now(), drawer));
+    const text = () => container.querySelector("dialog")?.textContent;
+    const [a, b] = [escalation("100-204-7710", 1n), escalation("101-204-7711", 4n)];
+
+    await board({});
+    await board({ escalations: [a, b] });
+    expect(text()).toContain("2 new escalations");
+    await board({ escalations: [b] });
+    expect(text()).toContain("New escalation on incident 101-204-7711");
+    await board({ control: { suspended: true, reason: "stopping rule" } });
+    expect(text()).not.toContain("escalation");
+    expect(text()).toContain("Dispatch is suspended: stopping rule");
   });
 
   it("announces stale data once while the visible age keeps counting", async () => {
@@ -122,6 +147,9 @@ describe("useSessionGuard", () => {
   let clockAheadMs = 0;
   let expired: ReturnType<typeof vi.fn<() => void>>;
   let guard: Guard;
+  const touch = vi.fn(async () => {
+    served = { ...served, idle_expires_at: at(30 * MINUTE) };
+  });
 
   beforeEach(async () => {
     expired = vi.fn<() => void>();
@@ -138,9 +166,7 @@ describe("useSessionGuard", () => {
       <GuardProbe
         signedIn={{ ...session, ...served }}
         onExpired={expired}
-        touch={async () => {
-          served = { ...served, idle_expires_at: at(30 * MINUTE) };
-        }}
+        touch={touch}
         report={(next) => {
           guard = next;
         }}
@@ -166,6 +192,23 @@ describe("useSessionGuard", () => {
     await advance(10 * MINUTE);
     expect(guard.warning).toBeNull();
     expect(vi.mocked(fetch).mock.calls.length).toBeLessThan(3);
+  });
+
+  it("still warns when the computer slept through the time of the check", async () => {
+    await advance(5 * MINUTE);
+    // Asleep: the clock moves on, and timers do not.
+    vi.setSystemTime(Date.now() + 21 * MINUTE);
+    await advance(20_000);
+    expect(guard.warning).toMatchObject({ extendable: true });
+  });
+
+  it("signs out when a try to stay finds that the session has ended", async () => {
+    await advance(26 * MINUTE);
+    expect(guard.warning).not.toBeNull();
+    vi.mocked(fetch).mockImplementation(async () => new Response("{}", { status: 401 }));
+    touch.mockRejectedValueOnce(new Error("unauthenticated"));
+    await act(async () => guard.extend().catch(() => {}));
+    expect(expired).toHaveBeenCalled();
   });
 
   it("says that the end of the session cannot be put off", async () => {

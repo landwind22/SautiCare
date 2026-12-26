@@ -5,7 +5,7 @@ import type { BoardSnapshot, EscalationItem, IncidentSummary } from "../gen/saut
 import { type ConsoleRole, canControlDispatch } from "../lib/auth";
 import { consoleClient } from "../lib/client";
 import { labelFor, labelList } from "../lib/labels";
-import { useSettled } from "../lib/useSettled";
+import { SETTLE_MS, useSettled, useStandsStill } from "../lib/useSettled";
 import { Badge, SeverityBadge } from "../ui/Badge";
 import { Button, LinkButton } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
@@ -28,8 +28,6 @@ interface BoardViewProps {
 }
 
 const NO_INCIDENTS: IncidentSummary[] = [];
-
-const SETTLE_MS = 600;
 
 const SEVERITY_FILTERS = [
   { value: "all", label: "All" },
@@ -137,6 +135,33 @@ function queueColumns(onOpen: (id: string) => void): Column<IncidentSummary>[] {
   ];
 }
 
+function AcknowledgeButton({
+  reference,
+  busy,
+  onAcknowledge,
+}: {
+  reference: string;
+  busy: boolean;
+  onAcknowledge: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const standsStill = useStandsStill(ref, SETTLE_MS);
+  return (
+    <Button
+      ref={ref}
+      variant="primary"
+      icon={Check}
+      busy={busy}
+      onClick={(e) => {
+        // A key press (detail 0) goes to the focused button, wherever it has moved.
+        if (e.detail === 0 || standsStill()) onAcknowledge();
+      }}
+    >
+      Acknowledge<span className="sr-only"> {reference}</span>
+    </Button>
+  );
+}
+
 function Escalations({
   items,
   role,
@@ -177,7 +202,6 @@ function Escalations({
       tabIndex={-1}
       className={items.length > 0 || outcome.outcome ? "space-y-4" : "sr-only"}
     >
-      <OutcomeNotice controls={outcome} />
       {items.length > 0 ? (
         <Panel title={`Unacknowledged escalations (${items.length})`} icon={TriangleAlert} urgent>
           <ul className="grid gap-2 md:grid-cols-2">
@@ -201,20 +225,19 @@ function Escalations({
                   </p>
                 </div>
                 {canControlDispatch(role) ? (
-                  <Button
-                    variant="primary"
-                    icon={Check}
+                  <AcknowledgeButton
+                    reference={esc.reference}
                     busy={ackMut.isPending || !settled}
-                    onClick={() => ackMut.mutate(esc)}
-                  >
-                    Acknowledge<span className="sr-only"> {esc.reference}</span>
-                  </Button>
+                    onAcknowledge={() => ackMut.mutate(esc)}
+                  />
                 ) : null}
               </li>
             ))}
           </ul>
         </Panel>
       ) : null}
+      {/* Below the cards, so that a result never moves one under the pointer. */}
+      <OutcomeNotice controls={outcome} docked />
     </div>
   );
 }

@@ -102,6 +102,81 @@ test("nothing moves under the pointer while the board loads", async ({
   expect(await page.evaluate(() => Reflect.get(window, "shift"))).toBeLessThan(0.1);
 });
 
+test("a press never acknowledges the escalation that has moved under it", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await signIn(context, baseURL);
+  await page.setViewportSize({ width: 390, height: 1000 });
+  const sent: string[] = [];
+  await page.route(`${RPC}/AcknowledgeEscalation`, async (route) => {
+    sent.push(route.request().postDataJSON().incidentId);
+    await route.fulfill({ status: 503, json: { code: "unavailable", message: "store down" } });
+  });
+  await openView(page, "board");
+  const cards = page.getByRole("group", { name: "Escalations" }).getByRole("listitem");
+  const button = cards.nth(1).getByRole("button", { name: /^Acknowledge/ });
+  await expect(button).toBeEnabled();
+  const box = await button.boundingBox();
+  const above = await cards
+    .nth(0)
+    .getByRole("button", { name: /^Acknowledge/ })
+    .boundingBox();
+  if (!box || !above) throw new Error("the cards have no size");
+  const press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+  // The failure message must not push another card under a second try.
+  await press();
+  await expect(page.getByText(/^Acknowledge 101-204-7711 failed/)).toBeVisible();
+  await page.waitForTimeout(900);
+  await press();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(new Set(sent).size).toBe(1);
+
+  // Something above the cards, such as a banner, pushes the first where the second was.
+  await expect(button).toBeEnabled();
+  await page.evaluate((height) => {
+    const banner = document.createElement("div");
+    banner.style.height = `${height}px`;
+    document.querySelector("main")?.prepend(banner);
+  }, box.y - above.y);
+  await press();
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(2);
+  await page.waitForTimeout(600);
+  await press();
+  await expect.poll(() => new Set(sent).size).toBe(2);
+});
+
+test("alerts over a drawer leave room for the incident on a short screen", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await signIn(context, baseURL, "expiring");
+  await page.setViewportSize({ width: 640, height: 400 });
+  await page.route(`${RPC}/WatchBoard`, (route) => route.abort());
+  await page.route(`${RPC}/GetBoardSnapshot`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.snapshot.generatedAt = new Date(Date.now() - 60_000).toISOString();
+    await route.fulfill({ response, json: body });
+  });
+  await openView(page, "board");
+  await page.getByRole("table").getByRole("button", { name: "102-204-7712" }).click();
+  const drawer = page.getByRole("dialog", { name: /Incident details/ });
+  const stale = drawer.getByRole("alert").filter({ hasText: "Live stream unavailable" });
+  await expect(stale).toBeAttached();
+  await expect(drawer.getByRole("button", { name: "Stay signed in" })).toBeAttached();
+  const action = drawer.getByRole("button", { name: /^Acknowledge through/ });
+  await action.scrollIntoViewIfNeeded();
+  const room = await action.evaluate((el) => el.closest(".overflow-y-auto")?.clientHeight ?? 0);
+  expect(room).toBeGreaterThan(120);
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map((v) => v.id)).toEqual([]);
+});
+
 test("the queue shows every field of an incident on a phone", async ({
   page,
   context,
