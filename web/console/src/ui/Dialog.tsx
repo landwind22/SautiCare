@@ -152,14 +152,22 @@ export function ConfirmDialog({
   );
 }
 
-interface ConfirmButtonProps extends Omit<ButtonProps, "onClick" | "title"> {
+interface Question {
   confirmTitle: string;
   consequence: ReactNode;
   confirmLabel: string;
-  /** Checked before the question is asked. Return false when a field needs fixing. */
-  ready?: () => boolean;
   onConfirm: () => void;
 }
+
+interface ConfirmButtonProps extends Omit<ButtonProps, "onClick" | "title">, Question {
+  /** Checked before the question is asked. Return false when a field needs fixing. */
+  ready?: () => boolean;
+}
+
+/**
+ * Records reload behind an open dialog. The question may then show newer facts, but it never
+ * turns into another question: an answer must go to what the title said when it was asked.
+ */
 
 export function ConfirmButton({
   confirmTitle,
@@ -169,21 +177,31 @@ export function ConfirmButton({
   onConfirm,
   ...button
 }: ConfirmButtonProps) {
-  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState<Question | null>(null);
+  const latest = { confirmTitle, consequence, confirmLabel, onConfirm };
+  const question = asked?.confirmTitle === confirmTitle ? latest : asked;
   return (
     <>
-      <Button aria-haspopup="dialog" {...button} onClick={() => setOpen(ready?.() ?? true)} />
-      {open ? (
+      <Button
+        aria-haspopup="dialog"
+        {...button}
+        onClick={() => setAsked((ready?.() ?? true) ? latest : null)}
+      />
+      {question ? (
         <ConfirmDialog
-          title={confirmTitle}
-          confirmLabel={confirmLabel}
-          onCancel={() => setOpen(false)}
+          title={question.confirmTitle}
+          confirmLabel={question.confirmLabel}
+          onCancel={() => setAsked(null)}
           onConfirm={() => {
-            setOpen(false);
-            onConfirm();
+            setAsked(null);
+            question.onConfirm();
           }}
         >
-          {typeof consequence === "string" ? <p>{consequence}</p> : consequence}
+          {typeof question.consequence === "string" ? (
+            <p>{question.consequence}</p>
+          ) : (
+            question.consequence
+          )}
         </ConfirmDialog>
       ) : null}
     </>

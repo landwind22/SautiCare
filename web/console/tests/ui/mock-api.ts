@@ -460,6 +460,7 @@ function session(role: string, s: Scenario, extended: boolean) {
     display_name: "Demo Staff Member",
     expires_at: new Date(Date.now() + 8 * HOUR).toISOString(),
     idle_expires_at: new Date(Date.now() + idle).toISOString(),
+    idle_timeout_seconds: (30 * MIN) / 1_000,
     dev_auth: true,
     oidc: true,
   };

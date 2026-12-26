@@ -15,6 +15,8 @@ export interface AuthSession {
   display_name?: string | undefined;
   expires_at?: string | undefined;
   idle_expires_at?: string | undefined;
+  /** How long a session lasts without activity. */
+  idle_timeout_seconds?: number | undefined;
   auth_time?: string | undefined;
   /** How far this device's clock is ahead of the server's. */
   clock_ahead_ms?: number | undefined;
@@ -104,6 +106,7 @@ export async function fetchSession(): Promise<AuthSession> {
     display_name: data.display_name,
     expires_at: data.expires_at,
     idle_expires_at: data.idle_expires_at,
+    idle_timeout_seconds: data.idle_timeout_seconds,
     auth_time: data.auth_time,
     clock_ahead_ms: Date.now() - Date.parse(res.headers.get("Date") ?? "") || 0,
     ...sessionFlags(data),

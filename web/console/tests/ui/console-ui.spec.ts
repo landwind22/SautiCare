@@ -331,6 +331,39 @@ test("idle sign-out is announced early and can be put off", async ({ page, conte
   await expect(warning).toHaveCount(0);
 });
 
+test("a try to stay signed in that hangs can be repeated", async ({ page, context, baseURL }) => {
+  await signIn(context, baseURL, "expiring");
+  await openView(page, "board");
+  const warning = page.getByRole("alert").filter({ hasText: "You will be signed out at" });
+  await expect(warning).toBeVisible();
+  await page.route(`${RPC}/GetBoardSnapshot`, () => {});
+  const stay = warning.getByRole("button", { name: "Stay signed in" });
+  await stay.click();
+  await expect(warning).toContainText("could not reach the server", { timeout: 15_000 });
+  await page.unroute(`${RPC}/GetBoardSnapshot`);
+  await stay.click();
+  await expect(warning).toHaveCount(0);
+});
+
+test("a warning that the server cannot confirm says when the console signs out", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await signIn(context, baseURL, "expiring");
+  // An answered call would show that the session goes on.
+  await page.route(`${RPC}/**`, (route) => route.abort());
+  await page.goto("/#/board");
+  await expect(page.getByText(/^You will be signed out at/)).toBeVisible();
+  await page.route("**/auth/session", (route) => route.fulfill({ status: 503 }));
+  await page.getByRole("button", { name: "Stay signed in" }).click();
+  const warning = page.getByRole("alert").filter({ hasText: "cannot reach the server to check" });
+  await expect(warning).toContainText(/If it still cannot by .+, it signs you out\./);
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map((v) => v.id)).toEqual([]);
+});
+
 test("the sign-out warning can be read and answered while a drawer covers the page", async ({
   page,
   context,

@@ -136,6 +136,17 @@ function StaleBar({
   );
 }
 
+function sessionWarningText({ endsAt, extendable, cutOffAt }: SessionWarning): string {
+  const end = formatEATClock(endsAt);
+  if (!extendable) {
+    return `Your session ends at ${end}. Finish what you are doing, then sign in again.`;
+  }
+  if (cutOffAt) {
+    return `Your idle time runs out at ${end}, but the console cannot reach the server to check. If it still cannot by ${formatEATClock(cutOffAt)}, it signs you out.`;
+  }
+  return `You will be signed out at ${end} because the console has been idle. Watching the board does not count as activity.`;
+}
+
 function SessionBar({
   warning,
   onExtend,
@@ -164,9 +175,7 @@ function SessionBar({
       <p className="flex items-start gap-2">
         <Clock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
         <span>
-          {warning.extendable
-            ? `You will be signed out at ${formatEATClock(warning.endsAt)} because the console has been idle. Watching the board does not count as activity.`
-            : `Your session ends at ${formatEATClock(warning.endsAt)}. Finish what you are doing, then sign in again.`}
+          {sessionWarningText(warning)}
           {failed ? " The console could not reach the server. Try again." : ""}
         </span>
       </p>

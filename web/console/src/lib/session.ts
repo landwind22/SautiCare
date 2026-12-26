@@ -13,20 +13,21 @@ export interface SessionWarning {
   endsAt: Date;
   /** Idle sign-out can be put off. The end of the session itself cannot. */
   extendable: boolean;
+  /**
+   * Set while the server cannot be asked, when `endsAt` is only an estimate. The console
+   * signs out by itself at this time, unless the server answers first.
+   */
+  cutOffAt: Date | null;
 }
 
-/** Times as the server gave them. A time that it left out is NaN. */
-interface Known {
-  hard: number;
-  idle: number;
-  clockAheadMs: number;
-}
-
-function firstEnd(hard: number, idle: number): SessionWarning | null {
-  const known = [hard, idle].filter(Number.isFinite);
-  if (known.length === 0) return null;
-  const at = Math.min(...known);
-  return { endsAt: new Date(at), extendable: at !== hard };
+/** What the server last said, in its own time. A limit that it left out is never reached. */
+function limitsOf(session: AuthSession | null) {
+  return {
+    hard: Date.parse(session?.expires_at ?? "") || Number.POSITIVE_INFINITY,
+    idle: Date.parse(session?.idle_expires_at ?? "") || Number.POSITIVE_INFINITY,
+    idleTimeoutMs: (session?.idle_timeout_seconds ?? 0) * 1_000,
+    clockAheadMs: session?.clock_ahead_ms ?? 0,
+  };
 }
 
 /**
@@ -34,6 +35,11 @@ function firstEnd(hard: number, idle: number): SessionWarning | null {
  * (ADR-0051), so a coordinator who only watches it would otherwise lose it unannounced.
  * GET /auth/session reads the deadline without extending it; `touch` must be a call
  * that the server counts as activity.
+ *
+ * While the server cannot be asked, the idle end is an estimate, because another tab may
+ * have moved it. An estimate may warn, but it must not sign anyone out: they could not
+ * sign in again during the fault. Only two limits are certain enough for that: the end of
+ * the session itself, and one whole idle period in which no check got through.
  */
 export function useSessionGuard(
   session: AuthSession | null,
@@ -43,6 +49,8 @@ export function useSessionGuard(
   const [warning, setWarning] = useState<SessionWarning | null>(null);
   const expiredRef = useRef(onExpired);
   expiredRef.current = onExpired;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const checkRef = useRef<() => Promise<void>>(async () => {});
 
   const authenticated = Boolean(session?.authenticated);
@@ -53,8 +61,9 @@ export function useSessionGuard(
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let started = 0;
-    let known: Known | null = null;
-    let longestIdleMs = 0;
+    let known = limitsOf(sessionRef.current);
+    /** Counted on a clock that nobody can set, so a corrected time does not look like a long fault. */
+    let unreachable: { since: number; activity: number } | null = null;
 
     const wait = (ms: number) => {
       clearTimeout(timer);
@@ -79,35 +88,35 @@ export function useSessionGuard(
         return;
       }
       if (latest) {
-        known = {
-          hard: Date.parse(latest.expires_at ?? ""),
-          idle: Date.parse(latest.idle_expires_at ?? ""),
-          clockAheadMs: latest.clock_ahead_ms ?? 0,
-        };
-      }
-      if (!known) {
-        wait(RETRY_MS);
-        return;
+        known = limitsOf(latest);
+        unreachable = null;
+      } else if (unreachable?.activity !== lastActivity()) {
+        // First failure, or a call was answered since: the session was alive until now.
+        unreachable = { since: performance.now(), activity: lastActivity() };
       }
       // Measured on the server's clock: a wrong one here would warn for hours, or never.
       const now = Date.now() - known.clockAheadMs;
-      let idle = known.idle;
-      if (latest) longestIdleMs = Math.max(longestIdleMs, idle - now || 0);
-      // Nobody can ask the server, but calls that it answered since have moved the end.
-      else idle = Math.max(idle, lastActivity() - known.clockAheadMs + longestIdleMs);
-      const next = firstEnd(known.hard, idle);
-      if (!next) return;
-      const left = next.endsAt.getTime() - now;
-      if (!latest && left <= 0) {
-        // The server cannot say so, but the time is up, so the board must not stay in view.
-        expiredRef.current();
-        return;
+      let { idle } = known;
+      let cutOffAt: Date | null = null;
+      if (unreachable) {
+        idle = Math.max(idle, lastActivity() - known.clockAheadMs + known.idleTimeoutMs);
+        const idlePeriodLeft = known.idleTimeoutMs
+          ? unreachable.since + known.idleTimeoutMs - performance.now()
+          : Number.POSITIVE_INFINITY;
+        const cutOff = Math.min(known.hard, now + idlePeriodLeft);
+        if (cutOff <= now) {
+          expiredRef.current();
+          return;
+        }
+        cutOffAt = new Date(cutOff);
       }
+      const endsAt = Math.min(known.hard, idle);
+      const left = endsAt - now;
       if (left > WARN_BEFORE_MS) {
         setWarning(null);
-        wait(latest ? left - WARN_BEFORE_MS : RETRY_MS);
+        wait(unreachable ? RETRY_MS : left - WARN_BEFORE_MS);
       } else {
-        setWarning(next);
+        setWarning({ endsAt: new Date(endsAt), extendable: endsAt !== known.hard, cutOffAt });
         wait(left > 0 ? Math.min(left + 1_000, RETRY_MS) : RETRY_MS);
       }
     };

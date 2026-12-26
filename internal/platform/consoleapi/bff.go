@@ -457,7 +457,7 @@ func (b *bff) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionPayload(principal, true, b.cfg.OIDC != nil))
+	writeJSON(w, http.StatusOK, b.sessionPayload(principal))
 }
 
 func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal) error {
@@ -595,7 +595,7 @@ func (b *bff) handleSession(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionPayload(p, b.cfg.DevAuth != nil, b.cfg.OIDC != nil))
+	writeJSON(w, http.StatusOK, b.sessionPayload(p))
 }
 
 func (b *bff) requireAuth(touch bool, next http.HandlerFunc) http.HandlerFunc {
@@ -752,15 +752,16 @@ func (b *bff) handleMoHCSV(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-func sessionPayload(p oidc.Principal, devAuth, oidcEnabled bool) map[string]any {
+func (b *bff) sessionPayload(p oidc.Principal) map[string]any {
 	out := map[string]any{
-		"authenticated": true,
-		"staff_id":      p.StaffID.String(),
-		"role":          string(p.Role),
-		"display_name":  p.DisplayName,
-		"expires_at":    p.ExpiresAt.UTC().Format(time.RFC3339),
-		"dev_auth":      devAuth,
-		"oidc":          oidcEnabled,
+		"authenticated":        true,
+		"staff_id":             p.StaffID.String(),
+		"role":                 string(p.Role),
+		"display_name":         p.DisplayName,
+		"expires_at":           p.ExpiresAt.UTC().Format(time.RFC3339),
+		"idle_timeout_seconds": int(b.cfg.SessionIdleTimeout.Seconds()),
+		"dev_auth":             b.cfg.DevAuth != nil,
+		"oidc":                 b.cfg.OIDC != nil,
 	}
 	if !p.IdleExpiresAt.IsZero() {
 		out["idle_expires_at"] = p.IdleExpiresAt.UTC().Format(time.RFC3339)

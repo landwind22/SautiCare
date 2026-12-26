@@ -1208,6 +1208,30 @@ func TestUnattendedCallsDoNotExtendTheSession(t *testing.T) {
 	}
 }
 
+// The console signs out by itself after this long without contact, so it needs the real value.
+func TestSessionSaysHowLongItLastsWithoutActivity(t *testing.T) {
+	st := newFakeStore()
+	st.sessions[string(oidc.SessionHash("test-tok"))] = opstore.ConsoleSession{Role: string(oidc.RoleCoordinator)}
+	h, err := NewHandler(ServerConfig{Store: st, SessionIdleTimeout: 12 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/auth/session", nil)
+	req.AddCookie(&http.Cookie{Name: "sauti_session", Value: "test-tok"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var got struct {
+		Authenticated      bool `json:"authenticated"`
+		IdleTimeoutSeconds int  `json:"idle_timeout_seconds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Authenticated || got.IdleTimeoutSeconds != 12*60 {
+		t.Fatalf("GET /auth/session = %+v, want idle_timeout_seconds 720", got)
+	}
+}
+
 // lookupErrStore fails every session lookup, as when op_session is unreachable.
 type lookupErrStore struct{ *fakeStore }
 

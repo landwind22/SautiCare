@@ -580,6 +580,54 @@ describe("Console component safety & workflow guarantees", () => {
     expect(labelled(container, "incident.merged")?.value).toBe("");
   });
 
+  it("an open question keeps its call when someone else splits that call", async () => {
+    const [a, b] = ["call-aaaa1111", "call-bbbb2222"] as const;
+    const incident = (version: bigint) =>
+      create(IncidentSummarySchema, { id: "i", reference: "SD-7", state: "dispatching", version });
+    const detail = (version: bigint, members: string[]) => ({
+      detail: create(IncidentDetailSchema, {
+        incident: incident(version),
+        events: members.map((from, i) => ({
+          seq: BigInt(i + 1),
+          type: "incident.merge_absorbed",
+          payloadJson: JSON.stringify({ from }),
+        })),
+      }),
+    });
+    mocks.getIncident.mockResolvedValueOnce(detail(1n, [a, b])).mockResolvedValue(detail(2n, [b]));
+    mocks.splitIncident.mockRejectedValue(new ConnectError("not merged", Code.FailedPrecondition));
+    const client = new QueryClient();
+    const role: ConsoleRole = "coordinator";
+    const show = async (version: bigint) => {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <IncidentDrawer
+              incidentId="i"
+              role={role}
+              incidents={[incident(version)]}
+              onClose={() => {}}
+              onMutated={() => {}}
+            />
+          </QueryClientProvider>,
+        ),
+      );
+      await flush();
+    };
+    const question = () => container.querySelector('dialog[role="alertdialog"]');
+
+    await show(1n);
+    await press(button(container, "Split"));
+    expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
+    await show(2n);
+    // The form behind it has moved on to the call that is left.
+    expect(container.querySelector("select")?.value).toBe(b);
+    expect(question()?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
+    await press(button(question() ?? container, "Split Incident …aaaa1111"));
+    await flush();
+    expect(mocks.splitIncident.mock.calls.map(([sent]) => sent.memberId)).toEqual([a]);
+  });
+
   it("IncidentDrawer hides Close incident for a read-only observer", async () => {
     mocks.getIncident.mockResolvedValue({
       detail: create(IncidentDetailSchema, {

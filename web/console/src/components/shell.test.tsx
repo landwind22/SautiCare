@@ -155,7 +155,13 @@ describe("useSessionGuard", () => {
 
   beforeEach(async () => {
     expired = vi.fn<() => void>();
-    served = { ...session, idle_expires_at: at(30 * MINUTE), expires_at: at(8 * 60 * MINUTE) };
+    noteAnswer("/GetBoardSnapshot", undefined, true);
+    served = {
+      ...session,
+      idle_expires_at: at(30 * MINUTE),
+      idle_timeout_seconds: 30 * 60,
+      expires_at: at(8 * 60 * MINUTE),
+    };
     clockAheadMs = 0;
     vi.stubGlobal(
       "fetch",
@@ -215,25 +221,97 @@ describe("useSessionGuard", () => {
 
   describe("while the server cannot confirm the session", () => {
     const fault = async () => new Response("unavailable", { status: 503 });
+    const answers = async () =>
+      new Response(JSON.stringify(served), { headers: { Date: new Date().toUTCString() } });
 
-    it("still warns, and hides the board when the last known end has passed", async () => {
+    it("warns from the last known end, and signs out after a whole idle period", async () => {
       await advance(2 * MINUTE);
+      const idleEnd = served.idle_expires_at;
       vi.mocked(fetch).mockImplementation(fault);
+      // The first check that fails is the one five minutes before the known end.
       await advance(24 * MINUTE);
-      expect(guard.warning).toMatchObject({ extendable: true });
+      expect(guard.warning?.endsAt.toISOString()).toBe(idleEnd);
+      expect(guard.warning?.cutOffAt?.getTime()).toBeGreaterThan(Date.now() + 28 * MINUTE);
+      await advance(28 * MINUTE);
       expect(expired).not.toHaveBeenCalled();
-      await advance(5 * MINUTE);
+      expect(guard.warning).not.toBeNull();
+      await advance(2 * MINUTE);
       expect(expired).toHaveBeenCalled();
     });
 
-    it("keeps an active coordinator signed in past an end that their work has moved", async () => {
+    it("does not warn a coordinator whose work has moved the end", async () => {
       await advance(20 * MINUTE);
       noteAnswer("/GetIncident", undefined, true);
       vi.mocked(fetch).mockImplementation(fault);
+      await advance(MINUTE);
       noteAnswer("/WatchBoard", undefined, true);
+      await advance(23 * MINUTE);
+      expect(guard.warning).toBeNull();
+      await advance(2 * MINUTE);
+      expect(guard.warning).toMatchObject({ extendable: true });
+    });
+
+    it("keeps a session that another tab has extended", async () => {
+      await advance(20 * MINUTE);
+      served = { ...served, idle_expires_at: at(30 * MINUTE) };
+      vi.mocked(fetch).mockImplementation(fault);
       await advance(25 * MINUTE);
       expect(expired).not.toHaveBeenCalled();
-      await advance(6 * MINUTE);
+      vi.mocked(fetch).mockImplementation(answers);
+      await advance(MINUTE);
+      expect(expired).not.toHaveBeenCalled();
+      expect(guard.warning?.endsAt.toISOString()).toBe(served.idle_expires_at);
+      expect(guard.warning?.cutOffAt).toBeNull();
+    });
+
+    it("does not sign out on one failed check after the computer wakes", async () => {
+      await advance(5 * MINUTE);
+      vi.setSystemTime(Date.now() + 40 * MINUTE);
+      served = { ...served, idle_expires_at: at(20 * MINUTE) };
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError("offline"));
+      await advance(16_000);
+      expect(guard.warning).not.toBeNull();
+      await advance(MINUTE);
+      expect(guard.warning).toBeNull();
+      expect(expired).not.toHaveBeenCalled();
+    });
+
+    it("does not take a corrected clock for a long fault", async () => {
+      vi.mocked(fetch).mockImplementation(fault);
+      await advance(MINUTE);
+      vi.setSystemTime(Date.now() + 60 * MINUTE);
+      await advance(MINUTE);
+      expect(expired).not.toHaveBeenCalled();
+    });
+
+    it("clears the warning when staying succeeds but the check after it fails", async () => {
+      await advance(26 * MINUTE);
+      expect(guard.warning).not.toBeNull();
+      vi.mocked(fetch).mockImplementation(fault);
+      touch.mockImplementationOnce(async () => noteAnswer("/GetBoardSnapshot", undefined, true));
+      await act(async () => guard.extend());
+      expect(guard.warning).toBeNull();
+      await advance(20 * MINUTE);
+      expect(expired).not.toHaveBeenCalled();
+    });
+
+    it("signs out at the end of the session itself", async () => {
+      served = { ...served, expires_at: at(12 * MINUTE) };
+      await advance(2_000);
+      vi.mocked(fetch).mockImplementation(fault);
+      await advance(11 * MINUTE);
+      expect(guard.warning).toMatchObject({ extendable: false });
+      expect(expired).not.toHaveBeenCalled();
+      await advance(2 * MINUTE);
+      expect(expired).toHaveBeenCalled();
+    });
+
+    it("knows the limits from sign-in when no check ever gets through", async () => {
+      vi.mocked(fetch).mockImplementation(fault);
+      await advance(26 * MINUTE);
+      expect(guard.warning).toMatchObject({ extendable: true });
+      expect(expired).not.toHaveBeenCalled();
+      await advance(5 * MINUTE);
       expect(expired).toHaveBeenCalled();
     });
   });
@@ -259,7 +337,7 @@ describe("useSessionGuard", () => {
 
   it("signs out when the server has, but not when it cannot be reached", async () => {
     vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
-    await advance(40 * MINUTE);
+    await advance(20 * MINUTE);
     expect(expired).not.toHaveBeenCalled();
     vi.mocked(fetch).mockImplementation(async () => new Response("{}", { status: 503 }));
     await advance(MINUTE);

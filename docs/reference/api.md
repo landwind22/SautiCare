@@ -13,7 +13,7 @@
 | `POST` | `/auth/dev-login` | Enabled **only** when `SAUTI_ENV` is `dev` or `test` and `SAUTI_CONSOLE_DEV_AUTH=true`; refused in production |
 | `POST` | `/auth/logout` | Deletes server-side session row via `op_session`, clears cookie, and returns optional RP-Initiated Logout `end_session_url` |
 | `POST` | `/auth/backchannel-logout` | Verifies OIDC Back-Channel Logout 1.0 `logout_token` JWT and revokes matching sessions by `sid` or `sub` |
-| `GET` | `/auth/session` | Returns current principal (`auth_time`, `idle_expires_at`; `401` if unauthenticated; `503` if the session store cannot answer) |
+| `GET` | `/auth/session` | Returns current principal (`auth_time`, `idle_expires_at`, `idle_timeout_seconds`; `401` if unauthenticated; `503` if the session store cannot answer) |
 | `POST` | `/api/v1/csp-report` | Unauthenticated CSP / Trusted Types violation telemetry collector (redacted, bounded body) |
 | `GET` | `/api/v1/reports/moh-sp2.csv` | Authenticated 6-column DHIS2 CSV export (`fy`, `quarter`, `min_cell_size >= 5`); `readonly_observer` is refused |
 | `GET` | `/api/v1/ops/snapshot` | Authenticated observed-only console counters for the Reliability tab. `readonly_observer` receives process counters without `security` |

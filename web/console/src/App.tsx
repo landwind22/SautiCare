@@ -20,10 +20,12 @@ const SESSION_ENDED =
   "Your session ended, so the console signed you out. Sign in again to continue. Dispatch on USSD and voice is unaffected.";
 
 const FIRST_BOARD_WAIT_MS = 3_000;
+/** Without a limit, a call that hangs would keep "Stay signed in" busy until sign-out. */
+const TOUCH_TIMEOUT_MS = 10_000;
 
 /** Any unary RPC counts as activity on the server; the live stream does not. */
 async function touchSession(): Promise<void> {
-  await consoleClient.getBoardSnapshot({ includeTerminal: false });
+  await consoleClient.getBoardSnapshot({ includeTerminal: false }, { timeoutMs: TOUCH_TIMEOUT_MS });
 }
 
 export function App() {
