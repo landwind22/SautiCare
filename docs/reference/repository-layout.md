@@ -18,6 +18,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | Reference location | Repository path | Status | Notes |
 |---|---|---|---|
 | Console API contracts | `api/proto/sauti/v1/` | present | Connect RPC v2 contracts (`console.proto`, Buf v2 `STANDARD` lint; [ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md)) |
+| Not in the reference | `api/ems/v1/` | deviation | Draft OpenAPI 3.1 contract for the link with 912, not agreed and not live ([ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md)) |
 | `cmd/` intake gateway | `cmd/intake-gw/` | present | Receives the USSD and voice gateways' requests, opens sessions and assigns incident references |
 | `cmd/` dispatch worker | `cmd/dispatch-worker/` | present | Alert, re-dispatch and escalation workflows; follow-up timers arrive with M5 |
 | `cmd/` console API | `cmd/console-api/` | present | Connect RPC v2 server, OIDC/DPoP BFF, audited reveal, DHIS2 CSV export ([ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md)) |
@@ -25,6 +26,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | Not in the reference | `cmd/asr-sidecar/` | deviation | Loopback DEV/TEST ASR sidecar ([ADR-0052](../adr/ADR-0052-dev-test-gguf-asr-and-production-speech-stack.md)); refuses production |
 | Not in the reference | `cmd/asr-eval/` | deviation | Synthetic/dev ASR wiring harness ([ADR-0053](../adr/ADR-0053-speech-assist-air004-controls-and-gated-capture.md)); not a clinical WER study |
 | `cmd/` payments | `cmd/payments/` | present | Lab simulator and three payment rails; production refuses without OpenBao and live MoMo/Airtel credentials ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md)) |
+| Not in the reference | `cmd/ems-link/` | deviation | Demo, loopback sandbox and practice desk for that contract with synthetic data; refuses production |
 | `cmd/` pseudonymiser | `cmd/pseudonymiser/` | present | Lab consented export; production refuses without OpenBao. The only process allowed to link the operational and analytic stores (archcheck R4) |
 | `cmd/` retention agent | `cmd/retention-agent/` | present | Lab retention evaluation; production crypto-shredding refuses without OpenBao and the DPO control group |
 | `internal/` incident | `internal/incident/` | present | State machine and Damm-checked reference ([ADR-0007](../adr/ADR-0007-incident-reference.md)) |
@@ -56,7 +58,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | Not in the reference | `tools/`, `scripts/`, `build/` | deviation | The CI pipeline's tools: archcheck, amendgate and freshness; the CI steps; the pinned tool module |
 | Not in the reference | `.github/` | deviation | GitHub hosts the repository and CI instead of Forgejo, by the owner's decision ([ADR-0008](../adr/ADR-0008-interim-hosting-and-confidentiality.md)) |
 | Not in the reference | `db/media/` | deviation | The fifth store: consented interview audio ([ADR-0006](../adr/ADR-0006-five-stores-and-roles.md)) |
-| Not in the reference | `internal/config/`, `internal/intake/`, `internal/location/`, `internal/pii/`, `internal/respond/`, `internal/field/`, `internal/reporting/`, `internal/financing/`, `internal/followup/`, `internal/assist/`, `internal/pseudonymiser/`, `internal/retention/` | deviation | Additional domain modules (spec §4.3; [ADR-0046](../adr/ADR-0046-moh-sp2-kpi-mpdsr-hnap-reporting.md), [ADR-0048](../adr/ADR-0048-unit-cost-hta-and-rbf-verification-engine.md), [ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md), [ADR-0052](../adr/ADR-0052-dev-test-gguf-asr-and-production-speech-stack.md), [ADR-0057](../adr/ADR-0057-lab-payments-pseudonymiser-and-retention.md), [ADR-0058](../adr/ADR-0058-field-verification-expectations-and-remaining-software-gates.md)) |
+| Not in the reference | `internal/config/`, `internal/intake/`, `internal/location/`, `internal/pii/`, `internal/respond/`, `internal/field/`, `internal/reporting/`, `internal/financing/`, `internal/followup/`, `internal/assist/`, `internal/pseudonymiser/`, `internal/retention/`, `internal/emslink/` | deviation | Additional domain modules (spec §4.3; [ADR-0046](../adr/ADR-0046-moh-sp2-kpi-mpdsr-hnap-reporting.md), [ADR-0048](../adr/ADR-0048-unit-cost-hta-and-rbf-verification-engine.md), [ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md), [ADR-0052](../adr/ADR-0052-dev-test-gguf-asr-and-production-speech-stack.md), [ADR-0057](../adr/ADR-0057-lab-payments-pseudonymiser-and-retention.md), [ADR-0058](../adr/ADR-0058-field-verification-expectations-and-remaining-software-gates.md)) |
 | Not in the reference | `cmd/outbox-relay/`, `cmd/sautictl/` | deviation | Additional processes (spec §4.2, [ADR-0004](../adr/ADR-0004-outbox-and-relay.md)). The `demo` process arrives with the unmerged demo branch |
 
 ## Rules

@@ -15,3 +15,4 @@ go test -run='^$' -fuzz='^FuzzDPoPVerifyProof$' -fuzztime="$T" ./internal/platfo
 go test -run='^$' -fuzz='^FuzzWAVDuration$' -fuzztime="$T" ./internal/platform/asr/
 go test -run='^$' -fuzz='^FuzzCheckLanguage$' -fuzztime="$T" ./internal/platform/asr/
 go test -run='^$' -fuzz='^FuzzMatchInWard$' -fuzztime="$T" ./internal/location/
+go test -run='^$' -fuzz='^FuzzDecodeMessage$' -fuzztime="$T" ./internal/emslink/

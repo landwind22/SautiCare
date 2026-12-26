@@ -29,10 +29,16 @@ const (
 type metric struct {
 	name, help string
 	kind       kind
-	bits       atomic.Uint64 // float64 bits
+	bits       atomic.Uint64  // float64 bits
+	read       func() float64 // replaces bits when set
 }
 
-func (m *metric) load() float64 { return math.Float64frombits(m.bits.Load()) }
+func (m *metric) load() float64 {
+	if m.read != nil {
+		return m.read()
+	}
+	return math.Float64frombits(m.bits.Load())
+}
 
 // Counter only goes up.
 type Counter struct{ m *metric }
@@ -120,6 +126,15 @@ func (r *Registry) Counter(name, help string) *Counter {
 
 // Gauge registers a gauge.
 func (r *Registry) Gauge(name, help string) *Gauge { return &Gauge{r.add(name, help, kindGauge)} }
+
+// GaugeFunc registers a gauge that is worked out at each scrape. Use it for a
+// value that changes while nothing happens, such as the time since an event.
+func (r *Registry) GaugeFunc(name, help string, read func() float64) {
+	m := r.add(name, help, kindGauge)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m.read = read
+}
 
 // Histogram registers a histogram with DefaultLatencyBuckets.
 func (r *Registry) Histogram(name, help string) *Histogram {

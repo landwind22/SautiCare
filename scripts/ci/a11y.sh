@@ -64,6 +64,9 @@ pnpm --dir web/console exec playwright install --with-deps chromium
 # large text, keyboard use, and failures the real service cannot be made to show.
 pnpm --dir web/console exec playwright test --config playwright.ui.config.ts
 
+# The practice desk of the 912 link, on synthetic data.
+pnpm --dir web/console exec playwright test --config playwright.desk.config.ts
+
 # A built binary, so that the trap stops the server itself: killing `go run`
 # leaves its child holding the port.
 go build -o "$keys/console-api" ./cmd/console-api

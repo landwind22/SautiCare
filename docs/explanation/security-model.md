@@ -23,6 +23,7 @@ Sauti processes health data about people in emergencies, including children, so 
 Requirement-level evidence for the ASVS 5.0 claim is in [`docs/reference/asvs-5.0-checklist.md`](../reference/asvs-5.0-checklist.md). That checklist is governance evidence, not a penetration test.
 
 **Known gaps (tracked).**
+- The draft link with 912 is not live ([ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), threat T-042). It has mutual TLS, known public keys, limits for each partner and closed content. Real certificates, hosts in Uganda, alerts on a silent partner, a data-sharing agreement and the DPO's approval are still missing.
 - Production key management (OpenBao + HSM), mTLS and a deployed IdP arrive in P0. Production console-api now refuses a missing or non-https OIDC issuer before the OpenBao refuse.
 - Processes refuse `SAUTI_ENV=production` until protocol content is approved and OpenBao exists.
 - The independent penetration test happens before go-live (M7) and is not claimed here.

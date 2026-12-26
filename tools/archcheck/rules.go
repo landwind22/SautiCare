@@ -24,6 +24,7 @@ var Allowed = map[string][]string{
 	"followup":      {"consent", "incident"},
 	"assist":        {},
 	"payment":       {},
+	"emslink":       {"incident", "location", "pii"},
 	"pseudonymiser": {"consent"},
 	"retention":     {},
 }

@@ -55,6 +55,19 @@ class FreshnessTest(unittest.TestCase):
         t = self.tree().write("docs/reference/y.md", "Read `internal/gone/file.go`.\n")
         self.assertTrue(any("internal/gone/file.go" in e for e in check(t.root)))
 
+    def test_semicolon_in_a_diagram_label_fails(self):
+        for diagram, problems in {
+            "sequenceDiagram\nA->>B: done; commit": 1,
+            "C4Container\ntitle Stores (lab; not live)": 1,
+            'C4Context\nRel(a, b, "ledger; checkpoints")': 0,
+            "sequenceDiagram\nA->>B: done;": 0,
+            "sequenceDiagram\nA->>B: one; B-->>A: two; Note over A: three": 0,
+            "flowchart LR\nA-->B; B-->C": 0,
+        }.items():
+            t = self.tree()
+            t.write("docs/x.md", f"```mermaid\n{diagram}\n```\nText; with one.\n")
+            self.assertEqual(len([e for e in check(t.root) if "Mermaid" in e]), problems, diagram)
+
     def test_adr_missing_heading_fails(self):
         t = self.tree().write("docs/adr/ADR-0001-example.md", ADR.replace("## Confirmation\nx\n", ""))
         self.assertTrue(any("Confirmation" in e for e in check(t.root)))

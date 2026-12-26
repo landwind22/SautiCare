@@ -1,0 +1,78 @@
+package emshttp
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"sautihealth.com/sauti/internal/emslink"
+	"sautihealth.com/sauti/internal/platform/egress"
+)
+
+// Client sends messages to a partner that has its own interface.
+type Client struct {
+	url  string
+	http *http.Client
+}
+
+// NewClient refuses an address that is not HTTPS or whose host is not in allow.
+// conf holds Sauti's client certificate and the partner's certificate authority.
+// pin is the Pin of the partner's server certificate: the authority alone would
+// let any of its certificates receive an incident.
+func NewClient(address string, allow []string, conf *tls.Config, pin string) (*Client, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("emshttp: the partner's address must be an https URL without a user name or a query")
+	}
+	if conf == nil || len(conf.Certificates) == 0 || conf.RootCAs == nil || conf.InsecureSkipVerify || pin == "" {
+		return nil, errors.New("emshttp: a client certificate, the partner's certificate authority and the pin of its server are required")
+	}
+	conf = conf.Clone()
+	conf.MinVersion = tls.VersionTLS13
+	conf.VerifyConnection = func(c tls.ConnectionState) error {
+		if len(c.PeerCertificates) == 0 || Pin(c.PeerCertificates[0]) != pin {
+			return errors.New("emshttp: the server does not hold the agreed certificate")
+		}
+		return nil
+	}
+	c := egress.NewClientWithTransport(allow, 10*time.Second, &http.Transport{TLSClientConfig: conf, ForceAttemptHTTP2: true, IdleConnTimeout: time.Minute})
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{url: u.String(), http: c}, nil
+}
+
+// Send implements emslink.Sender. Any 2xx means that the partner holds the
+// message. An answer about this one message is an emslink.ErrRefused, so that
+// it does not hold up the next emergency. Everything else is about the link or
+// the partner's access: it is temporary, and the same message is sent again.
+func (c *Client) Send(ctx context.Context, m emslink.Message) error {
+	data, err := emslink.Encode(m)
+	if err != nil {
+		return fmt.Errorf("%w: %w", emslink.ErrRefused, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("emshttp: sending: %w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxBody))
+	switch code := res.StatusCode; {
+	case code >= 200 && code < 300:
+		return nil
+	case slices.Contains([]int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity}, code):
+		return fmt.Errorf("%w: status %d", emslink.ErrRefused, res.StatusCode)
+	}
+	return fmt.Errorf("emshttp: the partner answered %d", res.StatusCode)
+}

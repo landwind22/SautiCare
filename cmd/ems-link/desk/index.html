@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>912 practice desk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="desk.css">
+<script type="module" src="desk.js"></script>
+</head>
+<body data-view="list">
+<a class="skip" href="#list-h">Skip to the emergencies</a>
+<header>
+<p class="notice"><strong>Practice only.</strong> Every emergency on this page is made up. It is not connected to 912 or to Sauti’s live service.</p>
+<div class="top">
+	<h1>912 practice desk</h1>
+	<p id="link" class="muted">Connecting</p>
+</div>
+<div id="alarm" role="alert"></div>
+</header>
+<p id="news" class="sr-only" role="status"></p>
+<main>
+	<section id="list-pane" aria-labelledby="list-h">
+		<h2 id="list-h" tabindex="-1">Emergencies</h2>
+		<p id="waiting"></p>
+		<ul id="list"></ul>
+		<noscript><p>This page needs JavaScript.</p></noscript>
+	</section>
+	<section id="detail-pane" aria-labelledby="detail-h">
+		<button id="back" type="button">All emergencies</button>
+		<div id="detail"></div>
+	</section>
+</main>
+<footer aria-labelledby="practice-h">
+	<h2 id="practice-h">Practise</h2>
+	<div class="row">
+		<button id="new" type="button">New practice emergency</button>
+		<button id="cut" type="button" aria-pressed="false">Practise a lost link</button>
+	</div>
+</footer>
+</body>
+</html>

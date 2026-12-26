@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0061 console design system and its open decisions) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0062 draft link with 912) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -227,3 +227,25 @@ Vitest and Playwright tests are named by file, because the pointer check reads G
 | Coordinators can dispatch by hand while the operational store is down | none: no approved procedure and no drill | [P-12](reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down) |
 | WCAG 2.2 AA rules that a machine can check, on every view, in both themes, from 320 to 1440 px | `web/console/tests/ui/console-ui.spec.ts`, `web/console/src/ui/tokens.test.ts` | [P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices): no conformance claim is made |
 | The tile map draws in a production build | `web/console/tests/ui/tile-map.spec.ts` (empty style, no real tiles) | [O-5](reference/open-decisions.md#o-5-map-tiles) |
+
+## Draft link with 912 (ADR-0062)
+
+The contract is a proposal. It is not agreed and not live, and it closes no requirement above. [The interface reference](reference/ems-link.md) lists what each field waits for, and [the architecture](explanation/architecture.md#link-with-912-draft-not-live) shows where the link sits. Pull request [41](https://github.com/mpairwe7/SautiCare/pull/41) adds it.
+
+| Capability / invariant | Proof |
+|---|---|
+| The contract file and the code agree on every field, required field and code list, every example is valid, and every field has a sensitivity label | `internal/emslink/contract_test.go::TestContractMatchesTheCode`, `::TestContractExamplesAreValidMessages`, `::TestEveryFieldHasADataClass` |
+| No telephone number, national ID, note or unknown field passes in either direction, and only the agreed form of an identifier does (constraints 5 and 6) | `internal/emslink/message_test.go::TestDecodeRefusesWhatTheContractDoesNotName`, `::TestOnlyTheAgreedFormOfAnIdentifierPasses`; `internal/emslink/build_test.go::TestNoInternalIdentifierLeavesInAMessage`, `::TestATypedLandmarkIsLeftOut`; `internal/platform/emshttp/emshttp_test.go::TestReferenceDataHoldsNoTelephoneNumber` |
+| An ordinary incident number is accepted on every day of the year | `internal/emslink/message_test.go::TestDatedIncidentNumbersPassEveryDay` |
+| An incident whose message fails does not hold up the next emergency, and nothing is lost while the link is down | `internal/emslink/delivery_test.go::TestOneIncidentThatFailsDoesNotHoldUpAnother`, `::TestFailingIncidentsDoNotStarveTheOthers`, `::TestALinkThatIsDownLosesNothingAndIsNotFlooded`, `::TestARefusedMessageGoesToAPersonAndTheRestGoOn` |
+| Messages can be derived and sent again after an outage: same IDs, recorded once | `internal/emslink/build_test.go::TestTheSameEventsGiveTheSameMessages`; `internal/platform/emshttp/emshttp_test.go::TestSendingTwiceRecordsOnce` |
+| An uncertain place is never sent as an exact one | `internal/emslink/build_test.go::TestAWardAloneCarriesNoSquare`, `::TestAnUnknownPlaceIsNeverSentAsALandmark` |
+| A desk learns that a request was taken back | `internal/emslink/exchange_test.go::TestTheReceiptSaysWhetherARequestStillStands` |
+| Every time is in UTC, and one from the future or from long ago is refused. Within those limits the newest ambulance status still depends on 912's clock; only incident records have a revision | `internal/emslink/exchange_test.go::TestTimesAreInUTCAndNotInTheFuture` |
+| After an erasure nothing about the incident is kept, served or accepted | `internal/emslink/exchange_test.go::TestAnErasureRemovesWhatTheJournalHeld`; `internal/emslink/delivery_test.go::TestAnErasureReplacesWhatWaits`, `::TestNothingErasedIsSentWhenThePartnerRecovers`; `cmd/ems-link/main_test.go::TestAnUnconfirmedAnswerIsSentAgainAsTheSameMessage` |
+| Only a listed certificate gets in, each partner reads and sends only its own types, and a facility has only its own handovers | `internal/emslink/exchange_test.go::TestAFacilityHasOnlyItsOwnHandovers`, `::TestAnAnswerNamesARequestOfThatIncident`; `internal/platform/emshttp/emshttp_test.go::TestOnlyAListedCertificateGetsIn`, `::TestEachPartnerReadsOnlyItsOwnMessages`, `::TestAnExpiredCertificateIsRefusedOnAnOpenConnection`, `::TestThePartnerListCanChangeWhileServing` |
+| One partner cannot use up another's share, and a silent partner is noticed | `internal/platform/emshttp/guard_test.go::TestEachPartnerHasItsOwnLimit`, `::TestSilenceFollowsTheQuietestPartner`, `::TestTheSilenceOfAPartnerIsSeenAtEachScrape` |
+| Each request is counted and logged without incident data, and a stranger cannot write into the log | `internal/platform/emshttp/guard_test.go::TestEachRequestIsCountedAndLoggedWithoutTheIncident`; `internal/platform/emshttp/emshttp_test.go::TestAStrangerCannotWriteIntoTheLog` |
+| Nothing goes to a host that is not on the egress allowlist, or to a server without the agreed certificate (constraint 1) | `internal/platform/emshttp/emshttp_test.go::TestClientReachesOnlyAllowedHTTPSHosts` |
+| The command refuses production and stays on loopback, and only its own page can use the practice desk | `cmd/ems-link/main_test.go::TestRunRefusesProduction`, `::TestNothingListensForOthers`, `::TestTheDeskAnswersOnlyItsOwnPage` |
+| The practice desk works on a phone, with a keyboard alone and with doubled text, has no fault that axe finds, and never shows a lost link as an all-clear | `web/console/tests/desk/desk.spec.ts`; no test with people yet |
