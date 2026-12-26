@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0061 console design system and its open decisions) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0062 draft link with 912) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -227,3 +227,16 @@ Vitest and Playwright tests are named by file, because the pointer check reads G
 | Coordinators can dispatch by hand while the operational store is down | none: no approved procedure and no drill | [P-12](reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down) |
 | WCAG 2.2 AA rules that a machine can check, on every view, in both themes, from 320 to 1440 px | `web/console/tests/ui/console-ui.spec.ts`, `web/console/src/ui/tokens.test.ts` | [P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices): no conformance claim is made |
 | The tile map draws in a production build | `web/console/tests/ui/tile-map.spec.ts` (empty style, no real tiles) | [O-5](reference/open-decisions.md#o-5-map-tiles) |
+
+## Draft link with 912 (ADR-0062)
+
+The contract is a proposal. It is not agreed and not live, and it closes no requirement above. [The interface reference](reference/ems-link.md) lists what each field waits for.
+
+| Capability / invariant | Proof |
+|---|---|
+| The contract file and the code agree on every field, required field and code list, and every example is valid | `internal/emslink/contract_test.go::TestContractMatchesTheCode`, `::TestContractExamplesAreValidMessages` |
+| No telephone number, name, note or unknown field passes in either direction (constraints 5 and 6) | `internal/emslink/message_test.go::TestDecodeRefusesWhatTheContractDoesNotName`; `internal/emslink/build_test.go::TestNoInternalIdentifierLeavesInAMessage`, `::TestATypedLandmarkIsLeftOut`; `internal/platform/emshttp/emshttp_test.go::TestReferenceDataHoldsNoTelephoneNumber` |
+| Messages can be derived and sent again after an outage: same IDs, in order, recorded once | `internal/emslink/build_test.go::TestTheSameEventsGiveTheSameMessages`; `internal/emslink/exchange_test.go::TestDeliverResumesInOrderAfterAFailure`; `internal/platform/emshttp/emshttp_test.go::TestSendingTwiceRecordsOnce` |
+| Only a listed certificate gets in, and each partner reads and sends only its own types | `internal/platform/emshttp/emshttp_test.go::TestOnlyAListedCertificateGetsIn`, `::TestEachPartnerReadsOnlyItsOwnMessages`, `::TestRefusedMessagesAreNotRecorded` |
+| Nothing goes to a host that is not on the egress allowlist (constraint 1) | `internal/platform/emshttp/emshttp_test.go::TestClientReachesOnlyAllowedHTTPSHosts` |
+| The command refuses production and stays on loopback | `cmd/ems-link/main_test.go::TestRunRefusesProduction`, `::TestSandboxStaysOnThisComputer` |

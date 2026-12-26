@@ -1,0 +1,482 @@
+openapi: 3.1.0
+info:
+  title: Sauti Dispatch and 912 link
+  version: 1.0-draft.1
+  summary: Sauti's proposal for exchanging incidents with the 912 call and dispatch centre and with health facilities.
+  description: |
+    **Draft. Neither the Ministry of Health nor 912 has agreed to this contract.** It carries synthetic data only
+    until a data-sharing agreement is signed and every field is agreed.
+
+    - Sauti asks for an ambulance. 912 decides.
+    - No message carries a telephone number, a person's name or free text. A field that is not in this contract is refused.
+    - A partner without an interface of its own needs only an HTTPS client: it reads with `GET /messages` and answers
+      with `POST /messages`. A partner that has an interface can also receive the same messages there (see `webhooks`).
+    - A message may arrive more than once. `message_id` stays the same, so the receiver records it once.
+    - Each `incident` body is the whole record. A receiver ignores one whose `revision` is lower than the one it holds.
+    - Every time is set by the sending server, in UTC. Order ambulance messages by `occurred_at`.
+    - Both sides use TLS 1.3 with certificates. The certificate says which partner is calling.
+servers:
+  - url: https://127.0.0.1:7870/ems/v1
+    description: The sandbox on your own computer (`go run ./cmd/ems-link sandbox`)
+security:
+  - mutualTLS: []
+tags:
+  - name: messages
+  - name: reference data
+paths:
+  /messages:
+    get:
+      tags: [messages]
+      operationId: readMessages
+      summary: Read the messages for this partner, oldest first
+      description: |
+        Keep `next` and send it as `after` in the next request. An empty list means that there is nothing new.
+        Ask again every few seconds. 912 receives the incident, ambulance request and erasure messages.
+        A facility module receives handover and erasure messages.
+      parameters:
+        - name: after
+          in: query
+          description: The `next` value of an earlier answer. Leave it out to start at the beginning.
+          schema: {type: string, maxLength: 64}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: The messages after the cursor
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Page"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+    post:
+      tags: [messages]
+      operationId: sendMessage
+      summary: Send Sauti one message
+      description: |
+        912 sends `incident.acknowledged` and `ambulance.status`. A facility module sends `handover.confirmed`.
+        After no answer or a 503, send the same message again with the same `message_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PartnerMessage"}
+            examples:
+              acknowledged: {$ref: "#/components/examples/acknowledged"}
+              dispatched: {$ref: "#/components/examples/dispatched"}
+              declined: {$ref: "#/components/examples/declined"}
+              handedOver: {$ref: "#/components/examples/handedOver"}
+      responses:
+        "200":
+          description: Sauti already had this message
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Result"}
+        "201":
+          description: Sauti has recorded the message
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Result"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "409": {$ref: "#/components/responses/Problem"}
+        "413": {$ref: "#/components/responses/Problem"}
+        "415": {$ref: "#/components/responses/Problem"}
+        "422": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /reference-data:
+    get:
+      tags: [reference data]
+      operationId: readReferenceData
+      summary: Read Sauti's wards and facilities, so that both systems name a place the same way
+      responses:
+        "200":
+          description: The list in force
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReferenceData"}
+        "403": {$ref: "#/components/responses/Problem"}
+webhooks:
+  sautiMessage:
+    post:
+      operationId: receiveSautiMessage
+      summary: Optional. Sauti sends each message to the partner's own address
+      description: |
+        Answer 201 when the message is recorded, and 200 when it was already recorded. Sauti stops at 400, 409, 413 and
+        422, and a person looks at the message. After any other answer Sauti sends the same message again, in order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SautiMessage"}
+            examples:
+              created: {$ref: "#/components/examples/created"}
+              ambulanceRequested: {$ref: "#/components/examples/ambulanceRequested"}
+              ambulanceWithdrawn: {$ref: "#/components/examples/ambulanceWithdrawn"}
+              handover: {$ref: "#/components/examples/handover"}
+              erasure: {$ref: "#/components/examples/erasure"}
+      responses:
+        "200": {description: Already recorded}
+        "201": {description: Recorded}
+components:
+  securitySchemes:
+    mutualTLS:
+      type: mutualTLS
+      description: A client certificate that both sides agreed on. Sauti keeps a list of the accepted ones.
+  responses:
+    Problem:
+      description: The request was not accepted. `code` is stable; `detail` is for people.
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    Envelope:
+      type: object
+      required: [message_id, schema_version, type, reference, occurred_at]
+      properties:
+        message_id: {type: string, format: uuid, description: Stays the same when the message is sent again}
+        schema_version: {const: 1.0-draft.1}
+        type: {type: string}
+        reference: {$ref: "#/components/schemas/Reference"}
+        occurred_at: {type: string, format: date-time, description: Set by the sender's server}
+    Reference:
+      type: string
+      pattern: "^[0-9]{10}$"
+      description: The Sauti incident number. The last digit is a check digit (Damm). It carries no personal information.
+    Code:
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,31}$"
+      description: An identifier, not a sentence. One that looks like a telephone number is refused.
+    SautiMessage:
+      oneOf:
+        - {$ref: "#/components/schemas/IncidentMessage"}
+        - {$ref: "#/components/schemas/AmbulanceRequestedMessage"}
+        - {$ref: "#/components/schemas/AmbulanceWithdrawnMessage"}
+        - {$ref: "#/components/schemas/ErasureMessage"}
+        - {$ref: "#/components/schemas/HandoverMessage"}
+    PartnerMessage:
+      oneOf:
+        - {$ref: "#/components/schemas/AcknowledgedMessage"}
+        - {$ref: "#/components/schemas/AmbulanceStatusMessage"}
+        - {$ref: "#/components/schemas/HandoverConfirmedMessage"}
+    IncidentMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [incident]
+      unevaluatedProperties: false
+      properties:
+        type: {enum: [incident.created, incident.updated]}
+        incident: {$ref: "#/components/schemas/Incident"}
+    AmbulanceRequestedMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [ambulance_request]
+      unevaluatedProperties: false
+      properties:
+        type: {const: ambulance.requested}
+        ambulance_request: {$ref: "#/components/schemas/AmbulanceRequest"}
+    AmbulanceWithdrawnMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [withdrawal]
+      unevaluatedProperties: false
+      properties:
+        type: {const: ambulance.request_withdrawn}
+        withdrawal: {$ref: "#/components/schemas/Withdrawal"}
+    ErasureMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [erasure]
+      unevaluatedProperties: false
+      properties:
+        type: {const: incident.erasure_requested}
+        erasure: {$ref: "#/components/schemas/Erasure"}
+    HandoverMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [handover]
+      unevaluatedProperties: false
+      properties:
+        type: {const: handover.record}
+        handover: {$ref: "#/components/schemas/Handover"}
+    AcknowledgedMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [acknowledgement]
+      unevaluatedProperties: false
+      properties:
+        type: {const: incident.acknowledged}
+        acknowledgement: {$ref: "#/components/schemas/Acknowledgement"}
+    AmbulanceStatusMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [ambulance]
+      unevaluatedProperties: false
+      properties:
+        type: {const: ambulance.status}
+        ambulance: {$ref: "#/components/schemas/Ambulance"}
+    HandoverConfirmedMessage:
+      allOf: [{$ref: "#/components/schemas/Envelope"}]
+      required: [confirmation]
+      unevaluatedProperties: false
+      properties:
+        type: {const: handover.confirmed}
+        confirmation: {$ref: "#/components/schemas/Confirmation"}
+    Incident:
+      type: object
+      description: The whole shared record, each time
+      required: [revision, status, severity, category, age_band, location, times, responders_arrived]
+      additionalProperties: false
+      properties:
+        revision: {type: integer, minimum: 1, description: Rises with each change. Numbers may be left out.}
+        status: {enum: [dispatching, assigned, on_scene, transporting, at_facility, closed, merged]}
+        severity: {$ref: "#/components/schemas/Severity"}
+        category: {$ref: "#/components/schemas/Category"}
+        age_band: {$ref: "#/components/schemas/AgeBand"}
+        location: {$ref: "#/components/schemas/Location"}
+        times: {$ref: "#/components/schemas/Times"}
+        responders_arrived:
+          type: array
+          description: The roles that have reached the scene, never who they are
+          items: {enum: [vht, transporter]}
+        merged_into:
+          $ref: "#/components/schemas/Reference"
+          description: Present only with the status `merged`. Continue with that incident.
+    Severity: {enum: [red, yellow, green]}
+    Category: {enum: [trauma, obstetric, acute_medical, poisoning, other]}
+    AgeBand: {enum: [newborn, under_5, age_5_17, age_18_59, age_60_plus, unknown]}
+    Location:
+      type: object
+      description: Public places only. What a caller typed is never sent.
+      required: [quality, ward]
+      additionalProperties: false
+      properties:
+        quality: {enum: [landmark, fuzzy, ward], description: How exact the place is. `ward` means that only the ward is known.}
+        ward: {$ref: "#/components/schemas/Place"}
+        landmark: {$ref: "#/components/schemas/Landmark"}
+        zone: {$ref: "#/components/schemas/Zone"}
+    Place:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Code"}
+        name: {type: string}
+    Landmark:
+      type: object
+      description: A public place near the patient, with the position of that place
+      required: [id, name, lat, lon]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/components/schemas/Code"}
+        name: {type: string}
+        lat: {type: number}
+        lon: {type: number}
+    Zone:
+      type: object
+      description: A 500 m square, counted from the origin of UTM zone 36N
+      required: [grid, col, row]
+      additionalProperties: false
+      properties:
+        grid: {const: utm36n-500m}
+        col: {type: integer}
+        row: {type: integer}
+    Times:
+      type: object
+      description: Set by Sauti's database. A time that has not happened is left out.
+      required: [t1, t2]
+      additionalProperties: false
+      properties:
+        t1: {type: string, format: date-time, description: First contact}
+        t2: {type: string, format: date-time, description: Severity and location known}
+        t3: {type: string, format: date-time, description: First responder alerted}
+        t4: {type: string, format: date-time, description: First responder accepted}
+        t5: {type: string, format: date-time, description: First responder on scene}
+        t6: {type: string, format: date-time, description: Left the scene with the patient}
+        t7: {type: string, format: date-time, description: Arrived at the health facility}
+    AmbulanceRequest:
+      type: object
+      required: [request_id, reason_code, location]
+      additionalProperties: false
+      properties:
+        request_id: {type: string, format: uuid}
+        reason_code:
+          enum: [pending_reason_1, pending_reason_2]
+          description: Placeholders. The clinical team and the Ministry set the real list.
+        location: {$ref: "#/components/schemas/Location"}
+    Withdrawal:
+      type: object
+      required: [request_id]
+      additionalProperties: false
+      properties:
+        request_id: {type: string, format: uuid}
+    Erasure:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason: {enum: [withdrawal, retention_end]}
+    Handover:
+      type: object
+      required: [facility_id, severity, category, age_band]
+      additionalProperties: false
+      properties:
+        facility_id: {$ref: "#/components/schemas/Code"}
+        severity: {$ref: "#/components/schemas/Severity"}
+        category: {$ref: "#/components/schemas/Category"}
+        age_band: {$ref: "#/components/schemas/AgeBand"}
+    Acknowledgement:
+      type: object
+      additionalProperties: false
+      properties:
+        partner_incident_id: {$ref: "#/components/schemas/Code"}
+    Ambulance:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          enum: [standby, dispatched, on_scene, at_facility, declined, cancelled]
+          description: "`declined` answers a request, so it needs `request_id` and has no `unit`. Every other status needs `unit`."
+        request_id: {type: string, format: uuid}
+        unit: {$ref: "#/components/schemas/Code"}
+        expected_arrival_at: {type: string, format: date-time}
+    Confirmation:
+      type: object
+      required: [facility_id]
+      additionalProperties: false
+      properties:
+        facility_id: {$ref: "#/components/schemas/Code"}
+        receiving_unit: {$ref: "#/components/schemas/Code"}
+    Page:
+      type: object
+      required: [messages, next]
+      properties:
+        messages:
+          type: array
+          items: {$ref: "#/components/schemas/SautiMessage"}
+        next: {type: string, description: Send this as `after` in the next request}
+    Result:
+      type: object
+      required: [message_id, result]
+      properties:
+        message_id: {type: string, format: uuid}
+        result: {enum: [recorded, duplicate]}
+    ReferenceData:
+      type: object
+      required: [version, status, wards, facilities]
+      properties:
+        version: {type: string}
+        status: {type: string, description: "`placeholder` means synthetic places"}
+        wards:
+          type: array
+          items: {$ref: "#/components/schemas/ReferencePlace"}
+        facilities:
+          type: array
+          items: {$ref: "#/components/schemas/ReferencePlace"}
+    ReferencePlace:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: "#/components/schemas/Code"}
+        name: {type: string}
+        dhis2_orgunit_id: {type: string}
+        mfl_code: {type: string, description: Facilities only}
+        facility_level: {type: string, description: Facilities only}
+        dispatch_centre_id: {type: string, description: Wards only}
+    Problem:
+      type: object
+      required: [title, status, code, detail]
+      properties:
+        title: {type: string}
+        status: {type: integer}
+        code:
+          enum: [certificate_required, unknown_partner, invalid_limit, invalid_cursor, unsupported_media_type, unreadable, too_large, invalid_message, type_not_allowed, unknown_reference, message_id_reused, unavailable]
+        detail: {type: string}
+  examples:
+    created:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000001
+        schema_version: 1.0-draft.1
+        type: incident.created
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:00:52Z"
+        incident:
+          revision: 8
+          status: dispatching
+          severity: red
+          category: obstetric
+          age_band: age_18_59
+          location:
+            quality: landmark
+            ward: {id: w01, name: Test Ward 1}
+            landmark: {id: w01_market, name: Test Market 1, lat: 0.377, lon: 32.5572}
+            zone: {grid: utm36n-500m, col: 901, row: 83}
+          times: {t1: "2026-12-01T06:00:00Z", t2: "2026-12-01T06:00:52Z"}
+          responders_arrived: []
+    ambulanceRequested:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000002
+        schema_version: 1.0-draft.1
+        type: ambulance.requested
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:10:00Z"
+        ambulance_request:
+          request_id: 019b5a00-0000-7000-8000-0000000000aa
+          reason_code: pending_reason_1
+          location: {quality: ward, ward: {id: w01, name: Test Ward 1}}
+    ambulanceWithdrawn:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000003
+        schema_version: 1.0-draft.1
+        type: ambulance.request_withdrawn
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:11:00Z"
+        withdrawal: {request_id: 019b5a00-0000-7000-8000-0000000000aa}
+    handover:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000004
+        schema_version: 1.0-draft.1
+        type: handover.record
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:16:00Z"
+        handover: {facility_id: hc_test_1, severity: red, category: obstetric, age_band: age_18_59}
+    erasure:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000005
+        schema_version: 1.0-draft.1
+        type: incident.erasure_requested
+        reference: "1234567894"
+        occurred_at: "2026-12-02T08:00:00Z"
+        erasure: {reason: withdrawal}
+    acknowledged:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000006
+        schema_version: 1.0-draft.1
+        type: incident.acknowledged
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:01:30Z"
+        acknowledgement: {partner_incident_id: TEST-0001}
+    dispatched:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000007
+        schema_version: 1.0-draft.1
+        type: ambulance.status
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:12:00Z"
+        ambulance:
+          status: dispatched
+          request_id: 019b5a00-0000-7000-8000-0000000000aa
+          unit: TEST-AMB-1
+          expected_arrival_at: "2026-12-01T06:35:00Z"
+    declined:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000008
+        schema_version: 1.0-draft.1
+        type: ambulance.status
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:12:00Z"
+        ambulance: {status: declined, request_id: 019b5a00-0000-7000-8000-0000000000aa}
+    handedOver:
+      value:
+        message_id: 019b5a00-0000-7000-8000-000000000009
+        schema_version: 1.0-draft.1
+        type: handover.confirmed
+        reference: "1234567894"
+        occurred_at: "2026-12-01T06:31:00Z"
+        confirmation: {facility_id: hc_test_1, receiving_unit: maternity}
