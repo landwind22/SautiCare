@@ -16,6 +16,8 @@ export interface AuthSession {
   expires_at?: string | undefined;
   idle_expires_at?: string | undefined;
   auth_time?: string | undefined;
+  /** How far this device's clock is ahead of the server's. */
+  clock_ahead_ms?: number | undefined;
   dev_auth: boolean;
   oidc: boolean;
 }
@@ -85,6 +87,8 @@ export async function fetchSession(): Promise<AuthSession> {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
   });
+  // Only an answer about the session can end it. A server fault says nothing about it.
+  if (res.status >= 500) throw new Error(`Session check failed (${res.status})`);
   const data = (await res.json()) as Partial<AuthSession>;
   if (!res.ok || !data.authenticated) {
     return { authenticated: false, ...sessionFlags(data) };
@@ -97,6 +101,7 @@ export async function fetchSession(): Promise<AuthSession> {
     expires_at: data.expires_at,
     idle_expires_at: data.idle_expires_at,
     auth_time: data.auth_time,
+    clock_ahead_ms: Date.now() - Date.parse(res.headers.get("Date") ?? "") || 0,
     ...sessionFlags(data),
   };
 }

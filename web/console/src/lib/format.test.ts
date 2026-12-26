@@ -40,7 +40,7 @@ describe("format helpers", () => {
       overdue: false,
     });
     expect(formatCountdown(due, new Date("2026-12-22T02:30:00Z").getTime())).toEqual({
-      label: "-2h 30m overdue",
+      label: "2h 30m overdue",
       overdue: true,
     });
   });
@@ -54,6 +54,8 @@ describe("format helpers", () => {
     expect(severityMeta("red").markerShape).toBe("diamond");
     expect(severityMeta("yellow").markerShape).toBe("triangle");
     expect(severityMeta("green").markerShape).toBe("circle");
+    const shapes = ["red", "yellow", "green", ""].map((s) => severityMeta(s).markerShape);
+    expect(new Set(shapes).size).toBe(shapes.length);
   });
 });
 

@@ -5,6 +5,13 @@ import { consoleClient } from "./client";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
 
+export const STREAM_LABELS: Record<StreamStatus, string> = {
+  live: "Live stream",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  error: "Fallback poll",
+};
+
 function snapshotFreshnessMs(snap: BoardSnapshot): number {
   const ts = snap.generatedAt;
   if (!ts) return Date.now();

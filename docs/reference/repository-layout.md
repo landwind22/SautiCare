@@ -42,7 +42,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | `db/` analytic | `db/analytic/` | present | Meant for the Principal Investigator in CODEOWNERS (code-owner review not enforced, by the owner's decision O-1 in the evaluation audit) |
 | `db/` linkage | `db/linkage/` | present | Meant for the Principal Investigator in CODEOWNERS (code-owner review not enforced, by the owner's decision O-1 in the evaluation audit) |
 | `db/` audit | `db/audit/` | present | |
-| Console app | `web/console/` | present | TypeScript 7.1, React 19, Vite 8, Tailwind CSS 4, Connect-ES v2, MapLibre GL + PMTiles ([ADR-0050](../adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md)) |
+| Console app | `web/console/` | present | TypeScript 7.1, React 19, Vite 8, Tailwind CSS 4, Connect-ES v2, MapLibre GL + PMTiles ([ADR-0050](../adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md)); design system in `web/console/src/ui/` ([ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md)) |
 | Telephony | `telephony/asterisk/`, `telephony/prompts/` | present | Asterisk dialplan; English and Luganda prompt catalogue |
 | Analytics | `analytics/` | planned (M6) | Roadmap phase 7 |
 | Deployment | `deploy/` | present | `deploy/console-api/` container and HTTP/2 Nginx proxy templates ([ADR-0051](../adr/ADR-0051-console-m5-enterprise-hardening-and-boardhub.md)); `ansible/`, `quadlet/`, `haproxy/` and `patroni/` homes remain planned for P0 (roadmap phase 9) |

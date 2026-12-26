@@ -1,16 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { useState } from "react";
+import type { GetFinancingSummaryResponse, GetMoHReportResponse } from "../gen/sauti/v1/console_pb";
 import { consoleClient } from "../lib/client";
 import { currentUgandaFY, downloadTextFile, formatSeconds, formatUGX } from "../lib/format";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { type Column, DataTable } from "../ui/DataTable";
+import { SelectField } from "../ui/Field";
+import { OutcomeNotice, useOutcome } from "../ui/Notice";
+import { Panel } from "../ui/Panel";
+import { QueryState } from "../ui/QueryState";
+import { Stat, StatGrid } from "../ui/Stat";
 
-function buildFYOptions(): string[] {
-  const current = currentUgandaFY();
-  const start = Number.parseInt(current.slice(2, 6), 10);
+function buildFYOptions(): { value: string; label: string }[] {
+  const start = Number.parseInt(currentUgandaFY().slice(2, 6), 10);
   const base = Number.isFinite(start) ? start : 2026;
   return [-1, 0, 1].map((offset) => {
     const y = base + offset;
-    return `FY${y}/${String((y + 1) % 100).padStart(2, "0")}`;
+    const fy = `FY${y}/${String((y + 1) % 100).padStart(2, "0")}`;
+    return { value: fy, label: fy };
   });
 }
 
@@ -23,16 +32,129 @@ const QUARTER_OPTIONS = [
   { value: "Q4", label: "Q4 (Apr–Jun)" },
 ] as const;
 
+interface IntervalRow {
+  name: string;
+  stats: GetMoHReportResponse["callToDispatch"];
+}
+
+const INTERVAL_COLUMNS: Column<IntervalRow>[] = [
+  { header: "Interval", rowHeader: true, wide: true, selfEvident: true, cell: (r) => r.name },
+  { header: "Count", cell: (r) => r.stats?.count ?? "—" },
+  {
+    header: "Median",
+    cell: (r) => (r.stats?.count ? formatSeconds(r.stats.medianSeconds) : "—"),
+  },
+  { header: "p90", cell: (r) => (r.stats?.count ? formatSeconds(r.stats.p90Seconds) : "—") },
+];
+
+function MoHReport({ rep }: { rep: GetMoHReportResponse }) {
+  return (
+    <div className="space-y-5">
+      <StatGrid label="Strategic Plan II indicators">
+        <Stat label={`Total caseload (${rep.dhis2Period})`} value={rep.caseloadTotal} />
+        <Stat
+          label="Ambulance arrival % (SI 3.11)"
+          value={rep.knownTransportTotal > 0 ? `${rep.ambulanceArrivalPct.toFixed(1)}%` : null}
+          note={`MoH baseline ${rep.mohSp2BaselinePct}%, 2030 target ${rep.mohSp2Target2030Pct}%`}
+        />
+        <Stat
+          label="Obstetric / Newborn"
+          value={`${rep.obstetricIncidents} / ${rep.newbornIncidents}`}
+        />
+        <Stat
+          label="HNAP dupes / outbreaks"
+          value={`${rep.mergedDuplicateCalls} / ${rep.outbreakFlagged}`}
+        />
+      </StatGrid>
+
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-2">
+        <Panel title="Pre-hospital time intervals">
+          <DataTable
+            caption="Pre-hospital time intervals"
+            stack="narrow"
+            columns={INTERVAL_COLUMNS}
+            rowKey={(r) => r.name}
+            rows={[
+              { name: "T1 → T2 Call to dispatch", stats: rep.callToDispatch },
+              { name: "T2 → T3 Dispatch to alert", stats: rep.dispatchToAlert },
+              { name: "T2 → T4 Dispatch to accept", stats: rep.dispatchToAccept },
+              { name: "T2 → T5 Dispatch to scene", stats: rep.dispatchToScene },
+              { name: "T5 → T6 Scene care", stats: rep.sceneCare },
+              { name: "T6 → T7 Scene to facility", stats: rep.sceneToFacility },
+              { name: "T1 → T7 Call to facility", stats: rep.callToFacility },
+            ]}
+          />
+        </Panel>
+
+        <Panel
+          title="MPDSR surveillance"
+          description={
+            rep.outcomesAvailable
+              ? undefined
+              : "Clinical outcome fields are not yet collected (outcomes_available: false). Death counts remain unavailable rather than reported as zero."
+          }
+        >
+          <dl className="divide-y divide-line tabular-nums">
+            {[
+              { term: "Maternal deaths", count: rep.maternalDeaths },
+              { term: "Stillbirths", count: rep.stillbirths },
+              { term: "Neonatal deaths", count: rep.neonatalDeaths },
+            ].map(({ term, count }) => (
+              <div key={term} className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted">{term}</dt>
+                <dd className="font-bold text-ink">{count?.display ?? "unavailable"}</dd>
+              </div>
+            ))}
+          </dl>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function Financing({ fin }: { fin: GetFinancingSummaryResponse }) {
+  const pendingM3 = fin.disclaimer.includes("M3 arrival corroboration");
+  return (
+    <Panel
+      title={`Health financing & verified RBF claims (${fin.currency})`}
+      description={
+        pendingM3
+          ? "M3 arrival corroboration is pending; RBF verified claim counts are unavailable until arrival-grade and audit-reference evidence are wired."
+          : undefined
+      }
+      aside={<Badge tone="green">Caller fee: {formatUGX(fin.callerFeeUgx)}</Badge>}
+    >
+      <StatGrid label="Health financing">
+        <Stat
+          label="Total observed cost"
+          value={formatUGX(fin.totalCostUgx)}
+          note={`USD ${fin.totalCostUsd.toFixed(2)}`}
+        />
+        <Stat label="Cost / incident" value={formatUGX(fin.costPerIncidentUgx)} />
+        <Stat
+          label="RBF verified referrals"
+          value={pendingM3 ? null : fin.rbfVerifiedTotal}
+          note={pendingM3 ? "Pending M3" : undefined}
+        />
+        <Stat
+          label="RBF excluded (unverified / no audit)"
+          value={`${fin.rbfExcludedUnverified} / ${fin.rbfExcludedMissingAudit}`}
+        />
+      </StatGrid>
+    </Panel>
+  );
+}
+
 export function ReportsView() {
-  const [fy, setFy] = useState<string>(() => currentUgandaFY());
-  const [quarter, setQuarter] = useState<string>("");
-  const [downloadErr, setDownloadErr] = useState<string | null>(null);
+  const [fy, setFy] = useState(() => currentUgandaFY());
+  const [quarter, setQuarter] = useState<(typeof QUARTER_OPTIONS)[number]["value"]>("");
+  const [exporting, setExporting] = useState(false);
+  const outcome = useOutcome();
 
   const mohQuery = useQuery({
     queryKey: ["moh-report", fy, quarter],
     queryFn: async () => consoleClient.getMoHReport({ fiscalYear: fy, quarter, minCellSize: 5 }),
   });
-
   const monthsActive = quarter === "" ? 12 : 3;
   const finQuery = useQuery({
     queryKey: ["financing", fy, quarter, monthsActive],
@@ -46,276 +168,82 @@ export function ReportsView() {
   });
 
   const handleDownloadCSV = async () => {
-    setDownloadErr(null);
+    setExporting(true);
     try {
       const params = new URLSearchParams({ fy, min_cell_size: "5" });
       if (quarter) params.set("quarter", quarter);
       const res = await fetch(`/api/v1/reports/moh-sp2.csv?${params.toString()}`, {
         credentials: "same-origin",
       });
-      if (!res.ok) {
-        setDownloadErr(`CSV export failed (${res.status})`);
-        return;
-      }
-      const csv = await res.text();
+      if (!res.ok) throw new Error(`The server answered ${res.status}`);
       const period = mohQuery.data?.dhis2Period || fy.replace("/", "-");
-      downloadTextFile(`sauti-moh-sp2-${period}.csv`, csv, "text/csv;charset=utf-8");
-    } catch {
-      setDownloadErr("Unable to download DHIS2 CSV.");
+      const name = `sauti-moh-sp2-${period}.csv`;
+      downloadTextFile(name, await res.text(), "text/csv;charset=utf-8");
+      outcome.succeed(`${name} downloaded.`);
+    } catch (err) {
+      outcome.fail(err, "CSV export");
+    } finally {
+      setExporting(false);
     }
   };
 
-  const rep = mohQuery.data;
-  const fin = finQuery.data;
-
   return (
     <div className="min-w-0 space-y-5">
-      <div className="console-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel">
-        <div className="min-w-0">
-          <h2 className="text-lg font-bold text-ink">
-            MoH Strategic Plan II &amp; Financing (2025/26–2029/30)
-          </h2>
-          <p className="text-base text-muted">
-            Observed operational metrics only (Model Card §6). Zero caller fees. Cells below 5 are
-            suppressed (R15).
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Financial year"
-            value={fy}
-            onChange={(e) => setFy(e.target.value)}
-            className="rounded-lg border border-line-strong bg-canvas px-3 py-2 text-base font-semibold text-ink"
-          >
-            {FY_OPTIONS.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Quarter"
-            value={quarter}
-            onChange={(e) => setQuarter(e.target.value)}
-            className="rounded-lg border border-line-strong bg-canvas px-3 py-2 text-base font-semibold text-ink"
-          >
-            {QUARTER_OPTIONS.map((q) => (
-              <option key={q.value} value={q.value}>
-                {q.label}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => void handleDownloadCSV()}
-            disabled={!rep}
-            className="inline-flex items-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-base font-bold text-lime disabled:opacity-40"
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            DHIS2 CSV
-          </button>
-        </div>
-      </div>
-
-      {downloadErr ? (
-        <p role="alert" className="text-base font-semibold text-t-red">
-          {downloadErr}
-        </p>
-      ) : null}
-
-      {mohQuery.isLoading ? (
-        <div className="console-card rounded-xl border border-line bg-panel text-base text-muted">
-          Loading MoH Strategic Plan II report…
-        </div>
-      ) : mohQuery.isError ? (
-        <div
-          role="alert"
-          className="console-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel text-base text-muted"
-        >
-          <span>
-            Reporting store is unavailable in this session. Configure{" "}
-            <code className="font-mono text-ink">SAUTI_OP_READONLY_DSN</code> to enable live MoH SP
-            II and UGX financing analytics.
-          </span>
-          <button
-            type="button"
-            onClick={() => void mohQuery.refetch()}
-            className="rounded border border-line-strong px-3 py-2 text-base font-semibold text-ink hover:bg-canvas"
-          >
-            Retry
-          </button>
-        </div>
-      ) : rep ? (
-        <>
-          <div className="grid grid-cols-1 gap-3 min-[24.375rem]:grid-cols-2 lg:grid-cols-4">
-            <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-              <div className="text-sm font-semibold text-muted">
-                Total caseload ({rep.dhis2Period})
-              </div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {rep.caseloadTotal}
-              </div>
-            </div>
-            <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-              <div className="text-sm font-semibold text-muted">Ambulance arrival % (SI 3.11)</div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {rep.knownTransportTotal > 0 ? `${rep.ambulanceArrivalPct.toFixed(1)}%` : "—"}
-              </div>
-              <div className="text-sm font-medium text-muted tabular-nums">
-                MoH baseline {rep.mohSp2BaselinePct}% → 2030 target {rep.mohSp2Target2030Pct}%
-              </div>
-            </div>
-            <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-              <div className="text-sm font-semibold text-muted">Obstetric / Newborn</div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {rep.obstetricIncidents} / {rep.newbornIncidents}
-              </div>
-            </div>
-            <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-              <div className="text-sm font-semibold text-muted">HNAP dupes / outbreaks</div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {rep.mergedDuplicateCalls} / {rep.outbreakFlagged}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid min-w-0 gap-5 lg:grid-cols-2">
-            <section className="console-card min-w-0 overflow-x-auto rounded-xl border border-line bg-panel">
-              <h3 className="text-base font-bold text-ink">Pre-hospital time intervals</h3>
-              <table className="mt-3 w-full min-w-[20rem] text-left text-base tabular-nums">
-                <thead className="border-b border-line text-muted">
-                  <tr>
-                    <th className="py-3 pr-3 font-semibold">Interval</th>
-                    <th className="py-3 pr-3 font-semibold">Count</th>
-                    <th className="py-3 pr-3 font-semibold">Median</th>
-                    <th className="py-3 font-semibold">p90</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {[
-                    { name: "T1 → T2 Call to dispatch", s: rep.callToDispatch },
-                    { name: "T2 → T3 Dispatch to alert", s: rep.dispatchToAlert },
-                    { name: "T2 → T4 Dispatch to accept", s: rep.dispatchToAccept },
-                    { name: "T2 → T5 Dispatch to scene", s: rep.dispatchToScene },
-                    { name: "T5 → T6 Scene care", s: rep.sceneCare },
-                    { name: "T6 → T7 Scene to facility", s: rep.sceneToFacility },
-                    { name: "T1 → T7 Call to facility", s: rep.callToFacility },
-                  ].map((row) => (
-                    <tr key={row.name}>
-                      <td className="py-3 pr-3 font-medium text-ink">{row.name}</td>
-                      <td className="py-3 pr-3 text-muted">{row.s?.count ?? 0}</td>
-                      <td className="py-3 pr-3">{formatSeconds(row.s?.medianSeconds ?? 0)}</td>
-                      <td className="py-3">{formatSeconds(row.s?.p90Seconds ?? 0)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-
-            <section className="console-card min-w-0 rounded-xl border border-line bg-panel">
-              <h3 className="text-base font-bold text-ink">MPDSR surveillance</h3>
-              {!rep.outcomesAvailable ? (
-                <p className="mt-2 rounded-lg border border-line bg-canvas px-3 py-2 text-base text-muted">
-                  Clinical outcome fields are not yet collected (
-                  <code>outcomes_available: false</code>). Death counts remain unavailable rather
-                  than reported as zero.
-                </p>
-              ) : null}
-              <dl className="mt-3 grid grid-cols-1 gap-2 text-base tabular-nums sm:grid-cols-3">
-                <div className="rounded-lg border border-line p-3">
-                  <dt className="text-muted">Maternal deaths</dt>
-                  <dd className="mt-1 font-bold text-ink">
-                    {rep.maternalDeaths?.display ?? "unavailable"}
-                  </dd>
-                </div>
-                <div className="rounded-lg border border-line p-3">
-                  <dt className="text-muted">Stillbirths</dt>
-                  <dd className="mt-1 font-bold text-ink">
-                    {rep.stillbirths?.display ?? "unavailable"}
-                  </dd>
-                </div>
-                <div className="rounded-lg border border-line p-3">
-                  <dt className="text-muted">Neonatal deaths</dt>
-                  <dd className="mt-1 font-bold text-ink">
-                    {rep.neonatalDeaths?.display ?? "unavailable"}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-          </div>
-        </>
-      ) : null}
-
-      {finQuery.isLoading ? (
-        <section className="console-card rounded-xl border border-line bg-panel text-base text-muted">
-          Loading health financing summary…
-        </section>
-      ) : finQuery.isError ? (
-        <section
-          role="alert"
-          className="console-card flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel text-base text-t-red"
-        >
-          <span>Unable to load health financing summary.</span>
-          <button
-            type="button"
-            onClick={() => void finQuery.refetch()}
-            className="rounded border border-line-strong px-3 py-2 text-base font-semibold text-ink hover:bg-canvas"
-          >
-            Retry
-          </button>
-        </section>
-      ) : fin ? (
-        <section className="console-card rounded-xl border border-line bg-panel">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-bold text-ink">
-              Health financing &amp; verified RBF claims ({fin.currency})
-            </h3>
-            <span className="rounded-full bg-green-tint px-2.5 py-0.5 text-sm font-bold text-t-green">
-              Caller fee: {formatUGX(fin.callerFeeUgx)}
-            </span>
-          </div>
-          {fin.disclaimer.includes("M3 arrival corroboration") ? (
-            <p className="mt-2 rounded-lg border border-line bg-canvas px-3 py-2 text-base text-muted">
-              M3 arrival corroboration is pending; RBF verified claim counts are unavailable until
-              arrival-grade and audit-reference evidence are wired.
-            </p>
-          ) : null}
-          <div className="mt-3 grid grid-cols-1 gap-3 text-base tabular-nums min-[24.375rem]:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-line p-3">
-              <div className="text-muted">Total observed cost</div>
-              <div className="mt-1 text-lg font-bold text-ink">{formatUGX(fin.totalCostUgx)}</div>
-              <div className="text-muted">USD {fin.totalCostUsd.toFixed(2)}</div>
-            </div>
-            <div className="rounded-lg border border-line p-3">
-              <div className="text-muted">Cost / incident</div>
-              <div className="mt-1 text-lg font-bold text-ink">
-                {formatUGX(fin.costPerIncidentUgx)}
-              </div>
-            </div>
-            <div className="rounded-lg border border-line p-3">
-              <div className="text-muted">RBF verified referrals</div>
-              <div
-                className={`mt-1 text-lg font-bold ${
-                  fin.disclaimer.includes("M3 arrival corroboration")
-                    ? "text-muted"
-                    : "text-t-green"
-                }`}
+      <Panel
+        title="MoH Strategic Plan II & Financing (2025/26–2029/30)"
+        description="Observed operational metrics only (Model Card §6). Zero caller fees. Cells below 5 are suppressed (R15)."
+        aside={
+          <div className="flex flex-wrap items-end gap-2">
+            <SelectField
+              label="Financial year"
+              hideLabel
+              options={FY_OPTIONS}
+              value={fy}
+              onChange={setFy}
+            />
+            <SelectField
+              label="Quarter"
+              hideLabel
+              options={QUARTER_OPTIONS}
+              value={quarter}
+              onChange={setQuarter}
+            />
+            {mohQuery.data ? (
+              <Button
+                variant="primary"
+                icon={Download}
+                busy={exporting}
+                onClick={() => void handleDownloadCSV()}
               >
-                {fin.disclaimer.includes("M3 arrival corroboration")
-                  ? "Pending M3"
-                  : fin.rbfVerifiedTotal}
-              </div>
-            </div>
-            <div className="rounded-lg border border-line p-3">
-              <div className="text-muted">RBF excluded (unverified / no audit)</div>
-              <div className="mt-1 text-lg font-bold text-ink">
-                {fin.rbfExcludedUnverified} / {fin.rbfExcludedMissingAudit}
-              </div>
-            </div>
+                DHIS2 CSV
+              </Button>
+            ) : null}
           </div>
-        </section>
-      ) : null}
+        }
+      />
+      <OutcomeNotice controls={outcome} />
+
+      <QueryState
+        query={mohQuery}
+        loading="Loading MoH Strategic Plan II report…"
+        failed={
+          <>
+            Reporting store is unavailable in this session. Configure{" "}
+            <code className="font-mono">SAUTI_OP_READONLY_DSN</code> to enable live MoH SP II and
+            UGX financing analytics.
+          </>
+        }
+      >
+        {mohQuery.data ? <MoHReport rep={mohQuery.data} /> : null}
+      </QueryState>
+
+      <QueryState
+        query={finQuery}
+        loading="Loading health financing summary…"
+        failed="Unable to load health financing summary."
+      >
+        {finQuery.data ? <Financing fin={finQuery.data} /> : null}
+      </QueryState>
     </div>
   );
 }

@@ -6,7 +6,20 @@ The coordinator console: a React 19 single-page app built with Vite 8. It shows 
 - **Owner:** the repository owner (`*` in `.github/CODEOWNERS`).
 - **Constraints:** no access from outside Uganda (hard constraint 13); personal data appears only through the API's audited reveal (roadmap phase 6). Build output and test reports are gitignored.
 
-Where this sits in the reference architecture: [`docs/reference/repository-layout.md`](../../docs/reference/repository-layout.md). Decisions: [ADR-0050](../../docs/adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md), [ADR-0051](../../docs/adr/ADR-0051-console-m5-enterprise-hardening-and-boardhub.md).
+Where this sits in the reference architecture: [`docs/reference/repository-layout.md`](../../docs/reference/repository-layout.md). Decisions: [ADR-0050](../../docs/adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md), [ADR-0051](../../docs/adr/ADR-0051-console-m5-enterprise-hardening-and-boardhub.md), [ADR-0061](../../docs/adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md).
+
+## Design system
+
+The target is WCAG 2.2 AA in the light and dark themes.
+
+| Where | What it holds |
+|---|---|
+| `src/index.css` | colour, type and focus tokens for both themes, high contrast, forced colours, reduced motion and print |
+| `src/ui/` | the only buttons, fields, tables, dialogs, notices and query states |
+| `src/lib/labels.ts`, `src/lib/errors.ts` | server codes and errors in words |
+| `src/components/` | views, built from `src/ui/` |
+
+To add a screen, compose `src/ui/`. A raw `<button>`, `<select>`, `<table>` or a hex colour in a view fails `src/ui/tokens.test.ts`. An action that cannot be undone uses `ConfirmButton` and states its consequence. A value the server has not sent is `null`, which `Stat` shows as "Not known", never `0`.
 
 ## Local development
 
@@ -23,6 +36,12 @@ The built SPA can also be served by `console-api` itself with `SAUTI_CONSOLE_WEB
 
 ```bash
 CONSOLE_E2E_URL=http://127.0.0.1:7861 PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome pnpm test:e2e
+```
+
+The UI suite needs no database or API. It serves the build under the production security policy with synthetic fixtures, and checks every view with axe, on narrow screens, with 200% text, by keyboard and in failure states:
+
+```bash
+PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome pnpm test:ui
 ```
 
 Local sign-in uses `SAUTI_CONSOLE_DEV_AUTH=true` in `dev`/`test` only. Production OIDC is a separate deployment step. See [`cmd/console-api/README.md`](../../cmd/console-api/README.md).

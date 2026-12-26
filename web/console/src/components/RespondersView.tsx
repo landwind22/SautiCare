@@ -1,526 +1,224 @@
-import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, Pencil, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { ResponderSummary } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canControlDispatch } from "../lib/auth";
 import { consoleClient } from "../lib/client";
-import { formatEAT, formatEATDate, tsToDate } from "../lib/format";
+import { formatEAT, formatEATDate } from "../lib/format";
+import { shortId } from "../lib/ids";
+import { labelFor, labelList } from "../lib/labels";
+import { Badge } from "../ui/Badge";
+import { Button, LinkButton } from "../ui/Button";
+import { type Column, DataTable } from "../ui/DataTable";
+import { ToggleGroup } from "../ui/Field";
+import { OutcomeNotice, useOutcome } from "../ui/Notice";
+import { Panel } from "../ui/Panel";
+import { Empty, QueryState } from "../ui/QueryState";
+import { ResponderEditor } from "./ResponderEditor";
 
-interface RespondersViewProps {
-  role: ConsoleRole | undefined;
+const ROLE_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "vht", label: "VHT" },
+  { value: "transporter", label: "Transporter" },
+] as const;
+
+function AlertHistory({ responderId }: { responderId: string }) {
+  const query = useQuery({
+    queryKey: ["responder-history", responderId],
+    queryFn: async () =>
+      (await consoleClient.getResponderHistory({ responderId, limit: 25 })).items,
+  });
+  return (
+    <div>
+      <h3 className="font-bold text-ink">Recent alert history</h3>
+      <QueryState query={query} loading="Loading history…" failed="Unable to load alert history.">
+        {query.data?.length ? (
+          <ul className="mt-1 divide-y divide-line">
+            {query.data.map((h) => (
+              <li key={h.alertId} className="flex flex-wrap gap-x-4 py-1.5 text-muted">
+                <span className="font-semibold text-ink">{labelFor(h.outcome)}</span>
+                {h.declineReason ? <span>{labelFor(h.declineReason)}</span> : null}
+                <span>{formatEAT(h.sentAt)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-muted">No alerts recorded yet.</p>
+        )}
+      </QueryState>
+    </div>
+  );
 }
 
-const RESPONDER_STATUSES = ["active", "suspended", "retired"] as const;
-const CADRE_OPTIONS = ["", "vht", "transporter", "urcs", "chew", "emt"] as const;
-
-function toDateInput(d: Date | null): string {
-  if (!d) return "";
-  return d.toISOString().slice(0, 10);
-}
-
-export function RespondersView({ role }: RespondersViewProps) {
-  const [roleFilter, setRoleFilter] = useState<"all" | "vht" | "transporter">("all");
+export function RespondersView({ role }: { role: ConsoleRole | undefined }) {
+  const [roleFilter, setRoleFilter] = useState<(typeof ROLE_FILTERS)[number]["value"]>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<ResponderSummary | null>(null);
-  const [certAt, setCertAt] = useState("");
-  const [insUntil, setInsUntil] = useState("");
-  const [kitOk, setKitOk] = useState(true);
-  const [resStatus, setResStatus] = useState<(typeof RESPONDER_STATUSES)[number]>("active");
-  const [certUntil, setCertUntil] = useState("");
-  const [skillsCSV, setSkillsCSV] = useState("");
-  const [scope, setScope] = useState("");
-  const [cadre, setCadre] = useState("");
-  const [availErr, setAvailErr] = useState<string | null>(null);
-  const [editNotice, setEditNotice] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const dlg = dialogRef.current;
-    if (!dlg) return;
-    if (editing) {
-      setCertAt(toDateInput(tsToDate(editing.certifiedAt)));
-      setInsUntil(toDateInput(tsToDate(editing.insuredUntil)));
-      setKitOk(editing.kitOk);
-      setResStatus(
-        RESPONDER_STATUSES.includes(editing.status as (typeof RESPONDER_STATUSES)[number])
-          ? (editing.status as (typeof RESPONDER_STATUSES)[number])
-          : "active",
-      );
-      setCertUntil(toDateInput(tsToDate(editing.certifiedUntil)));
-      setSkillsCSV(editing.skills.join(", "));
-      setScope(editing.scopeOfPractice);
-      setCadre(editing.cadreAffiliation);
-      setEditNotice(null);
-      if (!dlg.open) dlg.showModal();
-    } else if (dlg.open) {
-      dlg.close();
-    }
-  }, [editing]);
+  const outcome = useOutcome();
+  const { succeed, fail } = outcome;
 
   const listQuery = useQuery({
     queryKey: ["responders"],
     queryFn: async () => consoleClient.listResponders({}),
   });
+  const { refetch } = listQuery;
 
-  const histQuery = useQuery({
-    queryKey: ["responder-history", expandedId],
-    queryFn: async () => {
-      if (!expandedId) return [];
-      const res = await consoleClient.getResponderHistory({
-        responderId: expandedId,
-        limit: 25,
-      });
-      return res.items;
+  const {
+    mutate: setAvailability,
+    isPending,
+    variables,
+  } = useMutation({
+    mutationFn: async (r: ResponderSummary) => {
+      await consoleClient.setResponderAvailability({ responderId: r.id, available: !r.onShiftNow });
     },
-    enabled: Boolean(expandedId),
+    onSuccess: async (_data, r) => {
+      succeed(
+        `${labelFor(r.role)} ${shortId(r.id)} set ${r.onShiftNow ? "off shift" : "on shift"}.`,
+      );
+      await refetch();
+    },
+    onError: (err, r) => fail(err, `Shift change for ${labelFor(r.role)} ${shortId(r.id)}`),
   });
+  const pendingId = isPending ? variables.id : null;
 
-  const availMut = useMutation({
-    mutationFn: async (vars: { id: string; available: boolean }) => {
-      await consoleClient.setResponderAvailability({
-        responderId: vars.id,
-        available: vars.available,
-      });
-    },
-    onSuccess: async () => {
-      setAvailErr(null);
-      await listQuery.refetch();
-    },
-    onError: (err) => {
-      setAvailErr(err instanceof Error ? err.message : "Unable to update responder shift.");
-    },
-  });
-
-  const gatesMut = useMutation({
-    mutationFn: async () => {
-      if (!editing) return;
-      const origCertAt = toDateInput(tsToDate(editing.certifiedAt));
-      const origInsUntil = toDateInput(tsToDate(editing.insuredUntil));
-      const nextCertAt =
-        certAt === origCertAt
-          ? editing.certifiedAt
-          : certAt
-            ? timestampFromDate(new Date(`${certAt}T00:00:00Z`))
-            : undefined;
-      const nextInsUntil =
-        insUntil === origInsUntil
-          ? editing.insuredUntil
-          : insUntil
-            ? timestampFromDate(new Date(`${insUntil}T23:59:59Z`))
-            : undefined;
-      await consoleClient.setResponderGates({
-        responderId: editing.id,
-        ...(nextCertAt ? { certifiedAt: nextCertAt } : {}),
-        ...(nextInsUntil ? { insuredUntil: nextInsUntil } : {}),
-        kitOk,
-        status: resStatus,
-      });
-    },
-    onSuccess: async () => {
-      setEditNotice("Responder gates saved and audited.");
-      await listQuery.refetch();
-    },
-    onError: (err) => setEditNotice(err instanceof Error ? err.message : "Gates update rejected."),
-  });
-
-  const qualsMut = useMutation({
-    mutationFn: async () => {
-      if (!editing) return;
-      const skills = skillsCSV
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const origCertUntil = toDateInput(tsToDate(editing.certifiedUntil));
-      const nextCertUntil =
-        certUntil === origCertUntil
-          ? editing.certifiedUntil
-          : certUntil
-            ? timestampFromDate(new Date(`${certUntil}T23:59:59Z`))
-            : undefined;
-      await consoleClient.setResponderQualifications({
-        responderId: editing.id,
-        ...(nextCertUntil ? { certifiedUntil: nextCertUntil } : {}),
-        skills,
-        scopeOfPractice: scope.trim(),
-        cadreAffiliation: cadre.trim(),
-      });
-    },
-    onSuccess: async () => {
-      setEditNotice("Responder qualifications saved and audited.");
-      await listQuery.refetch();
-    },
-    onError: (err) =>
-      setEditNotice(err instanceof Error ? err.message : "Qualifications update rejected."),
-  });
-
-  const rows = (listQuery.data?.responders ?? []).filter(
-    (r) => roleFilter === "all" || r.role === roleFilter,
+  const columns = useMemo<Column<ResponderSummary>[]>(
+    () => [
+      {
+        header: "Responder",
+        rowHeader: true,
+        selfEvident: true,
+        cell: (r) => {
+          const Icon = expandedId === r.id ? ChevronDown : ChevronRight;
+          return (
+            <LinkButton
+              aria-expanded={expandedId === r.id}
+              onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {labelFor(r.role)} <span className="font-mono">{shortId(r.id)}</span>
+              </span>
+            </LinkButton>
+          );
+        },
+      },
+      {
+        header: "Eligibility",
+        cell: (r) =>
+          r.eligibleNow ? (
+            <Badge tone="green">Eligible</Badge>
+          ) : (
+            <span className="text-muted">
+              <Badge>Not eligible</Badge>
+              {r.gateFailureReason ? <span className="block">{r.gateFailureReason}</span> : null}
+            </span>
+          ),
+      },
+      {
+        header: "Ward / Stage",
+        cell: (r) => (
+          <>
+            <span className="font-semibold text-ink">{r.ward || "—"}</span>
+            <span className="block text-muted">{r.stage}</span>
+          </>
+        ),
+      },
+      {
+        header: "Refresher / Insurance",
+        cell: (r) => (
+          <>
+            Cert: {formatEATDate(r.certifiedUntil)}
+            <span className="block text-muted">Ins: {formatEATDate(r.insuredUntil)}</span>
+          </>
+        ),
+      },
+      {
+        header: "Skills / Cadre",
+        wide: true,
+        cell: (r) => (
+          <>
+            {r.skills.length > 0 ? labelList(r.skills) : "—"}
+            <span className="block text-muted">
+              {r.scopeOfPractice ? labelFor(r.scopeOfPractice) : "Scope unset"} ·{" "}
+              {r.cadreAffiliation ? labelFor(r.cadreAffiliation) : "Cadre unset"}
+            </span>
+          </>
+        ),
+      },
+      {
+        header: canControlDispatch(role) ? "Shift & gates" : "Shift",
+        wide: true,
+        cell: (r) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-20 font-semibold">{r.onShiftNow ? "On shift" : "Off shift"}</span>
+            {canControlDispatch(role) ? (
+              <>
+                <Button busy={pendingId === r.id} onClick={() => setAvailability(r)}>
+                  {r.onShiftNow ? "Set off-shift" : "Set on-shift"}
+                  <span className="sr-only"> {shortId(r.id)}</span>
+                </Button>
+                <Button icon={Pencil} onClick={() => setEditing(r)}>
+                  Edit<span className="sr-only"> {shortId(r.id)}</span>
+                </Button>
+              </>
+            ) : null}
+          </div>
+        ),
+      },
+    ],
+    [role, expandedId, pendingId, setAvailability],
   );
 
+  const responders = listQuery.data?.responders ?? [];
+  const rows = responders.filter((r) => roleFilter === "all" || r.role === roleFilter);
+
   return (
-    <section className="min-w-0 rounded-xl border border-line bg-panel">
-      <div className="console-card flex flex-wrap items-center justify-between gap-3 border-b border-line">
-        <div className="min-w-0">
-          <h2 className="text-lg font-bold text-ink">Responder registry</h2>
-          <p className="text-base text-muted">
-            No personal names or phones displayed. Qualification fields match MoH SP II (ADR-0047).
-          </p>
-        </div>
-        <fieldset
-          className="flex flex-wrap gap-2 border-0 p-0"
-          aria-label="Filter responders by role"
-        >
-          {(["all", "vht", "transporter"] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRoleFilter(r)}
-              aria-pressed={roleFilter === r}
-              className={`rounded-full border px-3 py-2 text-sm font-bold uppercase ${
-                roleFilter === r
-                  ? "border-brand bg-brand text-lime"
-                  : "border-line bg-canvas text-muted hover:text-ink"
-              }`}
-            >
-              {r}
-            </button>
-          ))}
-        </fieldset>
-      </div>
-
-      {availErr ? (
-        <p
-          role="alert"
-          className="console-gutter border-b border-line bg-red-tint py-3 text-base font-semibold text-t-red"
-        >
-          {availErr}
-        </p>
-      ) : null}
-      {listQuery.isLoading ? (
-        <p className="px-4 py-10 text-center text-base text-muted">Loading responders…</p>
-      ) : listQuery.isError ? (
-        <p className="px-4 py-10 text-center text-base">
-          <span role="alert" className="font-semibold text-t-red">
-            Unable to load responder registry.
-          </span>{" "}
-          <button
-            type="button"
-            onClick={() => void listQuery.refetch()}
-            className="ml-2 rounded border border-line-strong px-3 py-2 text-base font-semibold text-ink hover:bg-canvas"
-          >
-            Retry
-          </button>
-        </p>
-      ) : rows.length === 0 ? (
-        <p className="px-4 py-10 text-center text-base text-muted">
-          {(listQuery.data?.responders.length ?? 0) === 0 && roleFilter === "all"
-            ? "No responders registered yet."
-            : "No responders registered for this filter."}
-        </p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[48rem] text-left text-base">
-            <thead className="border-b border-line bg-canvas/70 uppercase text-muted">
-              <tr>
-                <th className="px-4 py-2.5 font-semibold">Responder</th>
-                <th className="px-3 py-2.5 font-semibold">Ward / Stage</th>
-                <th className="px-3 py-2.5 font-semibold">Skills / Cadre</th>
-                <th className="px-3 py-2.5 font-semibold">Refresher / Insurance</th>
-                <th className="px-3 py-2.5 font-semibold">Eligibility</th>
-                <th className="px-3 py-2.5 font-semibold">Shift &amp; Gates</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line tabular-nums">
-              {rows.map((r) => {
-                const expanded = expandedId === r.id;
-                return (
-                  <Fragment key={r.id}>
-                    <tr className="hover:bg-lime-tint/30">
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(expanded ? null : r.id)}
-                          aria-expanded={expanded}
-                          className="inline-flex items-center gap-1.5 font-semibold text-ink hover:underline"
-                        >
-                          {expanded ? (
-                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span className="uppercase">{r.role}</span>
-                          <span className="font-mono text-muted">{r.id.slice(0, 8)}</span>
-                        </button>
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className="font-semibold text-ink">{r.ward}</span>
-                        <span className="block text-muted">{r.stage}</span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <div>{r.skills.length > 0 ? r.skills.join(", ") : "—"}</div>
-                        <div className="text-muted">
-                          {r.scopeOfPractice || "scope unset"} ·{" "}
-                          {r.cadreAffiliation || "cadre unset"}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3">
-                        <div>Cert: {formatEATDate(r.certifiedUntil)}</div>
-                        <div className="text-muted">Ins: {formatEATDate(r.insuredUntil)}</div>
-                      </td>
-                      <td className="px-3 py-3">
-                        {r.eligibleNow ? (
-                          <span className="rounded-full bg-green-tint px-2 py-0.5 font-bold text-t-green">
-                            Eligible
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-canvas px-2 py-0.5 font-semibold text-muted">
-                            {r.gateFailureReason || "ineligible"}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3">
-                        {canControlDispatch(role) ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              disabled={availMut.isPending}
-                              onClick={() =>
-                                availMut.mutate({ id: r.id, available: !r.onShiftNow })
-                              }
-                              className="rounded-md border border-line-strong bg-panel px-3 py-2 font-semibold hover:bg-canvas disabled:opacity-50"
-                            >
-                              {r.onShiftNow ? "Set off-shift" : "Set on-shift"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditing(r)}
-                              className="inline-flex items-center gap-2 rounded-md border border-line-strong bg-canvas px-3 py-2 font-semibold text-ink hover:bg-lime-tint"
-                            >
-                              <Pencil className="h-3 w-3" aria-hidden="true" />
-                              Edit
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-muted">
-                            {r.onShiftNow ? "On shift" : "Off shift"}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                    {expanded ? (
-                      <tr className="bg-canvas/50">
-                        <td colSpan={6} className="px-6 py-3">
-                          <div className="text-sm font-bold text-ink">Recent alert history</div>
-                          {histQuery.isLoading ? (
-                            <p className="mt-1 text-sm text-muted">Loading history…</p>
-                          ) : histQuery.isError ? (
-                            <p className="mt-1 text-sm">
-                              <span role="alert" className="font-semibold text-t-red">
-                                Unable to load alert history.
-                              </span>{" "}
-                              <button
-                                type="button"
-                                onClick={() => void histQuery.refetch()}
-                                className="ml-2 rounded border border-line-strong px-3 py-2 font-semibold text-ink hover:bg-canvas"
-                              >
-                                Retry
-                              </button>
-                            </p>
-                          ) : (histQuery.data?.length ?? 0) === 0 ? (
-                            <p className="mt-1 text-sm text-muted">No alerts recorded yet.</p>
-                          ) : (
-                            <ul className="mt-2 space-y-1">
-                              {histQuery.data?.map((h) => (
-                                <li
-                                  key={h.alertId}
-                                  className="flex flex-wrap gap-3 text-sm text-muted"
-                                >
-                                  <span className="font-semibold text-ink">{h.outcome}</span>
-                                  <span>{h.declineReason || "—"}</span>
-                                  <span>{formatEAT(h.sentAt)}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </td>
-                      </tr>
-                    ) : null}
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <dialog
-        ref={dialogRef}
-        aria-label="Edit responder gates and qualifications"
-        onCancel={(e) => {
-          if (e.target !== e.currentTarget) return;
-          e.preventDefault();
-          setEditing(null);
-        }}
-        className="m-auto w-[min(100vw-1.5rem,32rem)] max-w-lg rounded-xl border border-line-strong bg-panel p-0 text-ink shadow-xl"
+    <div className="min-w-0 space-y-4">
+      <Panel
+        title="Responder registry"
+        description="No personal names or phones displayed. Qualification fields match MoH SP II (ADR-0047)."
+        aside={
+          <ToggleGroup
+            label="Filter responders by role"
+            options={ROLE_FILTERS}
+            value={roleFilter}
+            onChange={setRoleFilter}
+          />
+        }
       >
-        {editing ? (
-          <div>
-            <div className="console-card flex items-start justify-between border-b border-line">
-              <div className="min-w-0">
-                <h3 className="text-lg font-bold text-ink">
-                  Update responder {editing.role.toUpperCase()} {editing.id.slice(0, 8)}
-                </h3>
-                <p className="text-base text-muted">
-                  All changes write a verifiable staff-attributed audit entry.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                aria-label="Close responder editor"
-                className="console-icon-btn rounded-md text-muted hover:bg-canvas hover:text-ink"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+        <QueryState
+          query={listQuery}
+          loading="Loading responders…"
+          failed="Unable to load responder registry."
+        >
+          {rows.length > 0 ? (
+            <DataTable
+              caption="Responder registry"
+              columns={columns}
+              rows={rows}
+              rowKey={(r) => r.id}
+              detail={(r) => (expandedId === r.id ? <AlertHistory responderId={r.id} /> : null)}
+            />
+          ) : (
+            <Empty>
+              {responders.length === 0
+                ? "No responders registered yet."
+                : "No responders registered for this filter."}
+            </Empty>
+          )}
+        </QueryState>
+      </Panel>
 
-            <div className="console-card space-y-4 text-base">
-              {editNotice ? (
-                <p
-                  role="status"
-                  className="rounded-lg border border-line bg-canvas px-3 py-2 font-semibold text-ink"
-                >
-                  {editNotice}
-                </p>
-              ) : null}
+      <OutcomeNotice controls={outcome} docked />
 
-              <form
-                className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  gatesMut.mutate();
-                }}
-              >
-                <div className="font-bold text-ink">Eligibility gates</div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1 text-muted">
-                    Certified date
-                    <input
-                      type="date"
-                      value={certAt}
-                      onChange={(e) => setCertAt(e.target.value)}
-                      className="rounded border border-line-strong bg-panel px-3 py-2 text-ink"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-muted">
-                    Insured until
-                    <input
-                      type="date"
-                      value={insUntil}
-                      onChange={(e) => setInsUntil(e.target.value)}
-                      className="rounded border border-line-strong bg-panel px-3 py-2 text-ink"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-muted">
-                    Status
-                    <select
-                      value={resStatus}
-                      onChange={(e) =>
-                        setResStatus(e.target.value as (typeof RESPONDER_STATUSES)[number])
-                      }
-                      className="rounded border border-line-strong bg-panel px-3 py-2 text-ink"
-                    >
-                      {RESPONDER_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="inline-flex items-center gap-2 self-end pb-1 font-semibold text-ink">
-                    <input
-                      type="checkbox"
-                      checked={kitOk}
-                      onChange={(e) => setKitOk(e.target.checked)}
-                    />
-                    Kit verified OK
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={gatesMut.isPending}
-                  className="rounded-md bg-brand px-3 py-2 font-bold text-lime disabled:opacity-50"
-                >
-                  Save gates
-                </button>
-              </form>
-
-              <form
-                className="space-y-3 rounded-lg border border-line bg-canvas/60 p-3.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  qualsMut.mutate();
-                }}
-              >
-                <div className="font-bold text-ink">MoH SP II qualifications (ADR-0047)</div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1 text-muted">
-                    Refresher certified until
-                    <input
-                      type="date"
-                      value={certUntil}
-                      onChange={(e) => setCertUntil(e.target.value)}
-                      className="rounded border border-line-strong bg-panel px-3 py-2 text-ink"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-muted">
-                    Cadre affiliation
-                    <select
-                      value={cadre}
-                      onChange={(e) => setCadre(e.target.value)}
-                      className="rounded border border-line-strong bg-panel px-3 py-2 text-ink"
-                    >
-                      {CADRE_OPTIONS.map((c) => (
-                        <option key={c || "none"} value={c}>
-                          {c || "unset"}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="col-span-1 flex flex-col gap-1 text-muted sm:col-span-2">
-                    Skills (comma-separated codes)
-                    <input
-                      type="text"
-                      value={skillsCSV}
-                      onChange={(e) => setSkillsCSV(e.target.value)}
-                      placeholder="first_aid, basic_obstetric"
-                      className="rounded border border-line-strong bg-panel px-3 py-2 font-mono text-ink"
-                    />
-                  </label>
-                  <label className="col-span-1 flex flex-col gap-1 text-muted sm:col-span-2">
-                    Scope of practice code
-                    <input
-                      type="text"
-                      value={scope}
-                      onChange={(e) => setScope(e.target.value)}
-                      placeholder="basic_first_aid"
-                      className="rounded border border-line-strong bg-panel px-3 py-2 font-mono text-ink"
-                    />
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={qualsMut.isPending}
-                  className="rounded-md bg-brand px-3 py-2 font-bold text-lime disabled:opacity-50"
-                >
-                  Save qualifications
-                </button>
-              </form>
-            </div>
-          </div>
-        ) : null}
-      </dialog>
-    </section>
+      {editing ? (
+        <ResponderEditor
+          key={editing.id}
+          responder={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => void refetch()}
+        />
+      ) : null}
+    </div>
   );
 }

@@ -1,7 +1,14 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "files": {
-    "includes": ["src/**", "!src/gen", "tests/**", "vite.config.ts", "playwright.config.ts"]
+    "includes": [
+      "src/**",
+      "!src/gen",
+      "tests/**",
+      "vite.config.ts",
+      "playwright.config.ts",
+      "playwright.ui.config.ts"
+    ]
   },
   "css": {
     "parser": {
@@ -26,6 +33,9 @@
       },
       "a11y": {
         "preset": "recommended"
+      },
+      "complexity": {
+        "useLiteralKeys": "off"
       }
     }
   }

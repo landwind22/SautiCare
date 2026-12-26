@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BoardSnapshotSchema,
+  GetGazetteerResponseSchema,
+  IncidentDetailSchema,
+  IncidentSummarySchema,
+} from "../gen/sauti/v1/console_pb";
+import type { AuthSession } from "../lib/auth";
+import { useSessionGuard, WARN_BEFORE_MS } from "../lib/session";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { mergedMembers } from "./IncidentDrawer";
+import { placeIncidents } from "./map/markers";
+import { Shell } from "./Shell";
+
+const MINUTE = 60_000;
+
+function Broken(): ReactNode {
+  throw new Error("map");
+}
+
+const session: AuthSession = {
+  authenticated: true,
+  role: "coordinator",
+  dev_auth: false,
+  oidc: true,
+};
+
+type Guard = ReturnType<typeof useSessionGuard>;
+
+function GuardProbe(props: {
+  signedIn: AuthSession;
+  onExpired: () => void;
+  touch: () => Promise<void>;
+  report: (guard: Guard) => void;
+}) {
+  props.report(useSessionGuard(props.signedIn, props.onExpired, props.touch));
+  return null;
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
+  container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function render(node: ReactNode) {
+  await act(async () => root.render(node));
+}
+
+function escalation(reference: string, seq: bigint) {
+  return { incidentId: reference, reference, severity: "red", seq, reasons: ["red_no_acceptance"] };
+}
+
+function shell(
+  snapshot: MessageInitShape<typeof BoardSnapshotSchema> | null,
+  lastReceivedMs = Date.now(),
+) {
+  return (
+    <Shell
+      session={session}
+      snapshot={snapshot ? create(BoardSnapshotSchema, snapshot) : null}
+      streamStatus="live"
+      lastReceivedMs={lastReceivedMs}
+      onRefresh={() => {}}
+      activeTab="audit"
+      onLogout={() => {}}
+      sessionWarning={null}
+      onExtendSession={async () => {}}
+    >
+      content
+    </Shell>
+  );
+}
+
+describe("Shell alerts", () => {
+  const live = () => container.querySelector("[aria-live=assertive]")?.textContent;
+
+  it("announces only escalations that arrive while staff are watching", async () => {
+    await render(shell({ escalations: [escalation("100-204-7710", 1n)] }));
+    expect(live()).toBe("");
+    expect(document.title).toBe("(1) Audit & Control · Sauti Dispatch");
+
+    await render(
+      shell({ escalations: [escalation("100-204-7710", 1n), escalation("101-204-7711", 4n)] }),
+    );
+    expect(live()).toBe("New escalation on incident 101-204-7711: red with no responder accepted.");
+    expect(document.title).toBe("(2) Audit & Control · Sauti Dispatch");
+  });
+
+  it("announces stale data once while the visible age keeps counting", async () => {
+    await render(shell({}, Date.now()));
+    const region = container.querySelector(".alert-bar [role=alert]");
+    expect(region?.textContent).toBe("");
+    await act(async () => vi.advanceTimersByTime(35_000));
+    const announced = region?.textContent;
+    expect(announced).toContain("may be stale");
+    expect(container.textContent).toContain("last synced 35s ago");
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(container.textContent).toContain("last synced 55s ago");
+    expect(region?.textContent).toBe(announced);
+  });
+});
+
+describe("useSessionGuard", () => {
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  let served: Partial<AuthSession>;
+  let clockAheadMs = 0;
+  let expired: ReturnType<typeof vi.fn<() => void>>;
+  let guard: Guard;
+
+  beforeEach(async () => {
+    expired = vi.fn<() => void>();
+    served = { ...session, idle_expires_at: at(30 * MINUTE), expires_at: at(8 * 60 * MINUTE) };
+    clockAheadMs = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const serverTime = new Date(Date.now() - clockAheadMs).toUTCString();
+        return new Response(JSON.stringify(served), { headers: { Date: serverTime } });
+      }),
+    );
+    await render(
+      <GuardProbe
+        signedIn={{ ...session, ...served }}
+        onExpired={expired}
+        touch={async () => {
+          served = { ...served, idle_expires_at: at(30 * MINUTE) };
+        }}
+        report={(next) => {
+          guard = next;
+        }}
+      />,
+    );
+  });
+
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  it("warns before idle sign-out, and stops when the session is extended", async () => {
+    await advance(30 * MINUTE - WARN_BEFORE_MS - 1_000);
+    expect(guard.warning).toBeNull();
+    await advance(2_000);
+    expect(guard.warning).toMatchObject({ extendable: true });
+    await act(async () => guard.extend());
+    expect(guard.warning).toBeNull();
+    expect(expired).not.toHaveBeenCalled();
+  });
+
+  it("uses the server's clock when this device's clock is wrong", async () => {
+    clockAheadMs = 45 * MINUTE;
+    served = { ...session, idle_expires_at: at(-15 * MINUTE), expires_at: at(7 * 60 * MINUTE) };
+    await advance(10 * MINUTE);
+    expect(guard.warning).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.length).toBeLessThan(3);
+  });
+
+  it("says that the end of the session cannot be put off", async () => {
+    served = { ...served, expires_at: at(28 * MINUTE), idle_expires_at: at(40 * MINUTE) };
+    await advance(26 * MINUTE);
+    expect(guard.warning).toMatchObject({ extendable: false });
+  });
+
+  it("signs out when the server has, but not when it cannot be reached", async () => {
+    vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    await advance(40 * MINUTE);
+    expect(expired).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockImplementation(async () => new Response("{}", { status: 503 }));
+    await advance(MINUTE);
+    expect(expired).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ authenticated: false }), { status: 401 }),
+    );
+    await advance(MINUTE);
+    expect(expired).toHaveBeenCalled();
+  });
+});
+
+describe("safe display of incidents", () => {
+  it("keeps the rest of the board when one part fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await render(
+      <>
+        <p>Incident queue</p>
+        <ErrorBoundary name="Zone map">
+          <Broken />
+        </ErrorBoundary>
+      </>,
+    );
+    expect(container.textContent).toContain("Incident queue");
+    expect(container.textContent).toContain("Zone map paused");
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it("draws red last and never two markers of one cell in the same place", () => {
+    const { facilities } = create(GetGazetteerResponseSchema, {
+      facilities: [{ id: "f", zoneCol: 5, zoneRow: 5 }],
+    });
+    const incidents = ["green", "red", "yellow", "", "red", "green"].map((severity, i) =>
+      create(IncidentSummarySchema, {
+        id: String(i),
+        severity,
+        hasZone: true,
+        zoneCol: 5,
+        zoneRow: 5,
+      }),
+    );
+    const placed = placeIncidents(incidents, facilities);
+    expect(placed.map((p) => p.incident.severity)).toEqual([
+      "green",
+      "green",
+      "",
+      "yellow",
+      "red",
+      "red",
+    ]);
+    const spots = [{ dx: 0, dy: 0 }, ...placed];
+    for (const [i, a] of spots.entries()) {
+      for (const b of spots.slice(i + 1)) {
+        expect(Math.hypot(a.dx - b.dx, a.dy - b.dy)).toBeGreaterThan(16);
+      }
+    }
+  });
+
+  it("offers only calls that are still merged for a split", () => {
+    const event = (type: string, from: string) => ({ type, payloadJson: JSON.stringify({ from }) });
+    const detail = create(IncidentDetailSchema, {
+      events: [
+        event("incident.merge_absorbed", "a"),
+        event("incident.merge_absorbed", "b"),
+        event("incident.split", "a"),
+        { type: "incident.merge_absorbed", payloadJson: "not json" },
+      ],
+    });
+    expect(mergedMembers(detail)).toEqual(["b"]);
+  });
+});

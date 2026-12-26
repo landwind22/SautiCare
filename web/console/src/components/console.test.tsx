@@ -37,6 +37,10 @@ const mocks = vi.hoisted(() => ({
   suspendDispatch: vi.fn(),
   resumeDispatch: vi.fn(),
   closeIncident: vi.fn(),
+  acknowledgeEscalation: vi.fn(),
+  advanceDSR: vi.fn(),
+  setFollowUpConsent: vi.fn(),
+  splitIncident: vi.fn(),
 }));
 
 vi.mock("../lib/client", () => ({
@@ -51,6 +55,10 @@ vi.mock("../lib/client", () => ({
     suspendDispatch: mocks.suspendDispatch,
     resumeDispatch: mocks.resumeDispatch,
     closeIncident: mocks.closeIncident,
+    acknowledgeEscalation: mocks.acknowledgeEscalation,
+    advanceDSR: mocks.advanceDSR,
+    setFollowUpConsent: mocks.setFollowUpConsent,
+    splitIncident: mocks.splitIncident,
   },
 }));
 
@@ -72,6 +80,37 @@ function withQuery(node: ReactNode) {
     defaultOptions: { queries: { retry: false } },
   });
   return <QueryClientProvider client={qc}>{node}</QueryClientProvider>;
+}
+
+function button(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes(text));
+}
+
+async function press(el: HTMLElement | null | undefined) {
+  await act(async () => {
+    el?.click();
+    await Promise.resolve();
+  });
+}
+
+async function type(input: HTMLInputElement | null | undefined, value: string) {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, value);
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function labelled(root: ParentNode, label: string): HTMLInputElement | null {
+  const el = Array.from(root.querySelectorAll("label")).find((l) => l.textContent?.includes(label));
+  return el ? root.querySelector<HTMLInputElement>(`[id="${el.htmlFor}"]`) : null;
+}
+
+async function choose(select: HTMLSelectElement | null | undefined, value: string) {
+  await act(async () => {
+    if (select) select.value = value;
+    select?.dispatchEvent(new Event("change", { bubbles: true }));
+  });
 }
 
 async function flush() {
@@ -110,9 +149,7 @@ describe("Console component safety & workflow guarantees", () => {
     });
 
     await act(async () => {
-      root.render(
-        <RevealDialog open={true} incidentId="inc-1" reference="SD-1001" onClose={() => {}} />,
-      );
+      root.render(<RevealDialog incidentId="inc-1" reference="SD-1001" onClose={() => {}} />);
     });
 
     const revealBtn = Array.from(container.querySelectorAll("button")).find((b) =>
@@ -211,12 +248,98 @@ describe("Console component safety & workflow guarantees", () => {
     });
 
     expect(onClose).not.toHaveBeenCalled();
-    expect(nestedRevealDialog?.hasAttribute("open")).toBe(false);
+    expect(nestedRevealDialog?.isConnected).toBe(false);
+    expect(container.querySelectorAll("dialog[open]").length).toBe(1);
 
     const closeBtn = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Close incident"),
     );
     expect(closeBtn).toBeTruthy();
+  });
+
+  it("a revealed number is gone after the computer slept past its limit", async () => {
+    vi.useFakeTimers();
+    mocks.revealCallerPhone.mockResolvedValueOnce({ phoneE164: "+256771000123", ttlSeconds: 60 });
+    await act(async () => {
+      root.render(<RevealDialog incidentId="inc-1" reference="SD-1001" onClose={() => {}} />);
+    });
+    await press(container.querySelector<HTMLInputElement>('input[type="radio"]'));
+    await press(button(container, "Log & reveal"));
+    expect(document.activeElement?.textContent).toBe("Caller number +256771000123");
+
+    // Sleep moves the clock on without running any timer.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(container.textContent).not.toContain("+256771000123");
+    expect(container.textContent).toContain("has been cleared");
+  });
+
+  it("IncidentDrawer follows the live board, and never says that nobody is assigned", async () => {
+    const summary = (version: bigint) =>
+      create(IncidentSummarySchema, { id: "inc-9", reference: "SD-9", state: "assigned", version });
+    const accepted = { role: "vht", responderId: "responder-1" };
+    mocks.getIncident
+      .mockResolvedValueOnce({ detail: create(IncidentDetailSchema, { incident: summary(1n) }) })
+      .mockResolvedValue({
+        detail: create(IncidentDetailSchema, { incident: summary(2n), assignments: [accepted] }),
+      });
+    const client = new QueryClient();
+    const role: ConsoleRole = "coordinator";
+    const drawer = (version: bigint) => (
+      <QueryClientProvider client={client}>
+        <IncidentDrawer
+          incidentId="inc-9"
+          role={role}
+          incidents={[summary(version)]}
+          onClose={() => {}}
+          onMutated={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    await act(async () => root.render(drawer(1n)));
+    await flush();
+    await press(button(container, "Close incident"));
+    const question = () => container.querySelector('dialog[role="alertdialog"]')?.textContent;
+    expect(question()).toContain("Any responder who has accepted is released.");
+
+    await act(async () => root.render(drawer(2n)));
+    await flush();
+    expect(mocks.getIncident).toHaveBeenCalledTimes(2);
+    expect(question()).toContain("Assigned responders are released (1 shown here).");
+  });
+
+  it("IncidentDrawer names the call before a split and starts the form again after it", async () => {
+    const merged = ["call-aaaa1111", "call-bbbb2222"].map((from, i) => ({
+      seq: BigInt(i + 1),
+      type: "incident.merge_absorbed",
+      payloadJson: JSON.stringify({ from }),
+    }));
+    const incident = create(IncidentSummarySchema, { id: "inc-7", reference: "SD-7" });
+    mocks.getIncident
+      .mockResolvedValueOnce({ detail: create(IncidentDetailSchema, { incident, events: merged }) })
+      .mockResolvedValue({
+        detail: create(IncidentDetailSchema, { incident, events: merged.slice(1) }),
+      });
+    mocks.splitIncident.mockResolvedValue({});
+    const role: ConsoleRole = "coordinator";
+    await act(async () => {
+      root.render(
+        withQuery(
+          <IncidentDrawer incidentId="inc-7" role={role} onClose={() => {}} onMutated={() => {}} />,
+        ),
+      );
+    });
+    await flush();
+    await type(labelled(container, "incident.merged"), "4");
+    await press(button(container, "Split"));
+    const question = container.querySelector('dialog[role="alertdialog"]');
+    expect(question?.textContent).toContain("Split Incident …aaaa1111 from SD-7?");
+    await press(button(question ?? container, "Split Incident …aaaa1111"));
+    await flush();
+    expect(mocks.splitIncident.mock.calls).toEqual([
+      [{ survivorId: "inc-7", memberId: "call-aaaa1111", expectedMergeSeq: 4n }],
+    ]);
+    expect(labelled(container, "incident.merged")?.value).toBe("");
   });
 
   it("IncidentDrawer hides Close incident for a read-only observer", async () => {
@@ -302,16 +425,103 @@ describe("Console component safety & workflow guarantees", () => {
     );
     expect(closeDirectBtn).toBeTruthy();
 
-    await act(async () => {
-      closeDirectBtn?.click();
-      await Promise.resolve();
-    });
+    await press(closeDirectBtn);
+    expect(mocks.updateBreachStage).not.toHaveBeenCalled();
+    const question = container.querySelector('dialog[role="alertdialog"]');
+    expect(question?.textContent).toContain("PDPO directed no subject notice");
+    expect(document.activeElement?.textContent).toBe("Go back");
+    await press(button(question ?? container, "Close breach"));
 
     expect(mocks.updateBreachStage).toHaveBeenCalledWith({
       id: "br-1",
       status: "closed",
       pdpoForm7Ref: "PDPO-F7-2026-01",
       subjectNoticeDirective: "directed_no_notify",
+    });
+  });
+
+  it("a breach confirmation states what will be stored, and deadlines run until PDPO is told", async () => {
+    const past = timestampFromDate(new Date(Date.now() - 2 * 86_400_000));
+    mocks.listTasks.mockResolvedValue(
+      create(ListTasksResponseSchema, {
+        breaches: [
+          create(BreachRecordSchema, {
+            id: "br-2",
+            summaryCode: "BR-2026-002",
+            severity: "high",
+            status: "contained",
+            dueImmediate: past,
+            due24h: past,
+            pdpoForm7Ref: "PDPO-F7-2",
+            subjectNoticeDirective: "directed_notify",
+          }),
+        ],
+      }),
+    );
+    mocks.updateBreachStage.mockResolvedValue({});
+    const role: ConsoleRole = "dpo";
+    await act(async () => root.render(withQuery(<TasksView role={role} onMutated={() => {}} />)));
+    await flush();
+    const item = Array.from(container.querySelectorAll("li")).find((li) =>
+      li.textContent?.startsWith("BR-2026-002"),
+    );
+    expect(item?.textContent).toMatch(/Immediate \(Form 7\): [^:]*overdue24h: [^:]*overdue/);
+    const directive = item?.querySelector("select");
+    expect(Array.from(directive?.options ?? [], (o) => o.value)).not.toContain("");
+
+    await type(labelled(container, "PDPO Form 7 ref for BR-2026-002"), "");
+    await press(button(container, "Advance to notified authority"));
+    const question = container.querySelector('dialog[role="alertdialog"]');
+    expect(question?.textContent).toContain("Form 7 reference: PDPO-F7-2.");
+    await press(button(question ?? container, "Move to notified authority"));
+    expect(mocks.updateBreachStage).toHaveBeenCalledWith({
+      id: "br-2",
+      status: "notified_authority",
+      pdpoForm7Ref: "PDPO-F7-2",
+      subjectNoticeDirective: "",
+    });
+  });
+
+  it("a consent result names what was sent, keeps later typing, and withdrawal asks first", async () => {
+    const known = ["100-204-7710", "101-204-7711"].map((reference, i) =>
+      create(IncidentSummarySchema, { id: `inc-${i}`, reference }),
+    );
+    mocks.listTasks.mockResolvedValue(create(ListTasksResponseSchema, {}));
+    let finish = () => {};
+    mocks.setFollowUpConsent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    const role: ConsoleRole = "coordinator";
+    await act(async () =>
+      root.render(withQuery(<TasksView role={role} incidents={known} onMutated={() => {}} />)),
+    );
+    await flush();
+    const reference = () => labelled(container, "Incident reference or ID");
+    const consent = Array.from(container.querySelectorAll("select")).find((s) =>
+      Array.from(s.options).some((o) => o.value === "withdrawn"),
+    );
+    await type(reference(), "100-204-7710");
+    await choose(consent, "declined");
+    await press(button(container, "Record consent"));
+    await type(reference(), "101-204-7711");
+    await choose(consent, "withdrawn");
+    await act(async () => finish());
+    await flush();
+    expect(container.textContent).toContain("Consent for 100-204-7710 recorded as declined.");
+    expect(reference()?.value).toBe("101-204-7711");
+
+    await press(button(container, "Record consent"));
+    expect(mocks.setFollowUpConsent).toHaveBeenCalledTimes(1);
+    const question = container.querySelector('dialog[role="alertdialog"]');
+    expect(question?.textContent).toContain("Withdrawal is final.");
+    await press(button(question ?? container, "Record withdrawal"));
+    expect(mocks.setFollowUpConsent).toHaveBeenLastCalledWith({
+      incidentId: "inc-1",
+      consentStatus: "withdrawn",
+      waiverReason: "",
     });
   });
 
@@ -344,20 +554,17 @@ describe("Console component safety & workflow guarantees", () => {
       await Promise.resolve();
     });
 
-    const input = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Dispatch control reason"]',
-    );
-    const form = container.querySelector("form");
+    const input = labelled(container, "Dispatch control reason");
     expect(input).toBeTruthy();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(input, "drill");
-      input?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
+    await press(button(container, "Suspend dispatch"));
+    expect(container.textContent).toContain("Enter a reason for the register");
+    expect(document.activeElement).toBe(input);
+
+    await type(input, "drill");
+    await press(button(container, "Suspend dispatch"));
+    expect(mocks.suspendDispatch).not.toHaveBeenCalled();
+    await press(button(container, "Suspend dispatch now"));
+    expect(mocks.suspendDispatch).toHaveBeenCalledWith({ reason: "drill" });
 
     const ssoLink = container.querySelector<HTMLAnchorElement>('a[href="/auth/login?step_up=1"]');
     expect(ssoLink?.textContent).toContain("Re-authenticate via SSO");
@@ -384,15 +591,47 @@ describe("Console component safety & workflow guarantees", () => {
     expect(container.textContent).toContain("No incidents yet.");
     expect(container.textContent).not.toContain("No incidents match the current filter.");
 
-    const search = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Search incidents"]',
-    );
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(search, "no-such-ref");
-      search?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await type(labelled(container, "Search incidents"), "no-such-ref");
     expect(container.textContent).toContain("No incidents match the current filter.");
+  });
+
+  it("a double press acknowledges one escalation, not the next one that slides into its place", async () => {
+    vi.useFakeTimers();
+    mocks.getGazetteer.mockResolvedValue(create(GetGazetteerResponseSchema, {}));
+    mocks.acknowledgeEscalation.mockResolvedValue({});
+    const role: ConsoleRole = "coordinator";
+    const board = (references: string[]) =>
+      withQuery(
+        <BoardView
+          snapshot={create(BoardSnapshotSchema, {
+            escalations: references.map((reference) => ({
+              incidentId: reference,
+              reference,
+              seq: 1n,
+              reasons: ["red_no_acceptance"],
+            })),
+          })}
+          role={role}
+          includeTerminal={false}
+          onToggleTerminal={() => {}}
+          onRefresh={async () => {}}
+        />,
+      );
+    const settle = () => act(async () => vi.advanceTimersByTimeAsync(700));
+    const acknowledged = () =>
+      mocks.acknowledgeEscalation.mock.calls.map(([request]) => request.incidentId);
+
+    await act(async () => root.render(board(["first", "second"])));
+    await settle();
+    await press(button(container, "Acknowledge first"));
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    await act(async () => root.render(board(["second"])));
+    await press(button(container, "Acknowledge second"));
+    expect(acknowledged()).toEqual(["first"]);
+
+    await settle();
+    await press(button(container, "Acknowledge second"));
+    expect(acknowledged()).toEqual(["first", "second"]);
   });
 
   it("TasksView hides queues the signed-in role cannot list", async () => {
