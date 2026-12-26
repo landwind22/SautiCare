@@ -6,6 +6,8 @@ from the code:
   * an ADR is not indexed in docs/adr/README.md or lacks a mandatory MADR
     section;
   * a runbook lacks a template section or its "Last reviewed:" line;
+  * a Mermaid diagram has a semicolon outside quotes, which ends the statement
+    there and makes GitHub show an error in place of the diagram;
   * docs/traceability.md is missing, or a backticked `path::name` pointer in
     it is malformed or does not resolve to a test function. `::name` is
     shorthand for the path of the previous pointer on the same line.
@@ -23,6 +25,7 @@ PATH_TOKEN = re.compile(r"`((?:" + "|".join(re.escape(d) for d in TOP_DIRS) + r"
 # Any backticked token containing "::" is a pointer candidate; resolve()
 # validates its full syntax, so a malformed one is reported, not skipped.
 POINTER_TOKEN = re.compile(r"`([^`\s]*::[^`\s]*)`")
+MERMAID = re.compile(r"```mermaid\n(.*?)```", re.S)
 ADR_SECTIONS = ("## Context and Problem Statement", "## Decision Outcome", "## Consequences", "## Confirmation")
 RUNBOOK_SECTIONS = ("## Summary", "## Triggers and detection", "## Impact", "## Diagnosis",
                     "## Mitigation", "## Escalation", "## Verification")
@@ -40,7 +43,12 @@ def check(root: Path) -> list[str]:
     errors: list[str] = []
     for f in _docs(root):
         rel = f.relative_to(root)
-        for token in PATH_TOKEN.findall(f.read_text(encoding="utf-8")):
+        text = f.read_text(encoding="utf-8")
+        for diagram in MERMAID.findall(text):
+            for line in diagram.splitlines():
+                if ";" in re.sub(r'"[^"]*"', "", line):
+                    errors.append(f"{rel}: a semicolon breaks the Mermaid diagram at `{line.strip()}`")
+        for token in PATH_TOKEN.findall(text):
             path = token.split("::")[0].rstrip(".,;:)")
             path = re.sub(r":\d+(-\d+)?$", "", path)
             if any(ch in path for ch in "*?<>{}") or path.endswith("/..."):

@@ -29,7 +29,7 @@ See [the local development tutorial](docs/tutorials/local-development.md) for th
 
 | Path | Contents |
 |---|---|
-| `cmd/` | one binary per process: `intake-gw`, `dispatch-worker`, `outbox-relay`, `ivr-controller`, `console-api`, `sautictl`, `demo` (the MVP demo runner), lab `payments` / `pseudonymiser` / `retention-agent`, and the DEV/TEST `asr-sidecar` / `asr-eval` harnesses |
+| `cmd/` | one binary per process: `intake-gw`, `dispatch-worker`, `outbox-relay`, `ivr-controller`, `console-api`, `sautictl`, `demo` (the MVP demo runner), lab `payments` / `pseudonymiser` / `retention-agent`, `ems-link` (sandbox and practice desk for the draft link with 912), and the DEV/TEST `asr-sidecar` / `asr-eval` harnesses |
 | `internal/` | bounded contexts (`incident`, `audit`, `crypto`, `config`, `intake`, `pii`) and adapters (`internal/platform/`) |
 | `db/` | forward-only, checksummed SQL migrations and sqlc queries for the five stores |
 | `config/` | versioned behavioural configuration; `config/gated/` is frozen during the study window |
@@ -39,7 +39,7 @@ See [the local development tutorial](docs/tutorials/local-development.md) for th
 | `Dockerfile`, `deploy/hf-space/`, `scripts/deploy/` | the demo image, its Hugging Face Space card and the upload staging script (ADR-0039) |
 | `tools/` | `archcheck` (module boundaries), `amendgate` (protocol change control), `freshness` (docs as code) |
 | `triage-rules/`, `telephony/`, `tests/`, `build/` | signed triage decision tables; Asterisk dialplan and prompts; end-to-end tests plus M7 load and drill scaffolding (lab only); the pinned tool module |
-| `api/`, `web/` | console contracts (`api/proto/sauti/v1`) and the coordinator console (`web/console`) |
+| `api/`, `web/` | console contracts (`api/proto/sauti/v1`), the draft contract with 912 (`api/ems/v1`, not agreed and not live) and the coordinator console (`web/console`) |
 | `analytics/`, `deploy/` | enclave analytics planned for M6; `deploy/` holds the demo image, Hugging Face Space card, and console-api container templates |
 
 [Repository layout](docs/reference/repository-layout.md) maps every path to the reference architecture, with each planned location's milestone and each deviation's reason.

@@ -55,6 +55,12 @@ class FreshnessTest(unittest.TestCase):
         t = self.tree().write("docs/reference/y.md", "Read `internal/gone/file.go`.\n")
         self.assertTrue(any("internal/gone/file.go" in e for e in check(t.root)))
 
+    def test_semicolon_in_a_diagram_fails_only_outside_quotes(self):
+        for line, problems in {'A->>B: done; commit': 1, 'Rel(a, b, "ledger; checkpoints")': 0}.items():
+            t = self.tree()
+            t.write("docs/x.md", f"```mermaid\nsequenceDiagram\n{line}\n```\nText; with one.\n")
+            self.assertEqual(len([e for e in check(t.root) if "Mermaid" in e]), problems, line)
+
     def test_adr_missing_heading_fails(self):
         t = self.tree().write("docs/adr/ADR-0001-example.md", ADR.replace("## Confirmation\nx\n", ""))
         self.assertTrue(any("Confirmation" in e for e in check(t.root)))

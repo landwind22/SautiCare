@@ -230,7 +230,7 @@ Vitest and Playwright tests are named by file, because the pointer check reads G
 
 ## Draft link with 912 (ADR-0062)
 
-The contract is a proposal. It is not agreed and not live, and it closes no requirement above. [The interface reference](reference/ems-link.md) lists what each field waits for.
+The contract is a proposal. It is not agreed and not live, and it closes no requirement above. [The interface reference](reference/ems-link.md) lists what each field waits for, and [the architecture](explanation/architecture.md#link-with-912-draft-not-live) shows where the link sits. Pull request [41](https://github.com/mpairwe7/SautiCare/pull/41) adds it.
 
 | Capability / invariant | Proof |
 |---|---|

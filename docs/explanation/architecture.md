@@ -17,6 +17,8 @@ System_Ext(at, "Africa's Talking", "USSD/SMS transport only")
 System_Ext(sip, "Ugandan SIP trunks", "Voice for the IVR and alerts")
 System_Ext(momo, "MTN MoMo / Airtel Money", "Responder payouts")
 System_Ext(hc, "Registered health centres", "Forwarded requests (voice + SMS)")
+System_Ext(ems, "912 call and dispatch centre", "Ambulances. PROPOSED: draft contract, not agreed, not live")
+System_Ext(fac, "Health facility module", "Handovers. PROPOSED: draft contract, not agreed, not live")
 Rel(caller, at, "USSD *XXX#")
 Rel(caller, sip, "Toll-free IVR")
 Rel(at, sauti, "Callbacks (HTTPS)")
@@ -25,19 +27,22 @@ Rel(sauti, responder, "USSD push, SMS, voice alerts")
 Rel(coord, sauti, "Console (Connect RPC)")
 Rel(sauti, momo, "Disbursements")
 Rel(sauti, hc, "Forwarding")
+BiRel(sauti, ems, "PROPOSED: 912 link")
+BiRel(sauti, fac, "PROPOSED: handover")
 ```
 
 ## C4 level 2: containers (processes and stores)
 
 ```mermaid
 C4Container
-title Sauti Dispatch — containers (laboratory MVP; production controls remain P0)
+title Sauti Dispatch — containers (laboratory MVP, production controls remain P0)
 Container(intake, "intake-gw", "Go", "USSD callbacks, sessions, (M1) Tool 1 + triage")
 Container(relay, "outbox-relay", "Go", "Outbox to audit ledger; signed checkpoints")
 Container(ctl, "sautictl", "Go CLI", "migrate, verify-ledger, verify-projections, demo")
 Container(dispatch, "dispatch-worker", "Go + DBOS", "Rings, alert ladder, forwarding (M2)")
 Container(ivr, "ivr-controller", "Go + Asterisk ARI", "Tool 1 on the voice line (M1); alert calls, masked bridge (M2)")
 Container(console, "console-api + console", "Go Connect / React", "Live board (M5)")
+Container(emslink, "ems-link", "Go", "Laboratory only: sandbox and practice desk for the draft 912 contract; no store")
 ContainerDb(op, "operational", "PostgreSQL 18", "Incidents, events, outbox")
 ContainerDb(audit, "audit", "PostgreSQL 18", "Hash-chained ledger")
 ContainerDb(an, "analytic", "PostgreSQL 18", "Pseudonymised MEDS")
@@ -61,6 +66,7 @@ Each bounded context in `internal/` holds pure domain logic and application serv
 - `triage`: the signed CEL decision table (M1, ADR-0019).
 - `location`: the UTM 36N grid and the gazetteer port (M1, ADR-0020).
 - `pii`: masked identifier types.
+- `emslink`: the messages of the draft link with 912, derived from the event log; it imports `incident`, `location` and `pii` (ADR-0062).
 - `assist`: optional speech-assist port, inert while `speech_assist` is false (P2, ADR-0052, ADR-0053). It must not import `triage`.
 
 Adapters live in `internal/platform/`; `cmd/` holds the composition roots, and `internal/platform/wiring` composes intake with every start-up check so all processes and tests build it the same way. A context never imports an adapter, and contexts import each other only along declared edges. `tools/archcheck` enforces both rules in CI ([ADR-0002](../adr/ADR-0002-hexagonal-modular-monolith.md)). Its rule R5 lets only `intake`, the wiring and `sautictl` import `triage`, so no other package can classify ([ADR-0043](../adr/ADR-0043-approved-bundle-and-logic-version.md)).
@@ -81,7 +87,7 @@ sequenceDiagram
     GW-->>AT: CON/END screen (stored for retries)
     R->>OP: op.claim_outbox (FOR UPDATE SKIP LOCKED)
     R->>AU: audit.append (hash chain, idempotent)
-    R->>OP: op.mark_outbox_delivered; commit
+    R->>OP: op.mark_outbox_delivered, then commit
     R->>AU: every 5 min: ML-DSA-65 signed checkpoint + witness
 ```
 
@@ -102,11 +108,44 @@ Three properties follow from this design:
 | Dispatch-only readiness | `internal/platform/health/health.go` |
 | Defence in depth for PII | `internal/pii/pii.go` masking types, `internal/platform/logging/redact.go`, typed audit columns |
 | Egress allowlist | `internal/platform/egress/egress.go` |
+| One incident never holds up another on the draft 912 link | `internal/emslink/delivery.go` |
 | Verifiers | `sautictl verify-ledger`, `sautictl verify-projections` |
 
 ## What is built, and what still waits
 
 The laboratory path now covers Tool 1 on USSD and the voice line, signed triage, location, resume, deduplication, dispatch, USSD field-status capture with pending Tool 2 codes, assignment release, the coordinator console (including close), DSR and breach clocks, consent-gated lab export and retention logs, lab payment rails (direct MoMo payout, aggregator PIN, mandate/telco) and local M7 drills. Collection from callers stays off. Callers are never charged. Production still refuses pending protocol content, pending clinical expectations, a live OpenBao/HSM, recorded prompts, real coordinator/trunk dial, a live Uganda-hosted OIDC issuer, and live MoMo/Airtel credentials. Console-api can open a fail-closed OpenBao adapter after those later gates ([ADR-0060](../adr/ADR-0060-production-oidc-openbao-console-login.md)); this committed tree still refuses pending protocol content. Infrastructure-as-code, Uganda hosting and the independent pentest remain P0/M7 live work. `speech_assist` stays false. See `docs/superpowers/plans/2026-11-12-phased-roadmap.md`, [ADR-0058](../adr/ADR-0058-field-verification-expectations-and-remaining-software-gates.md), [ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md) and the [PR 31 / PR 32 post-merge record](../reference/post-merge-pr31-pr32.md).
+
+## Link with 912 (draft, not live)
+
+Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident. Neither the Ministry of Health nor 912 has agreed to it.
+
+The link sits beside the core and changes nothing in it. Every change to an incident is already an event with a time from the database, so the messages are derived from the event log and need no table of their own. Dispatch never waits for the link.
+
+```mermaid
+sequenceDiagram
+    participant EV as Event log (operational DB)
+    participant B as emslink.Builder
+    participant S as emshttp server (mutual TLS)
+    participant E as 912 desk
+    Note over EV,B: NOT CONNECTED: today the events are synthetic
+    EV-->>B: events of one incident
+    B->>S: whole record from T2 (message ID = event ID)
+    E->>S: read messages after a position
+    S-->>E: messages, next position, as_of
+    E->>S: a person has seen it
+    S->>E: Sauti asks for an ambulance
+    E->>S: 912 accepts or declines, then unit status
+    S-->>E: recorded, and whether the request still stands
+```
+
+| Layer | Where | What it holds |
+|---|---|---|
+| Contract | `api/ems/v1/openapi.yaml` | messages, meanings, limits, a sensitivity label for each field |
+| Domain | `internal/emslink` | checks, derivation, delivery, what each partner may see and send |
+| Adapter | `internal/platform/emshttp` | certificates, limits, log, counters |
+| Process | `cmd/ems-link` | `demo`, `sandbox` and `desk`, on this computer only |
+
+Two parts are missing on purpose. Nothing reads the operational store for the link yet. What 912 sends is kept in memory, because it is a new kind of record that the DPO must approve. The [interface reference](../reference/ems-link.md) lists what must be agreed and built before a live link, and [traceability](../traceability.md#draft-link-with-912-adr-0062) maps each rule to its test.
 
 ## Speech assist (flagged off)
 
