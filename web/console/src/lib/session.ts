@@ -8,6 +8,13 @@ const RETRY_MS = 30_000;
 const FIRST_CHECK_MS = 1_000;
 /** One long timer stops while a computer sleeps, so the clock is compared this often. */
 const TICK_MS = 15_000;
+/**
+ * How long checks must fail past a limit before the console signs out by itself. A computer
+ * that wakes, or has its clock corrected, seems to be past it until the server answers.
+ */
+const OVERDUE_MS = 90_000;
+/** The server's own default, for an API that does not say. */
+const DEFAULT_IDLE_SECONDS = 30 * 60;
 
 export interface SessionWarning {
   endsAt: Date;
@@ -25,7 +32,7 @@ function limitsOf(session: AuthSession | null) {
   return {
     hard: Date.parse(session?.expires_at ?? "") || Number.POSITIVE_INFINITY,
     idle: Date.parse(session?.idle_expires_at ?? "") || Number.POSITIVE_INFINITY,
-    idleTimeoutMs: (session?.idle_timeout_seconds ?? 0) * 1_000,
+    idleTimeoutMs: (session?.idle_timeout_seconds || DEFAULT_IDLE_SECONDS) * 1_000,
     clockAheadMs: session?.clock_ahead_ms ?? 0,
   };
 }
@@ -62,8 +69,10 @@ export function useSessionGuard(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let started = 0;
     let known = limitsOf(sessionRef.current);
-    /** Counted on a clock that nobody can set, so a corrected time does not look like a long fault. */
     let unreachable: { since: number; activity: number } | null = null;
+    let overdueSince: number | null = null;
+    /** Before the present tick. While the computer sleeps, no other tab can extend the session. */
+    let lastAwake = Date.now();
 
     const wait = (ms: number) => {
       clearTimeout(timer);
@@ -73,12 +82,14 @@ export function useSessionGuard(
         // More left than at the start means that the device's clock was set back.
         if (left <= 0 || left > ms) void check();
         else timer = setTimeout(tick, Math.min(left, TICK_MS));
+        lastAwake = Date.now();
       };
       timer = setTimeout(tick, Math.min(ms, TICK_MS));
     };
     const check = async () => {
       started += 1;
       const thisCheck = started;
+      const awakeAt = lastAwake;
       // A lost connection or a server fault is not a sign-out, and leaves this null.
       const latest = await fetchSession().catch(() => null);
       // A later check has the newer answer, for example after the session was extended.
@@ -90,27 +101,29 @@ export function useSessionGuard(
       if (latest) {
         known = limitsOf(latest);
         unreachable = null;
-      } else if (unreachable?.activity !== lastActivity()) {
-        // First failure, or a call was answered since: the session was alive until now.
-        unreachable = { since: performance.now(), activity: lastActivity() };
+        overdueSince = null;
       }
       // Measured on the server's clock: a wrong one here would warn for hours, or never.
       const now = Date.now() - known.clockAheadMs;
+      if (!latest && unreachable?.activity !== lastActivity()) {
+        // First failure, or a call was answered since: the session may have been extended until now.
+        const activity = lastActivity();
+        unreachable = { since: Math.max(awakeAt, activity) - known.clockAheadMs, activity };
+      }
       let { idle } = known;
-      let cutOffAt: Date | null = null;
+      let cutOff = Number.POSITIVE_INFINITY;
       if (unreachable) {
         idle = Math.max(idle, lastActivity() - known.clockAheadMs + known.idleTimeoutMs);
-        const idlePeriodLeft = known.idleTimeoutMs
-          ? unreachable.since + known.idleTimeoutMs - performance.now()
-          : Number.POSITIVE_INFINITY;
-        const cutOff = Math.min(known.hard, now + idlePeriodLeft);
-        if (cutOff <= now) {
+        cutOff = Math.min(known.hard, unreachable.since + known.idleTimeoutMs);
+        if (cutOff > now) overdueSince = null;
+        else overdueSince ??= performance.now();
+        if (overdueSince !== null && performance.now() - overdueSince >= OVERDUE_MS) {
           expiredRef.current();
           return;
         }
-        cutOffAt = new Date(cutOff);
       }
-      const endsAt = Math.min(known.hard, idle);
+      const endsAt = Math.min(known.hard, idle, cutOff);
+      const cutOffAt = unreachable ? new Date(cutOff) : null;
       const left = endsAt - now;
       if (left > WARN_BEFORE_MS) {
         setWarning(null);
