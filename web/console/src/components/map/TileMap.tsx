@@ -85,6 +85,8 @@ export function TileMap(props: TileMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const loadedRef = useRef(false);
+  /** The gazetteer or the coordinator has set the view, so it must not move by itself. */
+  const viewSetRef = useRef(false);
   const latest = useRef(props);
   latest.current = props;
 
@@ -118,6 +120,10 @@ export function TileMap(props: TileMapProps) {
         style,
       });
       mapRef.current = map;
+      viewSetRef.current = first !== undefined;
+      map.on("movestart", (ev) => {
+        if (ev.originalEvent) viewSetRef.current = true;
+      });
       cleanup = () => {
         loadedRef.current = false;
         mapRef.current = null;
@@ -195,7 +201,13 @@ export function TileMap(props: TileMapProps) {
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !loadedRef.current) return;
+    if (!map) return;
+    const first = gazetteer?.facilities[0];
+    if (first && !viewSetRef.current) {
+      viewSetRef.current = true;
+      map.jumpTo({ center: [first.lon, first.lat] });
+    }
+    if (!loadedRef.current) return;
     map.getSource<GeoJSONSource>("facilities")?.setData(facilityFeatures(gazetteer));
     map.getSource<GeoJSONSource>("incidents")?.setData(incidentFeatures(incidents));
   }, [gazetteer, incidents]);
