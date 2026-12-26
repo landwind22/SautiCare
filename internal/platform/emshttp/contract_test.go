@@ -3,6 +3,7 @@ package emshttp
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -51,12 +52,25 @@ func TestTheContractStatesTheLimitsAndEveryError(t *testing.T) {
 		}
 	}
 	messages := c.Paths["/messages"]
+	limits := 0
 	for _, p := range messages["get"].Parameters {
-		if p.Name == "limit" && (p.Schema.Default != defaultLimit || p.Schema.Maximum != maxLimit) {
+		if p.Name != "limit" {
+			continue
+		}
+		limits++
+		if p.Schema.Default != defaultLimit || p.Schema.Maximum != maxLimit {
 			t.Errorf("limit: contract has %+v, code has %d and %d", p.Schema, defaultLimit, maxLimit)
 		}
 	}
 
+	if limits != 1 {
+		t.Errorf("the contract has %d parameters named limit, want 1", limits)
+	}
+
+	number := map[string]string{} // the name of a status in net/http, without its spaces
+	for code := 400; code < 600; code++ {
+		number["http.Status"+strings.ReplaceAll(http.StatusText(code), " ", "")] = strconv.Itoa(code)
+	}
 	codes, statuses := map[string]bool{}, map[string]bool{}
 	source := ""
 	for _, f := range []string{"server.go", "guard.go"} {
@@ -68,19 +82,20 @@ func TestTheContractStatesTheLimitsAndEveryError(t *testing.T) {
 	}
 	for _, m := range regexp.MustCompile(`problem\(w, (http\.Status\w+), "(\w+)"`).FindAllStringSubmatch(source, -1) {
 		codes[m[2]] = true
-		statuses[m[1]] = true
+		statuses[number[m[1]]] = true
 	}
 	if got, want := slices.Sorted(maps.Keys(codes)), slices.Sorted(slices.Values(c.Components.Schemas.Problem.Properties.Code.Enum)); !slices.Equal(got, want) {
 		t.Errorf("error codes: code has %v, contract has %v", got, want)
 	}
-	refusals := 0
+	var listed []string
 	for status := range messages["post"].Responses {
 		if n, _ := strconv.Atoi(status); n >= 400 {
-			refusals++
+			listed = append(listed, status)
 		}
 	}
-	if len(statuses) != refusals {
-		t.Errorf("the server gives %d kinds of error status, and POST in the contract has %d", len(statuses), refusals)
+	slices.Sort(listed)
+	if got := slices.Sorted(maps.Keys(statuses)); !slices.Equal(got, listed) {
+		t.Errorf("error statuses: the server gives %v, POST in the contract has %v", got, listed)
 	}
 
 	said, _, _ := strings.Cut(flat(c.Webhooks["sautiMessage"]["post"].Description), "you refuse this one message")

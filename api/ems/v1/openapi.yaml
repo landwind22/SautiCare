@@ -34,7 +34,8 @@ info:
       alert anybody, because a later message may withdraw a request.
     - Each `incident` is the whole record. Ignore one whose `revision` is lower than the one you hold.
     - Every time is in UTC and is set by the sending server. "Newest" means the latest `occurred_at`. Sauti refuses a
-      time that is more than 2 minutes ahead of its own clock, or more than 30 days old.
+      time that is more than 2 minutes ahead of its own clock, or more than 30 days old. It also refuses an
+      `expected_arrival_at` that is more than 24 hours ahead.
     - A message may arrive more than once with the same `message_id`. Record it once.
 
     ## When the link fails

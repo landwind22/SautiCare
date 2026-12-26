@@ -174,7 +174,8 @@ func TestEveryFieldHasADataClass(t *testing.T) {
 
 func TestTheContractStatesTheTimeLimits(t *testing.T) {
 	text := strings.Join(strings.Fields(readContract(t).Info.Description), " ")
-	for _, want := range []string{fmt.Sprintf("more than %d minutes ahead", int(maxAhead.Minutes())), fmt.Sprintf("more than %d days old", int(maxAge.Hours()/24))} {
+	for _, want := range []string{fmt.Sprintf("more than %d minutes ahead", int(maxAhead.Minutes())), fmt.Sprintf("more than %d days old", int(maxAge.Hours()/24)),
+		fmt.Sprintf("`expected_arrival_at` that is more than %d hours ahead", int(maxTravel.Hours()))} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the contract does not say %q", want)
 		}
