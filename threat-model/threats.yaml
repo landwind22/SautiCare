@@ -745,3 +745,18 @@ threats:
       - internal/platform/obshttp/obshttp_test.go::TestTraceLineOmitsPathAndRedactsNumbers
       - internal/platform/logging/redact_test.go::TestRedactionMasksPhoneInsideErrorValues
       - tests/e2e/m1_intake_test.go::TestNoCallerNumberInLogs
+
+  - id: T-041
+    title: Someone without a role reads incidents from a coordinator console that nobody is watching (ADR-0061)
+    stride: Information disclosure
+    asset: severity, ward, landmark and category of live incidents on the board
+    hard_constraints: [5]
+    mitigations:
+      - The board carries no caller number; a revealed number is audited and leaves the screen after 60 s
+      - The session ends after SAUTI_SESSION_IDLE_TIMEOUT without use; the live stream and reloads that the console makes by itself do not extend it
+      - Without contact with the server, the console signs out by itself, by default at most about 37 minutes after the loss and 62 minutes after its last use
+      - How long is acceptable, and whether devices must lock, remains a DPO decision (D-6); this entry does not record an acceptance
+    verified_by:
+      - internal/platform/consoleapi/consoleapi_test.go::TestUnattendedCallsDoNotExtendTheSession
+      - internal/platform/consoleapi/consoleapi_test.go::TestWatchBoardExpiryReturnsUnauthenticated
+      - "planned:P0 idle limit or device lock drill, as the DPO decides in D-6"

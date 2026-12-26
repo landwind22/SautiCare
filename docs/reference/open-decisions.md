@@ -1,0 +1,104 @@
+# Open decisions: coordinator console
+
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
+
+These decisions need a person, not code. The numbers continue the lists of the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners): P for the Principal Investigator (PI), D for the Data Protection Officer (DPO), and O for the owner or operator. The audit and [issue 16](https://github.com/mpairwe7/SautiCare/issues/16) hold the earlier ones.
+
+| ID | Question | Proposed decider | Status | Needed before |
+|---|---|---|---|---|
+| [D-6](#d-6-how-long-an-unattended-board-stays-in-view) | How long may an unattended board stay in view? | DPO | Open | live data on the console |
+| [P-10](#p-10-confirmation-wording-and-the-escalation-chime) | Are the confirmation words right, and is the chime on? | PI, with the Medical Director and the coordinators | Open | coordinators use the console on a live shift |
+| [P-11](#p-11-tests-with-people-and-real-devices) | Who tests the console, and what result is good enough? | PI, with P-5 | Open | coordinators use the console on a live shift, and any claim of WCAG conformance |
+| [O-5](#o-5-map-tiles) | Where do the map tiles come from? | operator, with the DPO | Open | the map is relied on for places finer than 500 m |
+
+## How to record an answer
+
+1. The decider writes the answer, with its date, on [issue 39](https://github.com/mpairwe7/SautiCare/issues/39). Name the role, not the person.
+2. A pull request changes the status here to **Decided**, adds the date, and links the answer.
+3. The same pull request makes the change that the answer asks for, and updates ADR-0061 if the design changes.
+
+Only the decider's own answer changes a status. A merged pull request, a passing check or a review by a bot is not an answer.
+
+## D-6: How long an unattended board stays in view
+
+**What is on view.** The board shows the reference, severity, state, elapsed time, ward, landmark and category of each incident. An open incident adds its events and alerts. A caller's number is not on the board. It appears only after an audited reveal, and the console clears it after 60 seconds.
+
+**What happens today,** with the default `SAUTI_SESSION_IDLE_TIMEOUT` of `30m`:
+
+| Situation | The console signs out |
+|---|---|
+| Nobody uses the console, and the server answers | 30 minutes after its last use |
+| Nobody uses the console, and contact with the server is lost | at most about 37 minutes after the loss, and at most about 62 minutes after the last use |
+| The session reaches its fixed end, 12 hours after sign-in | at that time, or up to about 3 minutes later if contact is lost |
+
+Judge the 62 minutes. They occur when contact is lost just before the idle session would have ended. The console then waits one more idle period, because another tab may have extended the session. The server itself ends the session on time in every case. Only the picture on the screen stays.
+
+For another idle time, the limits are the idle time plus 7 minutes after the loss, and twice the idle time plus 2 minutes after the last use. `web/console/src/components/shell.test.tsx` checks both limits for the default. Issue 39 holds the times of a real-time run with synthetic data.
+
+**Outside guidance.** [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) recommends at most 1 hour of inactivity and 24 hours overall at assurance level 2. The session is inside both limits. The picture on the screen can pass the first one by about 2 minutes in an outage. The guidance does not know who can see the screen in the control room, so it does not settle the question.
+
+**Options.**
+
+| Option | Effect | Cost |
+|---|---|---|
+| A. Keep `30m`, and set a screen lock on every device outside a staffed, access-controlled room | The lock hides the board in an outage too | The operator needs a device policy. A lock also hides the board from someone who watches it without touching it. |
+| B. Set a shorter idle time | In an outage, at most about 52 minutes after the last use with `25m`, and about 32 with `15m` | A coordinator who only watches the board must press "Stay signed in" more often. The warning comes 5 minutes ahead, so keep the value at `10m` or more. |
+| C. Add a cover to the console that hides the board after a time without input | Works without a device policy | It must be designed, built and tested. It also hides the board from someone who watches it. |
+| D. Let the tabs of one browser tell each other when they were used | In an outage, about 32 minutes after the last use with `30m` | It must be designed, built and tested. An error in it signs out a coordinator who is at work, during a fault that stops a new sign-in. |
+
+**Recommendation: A.** A screen lock works when the console cannot reach its server, and it protects everything else on the device too. If the devices cannot lock, choose B with `25m` now and plan D.
+
+**What would settle it.** The DPO knows where the consoles will stand, who can see them, and whether those devices lock.
+
+## P-10: Confirmation wording and the escalation chime
+
+**What to review.** [Console wording for sign-off](console-wording.md) lists the exact words. Answer these questions:
+
+1. Does each confirmation say what really happens in your operation?
+2. Can a coordinator understand each one in a few seconds, in the middle of a shift?
+3. When the board loses its connection, what should the coordinator do? The bar now says that the console cannot confirm that dispatch is working. It gives no instruction, because no procedure has been approved.
+4. Is the chime on, off, or a choice for each control room?
+
+**Facts about the chime.** It starts off. A browser plays sound only after someone presses something on the page, so no setting can promise a chime on a console that nobody has touched. It sounds once and does not repeat. It is a second cue: the voice call to the coordinator repeats until somebody acknowledges the escalation.
+
+**Recommendation.** Approve or change the words after the tests of P-11, not before. Leave the chime as a choice that starts off until those tests show that staff can hear it in the control room.
+
+**What would settle it.** A written answer that names the commit of the wording page.
+
+## P-11: Tests with people and real devices
+
+**Why it is open.** Automated checks cover contrast, target size, reflow, keyboard use and the rules that axe knows. They cannot show that a coordinator understands a warning, or that a screen reader user can work a shift. The W3C also advises [tests with users together with an evaluation against the standard](https://www.w3.org/WAI/test-evaluate/involving-users/), because neither replaces the other. P-5 plans usability work for callers and responders. This decision adds the console.
+
+**What to decide.**
+- Whether the sessions need ethics approval or written consent.
+- Which devices, browsers and screen readers the staff will use.
+- Who takes part, and how many.
+- What result is good enough.
+
+**Recommendation.** Use the guide [Test the console with coordinators and assistive technology](../how-to/test-the-console-with-people.md). Include coordinators from every shift, and at least one person who uses a screen reader every day. Fix every failure in a task that stops, closes or splits something before live use.
+
+**What would settle it.** The completed result tables, as comments on [issue 39](https://github.com/mpairwe7/SautiCare/issues/39).
+
+## O-5: Map tiles
+
+**What happens today.** The console draws a grid of 500 m squares. It draws a street map only if both `VITE_PMTILES_URL` and `VITE_PMTILES_STYLE_URL` are set when the console is built. The [environment reference](environment.md) describes them. Tests draw the map with an empty style, so no real tiles have been checked.
+
+**Options.**
+
+| Option | Effect | Cost |
+|---|---|---|
+| A. Keep the grid | Works today and needs no outside data | Staff see a square and a landmark, not a street |
+| B. Host one tile file, its style, fonts and icons in Uganda | Streets on the map, and requests stay in the country | The operator must host, update and credit the data |
+| C. Use a public tile service | Least work | Each request tells a foreign host which area a coordinator is looking at. This breaks hard constraint 1. |
+
+**Recommendation: B before field use, and A until then.** Refuse C. If the tiles are on another host than the console, name that host in `SAUTI_CONSOLE_TILE_ORIGIN`.
+
+**What would settle it.** The host, the source of the map data and its licence, and the map checks in the test guide.
+
+## Settled
+
+| Question | Answer | Where |
+|---|---|---|
+| May the console split a call when it cannot read how the call was merged? | No. It offers "Retry". | [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md), Consequences |
+| May the console sign out on an estimate while the server cannot be reached? | No. It signs out only when the session is certain to be over. | [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md), Session end |
+| May the console say that dispatch is working while its own connection is down? | No. A fault in the database that they share stops both, and the console cannot tell. | [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md), Alerts |

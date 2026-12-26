@@ -378,6 +378,17 @@ describe("useSessionGuard", () => {
     });
   });
 
+  // docs/reference/open-decisions.md gives these limits to the DPO for decision D-6.
+  it.each([0.1, 5.1, 15, 24.9, 29.9])(
+    "hides an unwatched board in time when contact is lost %d min after its last use",
+    async (lostAfter) => {
+      await advance(lostAfter * MINUTE);
+      vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+      await advance((Math.min(lostAfter + 37, 62) - lostAfter) * MINUTE);
+      expect(expired).toHaveBeenCalled();
+    },
+  );
+
   it("ignores an old check that answers after the session was extended", async () => {
     await advance(24 * MINUTE);
     const old = JSON.stringify(served);

@@ -358,6 +358,8 @@ These need a person, not code. Each names who decides. The UX audit's R-1 to R-1
 - **D-4: probe markers (V-25),** with P-8: whether a probe or drill marker is a new record kind.
 - **D-5 (with the operator): residual risks (V-30).** Accept in writing, or reject, each residual in issue #16, the aggregator's processing-location confirmation the DPIA requires before the first live dispatch, and the PDPO registration and its annual renewal, under a go-live milestone.
 
+Later decisions continue these numbers in [Open decisions: coordinator console](../reference/open-decisions.md): D-6, P-10, P-11 and O-5.
+
 ## Strengths
 
 The audits agree on what already works, and the fixes build on it:

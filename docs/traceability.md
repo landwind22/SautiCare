@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-24 (ADR-0060 production console OIDC and OpenBao adapter) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0061 console design system and its open decisions) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -205,3 +205,24 @@ PR 31 merged as `58bd77241d93372f80f9b30a95c808f55ab8669b` (head `155b16226248d3
 | Production console OIDC still refuses a lab/HTTP issuer, MFA=false, missing client secret and missing OpenBao; this tree still refuses pending protocol (ADR-0060) | `cmd/console-api/prod_test.go::TestCheckProductionOIDC`, `cmd/console-api/prod_test.go::TestCheckProductionOpenBao`, `cmd/console-api/main_test.go::TestRunRefusesDevAuthInProduction`, `cmd/console-api/main_test.go::TestRunRefusesProductionWhileProtocolPending` |
 | OpenBao KeyProvider fails closed when unconfigured, sealed or unreachable, and unwraps Transit-wrapped 32-byte keys from a fixture (ADR-0060) | `internal/platform/openbao/openbao_test.go::TestProductionConfigRefusesMissingAndLab`, `internal/platform/openbao/openbao_test.go::TestOpenFailsClosedWhenUnreachable`, `internal/platform/openbao/openbao_test.go::TestOpenFailsClosedWhenSealed`, `internal/platform/openbao/openbao_test.go::TestOpenUnwrapsTransitKeys` |
 | OIDC production hardening: PKCE S256, RFC 9207 `iss`, implicit callback refusal, logout_token `typ`, PSTN SMS not accepted as AAL2 (ADR-0060) | `internal/platform/oidc/oidc_test.go::TestOIDCVerifyAndPKCE`, `internal/platform/oidc/oidc_test.go::TestOIDCRefusesPlainPKCEAndMismatchedAuthzIss`, `internal/platform/oidc/oidc_test.go::TestOIDCHardeningAZPMFAMultiRoleAndLogout`, `internal/platform/consoleapi/consoleapi_test.go::TestOIDCCallbackRejectsMixupIssAndImplicitTokens` |
+
+## Coordinator console (ADR-0061; PR 36, 37 and 38)
+
+| PR | What it changed | Merge commit |
+|---|---|---|
+| [36](https://github.com/mpairwe7/SautiCare/pull/36) | One design system held to WCAG 2.2 AA, confirmations, session warnings, checked splits | `94700615999fcbba816886d14b2d14e9597f86ac` |
+| [37](https://github.com/mpairwe7/SautiCare/pull/37) | The exact time of a sign-out during a fault, in ADR-0061 | `89b2b0c8c7160ad7ca8a60b9fe4350758b7c462c` |
+| [38](https://github.com/mpairwe7/SautiCare/pull/38) | Git ignores PDFs in every folder | `1c9a6b6a4574643dfc7dc1cf4fe0c1b9ae3d3e5a` |
+
+Vitest and Playwright tests are named by file, because the pointer check reads Go and Python only. The CI job `unit tests (race)` runs the Vitest files, and `console WCAG 2.2 AA` runs the Playwright files.
+
+| Capability / invariant | Proof | Open |
+|---|---|---|
+| An idle session ends, and reloads that nobody asked for do not extend it (T-041) | `internal/platform/consoleapi/consoleapi_test.go::TestUnattendedCallsDoNotExtendTheSession`, `::TestWatchBoardExpiryReturnsUnauthenticated` | [D-6](reference/open-decisions.md#d-6-how-long-an-unattended-board-stays-in-view) |
+| A session store fault is not a sign-out; the console signs out only when the session is certain to be over | `internal/platform/consoleapi/consoleapi_test.go::TestSessionStoreFailureIsNotASignOut`; `web/console/src/components/shell.test.tsx` | D-6 |
+| An unwatched board leaves the screen in an outage, at most about 37 minutes after the loss and 62 minutes after its last use | `web/console/src/components/shell.test.tsx` | D-6 |
+| A split undoes only the merge that the coordinator saw | `internal/platform/pg/opstore/merge_integration_test.go::TestCheckedSplitUndoesOnlyTheMergeItNames`; `web/console/src/components/console.test.tsx` | none |
+| An action that cannot be undone states its consequence first, in the words listed for sign-off | `web/console/src/components/console.test.tsx`, `web/console/src/ui/wording.test.ts` | [P-10](reference/open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) |
+| No alert claims that dispatch is working while the console has no connection | `web/console/src/ui/wording.test.ts` | P-10: what the coordinator should then do |
+| WCAG 2.2 AA rules that a machine can check, on every view, in both themes, from 320 to 1440 px | `web/console/tests/ui/console-ui.spec.ts`, `web/console/src/ui/tokens.test.ts` | [P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices): no conformance claim is made |
+| The tile map draws in a production build | `web/console/tests/ui/tile-map.spec.ts` (empty style, no real tiles) | [O-5](reference/open-decisions.md#o-5-map-tiles) |

@@ -23,7 +23,7 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 - Reporting tab displays `Reporting store is unavailable` (`SAUTI_OP_READONLY_DSN` unset or unreachable).
 
 ## Impact
-Coordinators lose browser visibility, audited phone reveal, and M5 task/report UI while the console is unavailable. Core USSD/IVR intake and automated dispatch are unaffected (Rule 14).
+Coordinators lose browser visibility, audited phone reveal, and M5 task/report UI while the console is unavailable. Core USSD/IVR intake and automated dispatch do not depend on `console-api` (Rule 14). They do depend on the operational store. If `/readyz` fails on `op_db`, do not assume that dispatch is working: follow [Dispatch worker down](dispatch-worker-down.md) and [Intake gateway errors](intake-gateway-errors.md) as well.
 
 ## Diagnosis
 1. Check `curl -sf http://127.0.0.1:9104/livez`, `/readyz`, and `/metrics` (verify `sauti_console_active_streams`, `sauti_console_rpc_errors_total`, `sauti_console_auth_failures_total`, `sauti_console_phone_reveals_total`, `sauti_http_request_duration_seconds`, `sauti_http_errors_total`).
