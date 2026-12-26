@@ -300,7 +300,7 @@ test("an ended session explains itself on the sign-in page", async ({ page, cont
     r.fulfill({ status: 401, json: { code: "unauthenticated" } }),
   );
   await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.getByRole("status")).toContainText("Your session ended");
+  await expect(page.getByRole("status").filter({ hasText: "Your session ended" })).toBeVisible();
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.map((v) => v.id)).toEqual([]);
 });
