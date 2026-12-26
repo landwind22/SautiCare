@@ -1,9 +1,17 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "./activity";
 import { consoleClient } from "./client";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
+
+export const STREAM_LABELS: Record<StreamStatus, string> = {
+  live: "Live stream",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  error: "Fallback poll",
+};
 
 function snapshotFreshnessMs(snap: BoardSnapshot): number {
   const ts = snap.generatedAt;
@@ -105,7 +113,7 @@ export function useBoardStream(
         const fallbackSeq = refreshSeqRef.current + 1;
         refreshSeqRef.current = fallbackSeq;
         try {
-          const fallback = await consoleClient.getBoardSnapshot({ includeTerminal });
+          const fallback = await consoleClient.getBoardSnapshot({ includeTerminal }, UNATTENDED);
           if (
             active &&
             !myController.signal.aborted &&

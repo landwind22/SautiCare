@@ -2,6 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests",
+  // Runs against the synthetic API instead: see playwright.ui.config.ts.
+  testIgnore: "ui/**",
   timeout: 30_000,
   retries: 0,
   reporter: "list",

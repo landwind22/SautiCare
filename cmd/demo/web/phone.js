@@ -54,6 +54,7 @@ export class Inbox {
     this.empty.textContent = all.length ? "No messages. Cleared on this page." : "No messages yet.";
     this.count.textContent = list.length ? `(${list.length})` : "";
     this.clearBtn.disabled = !list.length;
+    this.root.setAttribute("aria-label", p ? `${p.label}'s SMS inbox` : "SMS inbox");
     this.clearBtn.setAttribute("aria-label", p ? `Clear ${p.label}'s SMS inbox` : "Clear the SMS inbox");
     this.msgs.replaceChildren(...list.slice().reverse().map((m, i) =>
       h("li", { class: fresh.length && i === 0 ? "new" : "" }, h("time", { datetime: m.at, text: clock(new Date(m.at)) }), h("p", { text: m.text }))));

@@ -18,6 +18,16 @@ const EAT_DATE_FORMATTER = new Intl.DateTimeFormat("en-UG", {
   day: "2-digit",
 });
 
+/** Uganda keeps UTC+3 all year. */
+const EAT_OFFSET_MS = 3 * 3_600_000;
+
+const EAT_TIME_FORMATTER = new Intl.DateTimeFormat("en-UG", {
+  timeZone: "Africa/Kampala",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
 const UGX_FORMATTER = new Intl.NumberFormat("en-UG", {
   maximumFractionDigits: 0,
 });
@@ -39,6 +49,24 @@ export function formatEATDate(ts: Timestamp | undefined): string {
   const d = tsToDate(ts);
   if (!d) return "—";
   return EAT_DATE_FORMATTER.format(d);
+}
+
+/** A stored time as the Kampala date an `<input type="date">` holds. */
+export function dateInputEAT(ts: Timestamp | undefined): string {
+  const d = tsToDate(ts);
+  return d ? new Date(d.getTime() + EAT_OFFSET_MS).toISOString().slice(0, 10) : "";
+}
+
+/** The start or the last second of a Kampala date, so "until 31 December" includes it. */
+export function parseDateInputEAT(value: string, edge: "start" | "end"): Date | null {
+  if (!value) return null;
+  const d = new Date(`${value}T${edge === "start" ? "00:00:00" : "23:59:59"}+03:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Hours and minutes only, for a time today. */
+export function formatEATClock(d: Date): string {
+  return `${EAT_TIME_FORMATTER.format(d)} EAT`;
 }
 
 export function formatElapsed(from: Timestamp | undefined, nowMs: number): string {
@@ -68,7 +96,7 @@ export function formatCountdown(
   const hrs = Math.floor((abs % 86400) / 3600);
   const mins = Math.floor((abs % 3600) / 60);
   const text = days > 0 ? `${days}d ${hrs}h` : hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
-  return { label: overdue ? `-${text} overdue` : `${text} left`, overdue };
+  return { label: overdue ? `${text} overdue` : `${text} left`, overdue };
 }
 
 export function formatUGX(amount: bigint | number): string {
@@ -91,11 +119,17 @@ export function currentUgandaFY(now = new Date()): string {
   return `FY${start}/${end}`;
 }
 
+/** Each severity has its own outline: colour never carries it alone (SC 1.4.1). */
+export type MarkerShape = "diamond" | "triangle" | "circle" | "cross";
+
 export function severityMeta(sev: string): {
   label: string;
   className: string;
   markerFill: string;
-  markerShape: "diamond" | "triangle" | "circle" | "square";
+  markerClass: string;
+  markerShape: MarkerShape;
+  /** Higher ranks are drawn last, so a red marker is never hidden by a lower one. */
+  rank: number;
 } {
   switch (sev) {
     case "red":
@@ -103,28 +137,36 @@ export function severityMeta(sev: string): {
         label: "RED",
         className: "bg-red-tint text-t-red border-t-red/30",
         markerFill: "#b42318",
+        markerClass: "fill-t-red",
         markerShape: "diamond",
+        rank: 4,
       };
     case "yellow":
       return {
         label: "YELLOW",
         className: "bg-amber-tint text-t-yellow border-t-yellow/30",
         markerFill: "#8a5300",
+        markerClass: "fill-t-yellow",
         markerShape: "triangle",
+        rank: 3,
       };
     case "green":
       return {
         label: "GREEN",
         className: "bg-green-tint text-t-green border-t-green/30",
         markerFill: "#067647",
+        markerClass: "fill-t-green",
         markerShape: "circle",
+        rank: 1,
       };
     default:
       return {
         label: sev ? sev.toUpperCase() : "PENDING",
         className: "bg-blue-tint text-t-pending border-t-pending/30",
         markerFill: "#1f5fb0",
-        markerShape: "square",
+        markerClass: "fill-t-pending",
+        markerShape: "cross",
+        rank: 2,
       };
   }
 }

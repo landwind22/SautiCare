@@ -94,7 +94,9 @@ export function renderMap(mount, v, { selected, incident, onActor, onIncident })
     const [x, y] = at(a.pos);
     const riders = v.actors.filter((r) => r.carrier === a.id).map((r) => r.label);
     const job = a.jobs.find((j) => j.role !== "standby") || a.jobs[0];
-    const tip = `${a.label}, ${KIND_NAMES[a.kind]}: ${STATUS_NAMES[a.status]}${job ? ", " + (STAGE_NAMES[job.stage] || job.stage) : ""}. ${deviceName(a)}${a.device === "feature" && a.kind !== "caller" ? " (Sauti uses the registered base or last check-in)" : " (live GPS)"}${riders.length ? ". Carrying " + riders.join(", ") : ""}`;
+    // The name starts with the marker's drawn text, so a voice command can use it (WCAG 2.5.3).
+    const carried = riders.length ? " +" + riders.map((r) => "V" + r.replace(/\D+/g, "")).join(",") : "";
+    const tip = `${short(a)}${carried}: ${a.label}, ${KIND_NAMES[a.kind]}: ${STATUS_NAMES[a.status]}${job ? ", " + (STAGE_NAMES[job.stage] || job.stage) : ""}. ${deviceName(a)}${a.device === "feature" && a.kind !== "caller" ? " (Sauti uses the registered base or last check-in)" : " (live GPS)"}${riders.length ? ". Carrying " + riders.join(", ") : ""}`;
     const sel = a.id === selected;
     const shape = a.kind === "ambulance"
       ? svg("rect", { class: "body", x: "-15", y: "-10", width: "30", height: "20", rx: "4" })
@@ -107,7 +109,7 @@ export function renderMap(mount, v, { selected, incident, onActor, onIncident })
     svg("circle", { class: "halo", r: "17" }),
     shape,
     svg("text", { class: "tag", y: "4", text: short(a) }),
-    riders.length ? svg("text", { class: "rider", x: "16", y: "-12", text: "+" + riders.map((r) => "V" + r.replace(/\D+/g, "")).join(",") }) : null,
+    carried ? svg("text", { class: "rider", x: "16", y: "-12", text: carried }) : null,
     a.device === "smart" && a.kind !== "caller" ? svg("circle", { class: "gps", cx: "11", cy: "11", r: "3.5" }) : null);
   })));
 

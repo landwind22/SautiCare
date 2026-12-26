@@ -13,7 +13,7 @@
 | `POST` | `/auth/dev-login` | Enabled **only** when `SAUTI_ENV` is `dev` or `test` and `SAUTI_CONSOLE_DEV_AUTH=true`; refused in production |
 | `POST` | `/auth/logout` | Deletes server-side session row via `op_session`, clears cookie, and returns optional RP-Initiated Logout `end_session_url` |
 | `POST` | `/auth/backchannel-logout` | Verifies OIDC Back-Channel Logout 1.0 `logout_token` JWT and revokes matching sessions by `sid` or `sub` |
-| `GET` | `/auth/session` | Returns current principal (`auth_time`, `idle_expires_at`; `401` if unauthenticated) |
+| `GET` | `/auth/session` | Returns current principal (`auth_time`, `idle_expires_at`, `idle_timeout_seconds`; `401` if unauthenticated; `503` if the session store cannot answer) |
 | `POST` | `/api/v1/csp-report` | Unauthenticated CSP / Trusted Types violation telemetry collector (redacted, bounded body) |
 | `GET` | `/api/v1/reports/moh-sp2.csv` | Authenticated 6-column DHIS2 CSV export (`fy`, `quarter`, `min_cell_size >= 5`); `readonly_observer` is refused |
 | `GET` | `/api/v1/ops/snapshot` | Authenticated observed-only console counters for the Reliability tab. `readonly_observer` receives process counters without `security` |
@@ -26,6 +26,7 @@
 - `SplitIncident` accepts an optimistic `expected_merge_seq` guard (`op.split_incident_checked`, returning `Aborted` on sequence drift) and responder gate/qualification/availability mutations route through audited console SQL wrappers.
 - `UpdateBreachStage` records Uganda DPPA 2019 §23 `pdpo_form7_ref` and `subject_notice_directive` (`pending_pdpo`, `directed_notify`, `directed_no_notify`), allowing direct closure from `notified_authority` when the PDPO directs no subject notification.
 - `WatchBoard` coalesces concurrent subscribers in `boardHub` (shared `REPEATABLE READ` snapshot including `DispatchSurge` and truncation counts, role-filtered `TaskCounts`, immediate wake on console mutations, `X-Accel-Buffering: no`, and passive `touch=false` session expiry checks).
+- A call with the header `Sauti-Unattended: 1` is answered but does not extend an idle session. The console sends it on reloads that nobody asked for.
 - `ListTasks` enforces the same per-section RBAC as the standalone `ListFollowUps`, `ListDSRs`, and `ListBreaches` RPCs (e.g., `readonly_observer` receives escalations, location callbacks, and expiring responders only; `pi` does not receive breaches).
 - `POST /auth/logout` returns `503` and retains the cookie when database revocation fails so the client can retry.
 - `SAUTI_DPOP_ENABLED=true` is restricted to proof-capable non-browser clients; `cmd/console-api` refuses combining it with `SAUTI_CONSOLE_WEB_DIR` until browser WebCrypto key enrolment ships.

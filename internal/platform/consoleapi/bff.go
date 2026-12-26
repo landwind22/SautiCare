@@ -170,7 +170,8 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 	sautiv1connect.RegisterConsoleServiceHandler(connectServer, svc)
 	connecthttp.Mount(rpcMux, connectServer, connecthttp.WithReadMaxBytes(maxRequestBodyBytes))
 	browserMux.Handle("/sauti.v1.ConsoleService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		touch := r.URL.Path != sautiv1connect.ConsoleServiceWatchBoardProcedure
+		touch := r.URL.Path != sautiv1connect.ConsoleServiceWatchBoardProcedure &&
+			r.Header.Get(unattendedHeader) == ""
 		b.requireAuth(touch, rpcMux.ServeHTTP)(w, r)
 	}))
 
@@ -456,7 +457,7 @@ func (b *bff) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionPayload(principal, true, b.cfg.OIDC != nil))
+	writeJSON(w, http.StatusOK, b.sessionPayload(principal))
 }
 
 func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal) error {
@@ -525,26 +526,44 @@ func (b *bff) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte, bool) {
+// unattendedHeader marks a call that the console made by itself, such as a
+// reload that follows the live board. It does not extend an idle session
+// (ADR-0051). A forged value can only end the caller's own session sooner.
+const unattendedHeader = "Sauti-Unattended"
+
+var (
+	errNoSession = errors.New("consoleapi: no valid session")
+	// errSessionStore means that the session could not be checked. Access is
+	// refused, but the caller may still be signed in, so it must not read as 401.
+	errSessionStore = errors.New("consoleapi: session store unavailable")
+)
+
+func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte, error) {
 	c, err := r.Cookie(b.cookieName)
 	if err != nil || c.Value == "" {
-		return oidc.Principal{}, nil, false
+		return oidc.Principal{}, nil, errNoSession
 	}
 	hash := oidc.SessionHash(c.Value)
 	sess, ok, err := b.cfg.SessionStore.ConsoleLookupSession(r.Context(), hash, touch, b.cfg.SessionIdleTimeout)
-	if err != nil || !ok {
-		return oidc.Principal{}, nil, false
+	if err != nil {
+		if r.Context().Err() == nil {
+			b.cfg.Logger.Error("console session lookup failed", "err", err)
+		}
+		return oidc.Principal{}, nil, errSessionStore
+	}
+	if !ok {
+		return oidc.Principal{}, nil, errNoSession
 	}
 	role := oidc.Role(sess.Role)
 	if !role.Valid() {
-		return oidc.Principal{}, nil, false
+		return oidc.Principal{}, nil, errNoSession
 	}
 	if b.cfg.DPoP != nil {
 		if sess.DPoPJKT == "" {
-			return oidc.Principal{}, nil, false
+			return oidc.Principal{}, nil, errNoSession
 		}
 		if _, err := b.cfg.DPoP.VerifyProof(r.Header.Get("DPoP"), r, sess.DPoPJKT, ""); err != nil {
-			return oidc.Principal{}, nil, false
+			return oidc.Principal{}, nil, errNoSession
 		}
 	}
 	return oidc.Principal{
@@ -559,12 +578,16 @@ func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte,
 		AMR:           sess.AMR,
 		ExpiresAt:     sess.ExpiresAt,
 		IdleExpiresAt: sess.IdleExpiresAt,
-	}, hash, true
+	}, hash, nil
 }
 
 func (b *bff) handleSession(w http.ResponseWriter, r *http.Request) {
-	p, _, ok := b.authenticate(r, false)
-	if !ok {
+	p, _, err := b.authenticate(r, false)
+	if errors.Is(err, errSessionStore) {
+		http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"authenticated": false,
 			"dev_auth":      b.cfg.DevAuth != nil,
@@ -572,13 +595,17 @@ func (b *bff) handleSession(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionPayload(p, b.cfg.DevAuth != nil, b.cfg.OIDC != nil))
+	writeJSON(w, http.StatusOK, b.sessionPayload(p))
 }
 
 func (b *bff) requireAuth(touch bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, hash, ok := b.authenticate(r, touch)
-		if !ok {
+		p, hash, err := b.authenticate(r, touch)
+		if errors.Is(err, errSessionStore) {
+			http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil {
 			if b.metrics != nil {
 				b.metrics.authFailures.Add(1)
 			}
@@ -725,15 +752,16 @@ func (b *bff) handleMoHCSV(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-func sessionPayload(p oidc.Principal, devAuth, oidcEnabled bool) map[string]any {
+func (b *bff) sessionPayload(p oidc.Principal) map[string]any {
 	out := map[string]any{
-		"authenticated": true,
-		"staff_id":      p.StaffID.String(),
-		"role":          string(p.Role),
-		"display_name":  p.DisplayName,
-		"expires_at":    p.ExpiresAt.UTC().Format(time.RFC3339),
-		"dev_auth":      devAuth,
-		"oidc":          oidcEnabled,
+		"authenticated":        true,
+		"staff_id":             p.StaffID.String(),
+		"role":                 string(p.Role),
+		"display_name":         p.DisplayName,
+		"expires_at":           p.ExpiresAt.UTC().Format(time.RFC3339),
+		"idle_timeout_seconds": int(b.cfg.SessionIdleTimeout.Seconds()),
+		"dev_auth":             b.cfg.DevAuth != nil,
+		"oidc":                 b.cfg.OIDC != nil,
 	}
 	if !p.IdleExpiresAt.IsZero() {
 		out["idle_expires_at"] = p.IdleExpiresAt.UTC().Format(time.RFC3339)

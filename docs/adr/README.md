@@ -58,6 +58,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0058](ADR-0058-field-verification-expectations-and-remaining-software-gates.md) | USSD field verification, pending clinical expectations, lab OIDC/IVR/drill paths, and remaining fail-closed software gates | Accepted | 2026-12-24 |
 | [ADR-0059](ADR-0059-payment-rails-payouts-and-planning-assumptions.md) | Three payment rails (direct MoMo, aggregator PIN, mandate/telco); payout-first runtime; collection and VAT/IRA figures stay planning assumptions | Accepted | 2026-12-24 |
 | [ADR-0060](ADR-0060-production-oidc-openbao-console-login.md) | Production console OIDC wiring and a fail-closed OpenBao KeyProvider; pending protocol still refuses start | Accepted | 2026-12-24 |
+| [ADR-0061](ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) | One design system for the coordinator console, held to WCAG 2.2 AA by tests | Accepted | 2026-12-26 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).
 

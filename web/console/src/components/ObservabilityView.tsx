@@ -1,11 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canViewOpsSecurity } from "../lib/auth";
+import { STREAM_LABELS, type StreamStatus } from "../lib/stream";
+import { Panel } from "../ui/Panel";
+import { QueryState } from "../ui/QueryState";
+import { Stat, StatGrid } from "../ui/Stat";
 
 interface ObservabilityViewProps {
   snapshot: BoardSnapshot | null;
   role: ConsoleRole | undefined;
-  streamStatus: string;
+  streamStatus: StreamStatus;
 }
 
 interface OpsSnapshot {
@@ -27,15 +31,6 @@ interface OpsSnapshot {
   };
 }
 
-function MetricCard({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-      <div className="text-sm font-semibold text-muted">{label}</div>
-      <div className="mt-1 text-2xl font-bold text-ink tabular-nums">{value}</div>
-    </div>
-  );
-}
-
 export function ObservabilityView({ snapshot, role, streamStatus }: ObservabilityViewProps) {
   const opsQuery = useQuery({
     queryKey: ["ops-snapshot", role],
@@ -52,75 +47,75 @@ export function ObservabilityView({ snapshot, role, streamStatus }: Observabilit
     refetchInterval: 10_000,
   });
 
-  const unacked = snapshot?.taskCounts?.unackedEscalations ?? snapshot?.escalations.length ?? 0;
-  const waiting = snapshot?.surge?.waiting ?? 0;
-  const available = snapshot?.surge?.available ?? 0;
-  const suspended = snapshot?.control?.suspended;
-  const ops = opsQuery.data;
-  const showSecurity = canViewOpsSecurity(role);
+  const { console: rpc, security } = opsQuery.data ?? {};
+  const unacked = snapshot?.taskCounts?.unackedEscalations ?? snapshot?.escalations.length ?? null;
+  const surge = snapshot?.surge;
+  const dispatch = snapshot?.control
+    ? snapshot.control.suspended
+      ? "Suspended"
+      : "Active"
+    : "Unavailable";
 
   return (
     <div className="min-w-0 space-y-5">
-      <section className="console-card rounded-xl border border-line bg-panel">
-        <h2 className="text-lg font-bold text-ink">Operational reliability</h2>
-        <p className="mt-1 text-base text-muted">
-          Observed dispatch and console signals only (Model Card §6). No modelled health impact.
-          Caller numbers never appear here. Audit ledger review stays on Audit &amp; Control.
-        </p>
-      </section>
+      <Panel
+        title="Operational reliability"
+        description="Observed dispatch and console signals only (Model Card §6). No modelled health impact. Caller numbers never appear here. Audit ledger review stays on Audit & Control."
+      >
+        <StatGrid label="Dispatch signals">
+          <Stat
+            label="Unacknowledged escalations"
+            value={unacked}
+            tone={unacked ? "red" : "neutral"}
+          />
+          <Stat
+            label="Surge waiting / available"
+            value={surge ? `${surge.waiting} / ${surge.available}` : null}
+          />
+          <Stat
+            label="Dispatch"
+            value={dispatch}
+            tone={dispatch === "Suspended" ? "red" : "neutral"}
+          />
+          <Stat label="Board connection" value={STREAM_LABELS[streamStatus]} />
+        </StatGrid>
+      </Panel>
 
-      <div className="grid grid-cols-1 gap-3 min-[24.375rem]:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Unacknowledged escalations" value={unacked} />
-        <MetricCard label="Surge waiting / available" value={`${waiting} / ${available}`} />
-        <MetricCard
-          label="Dispatch"
-          value={!snapshot?.control ? "Unavailable" : suspended ? "Suspended" : "Active"}
-        />
-        <MetricCard label="Live stream" value={streamStatus} />
-      </div>
+      <Panel title="Console process">
+        <QueryState
+          query={opsQuery}
+          loading="Loading console process signals…"
+          failed="Unable to load console process signals."
+        >
+          <StatGrid label="Console process signals">
+            <Stat label="Console RPC requests" value={rpc?.rpc_requests ?? null} />
+            <Stat
+              label="Console RPC errors"
+              value={rpc?.rpc_errors ?? null}
+              tone={rpc?.rpc_errors ? "red" : "neutral"}
+            />
+            <Stat label="Active board streams" value={rpc?.active_streams ?? null} />
+          </StatGrid>
+        </QueryState>
+      </Panel>
 
-      {opsQuery.isLoading ? (
-        <p className="text-sm text-muted">Loading console process signals…</p>
-      ) : opsQuery.isError ? (
-        <div role="alert" className="console-card rounded-xl border border-line bg-panel text-base">
-          <span className="font-semibold text-t-red">Unable to load console process signals.</span>{" "}
-          <button
-            type="button"
-            onClick={() => void opsQuery.refetch()}
-            className="ml-2 rounded border border-line-strong px-3 py-2 text-base font-semibold text-ink hover:bg-canvas"
-          >
-            Retry
-          </button>
-        </div>
-      ) : ops?.console ? (
-        <div className="grid grid-cols-1 gap-3 min-[24.375rem]:grid-cols-2 lg:grid-cols-3">
-          <MetricCard label="Console RPC requests" value={ops.console.rpc_requests} />
-          <MetricCard label="Console RPC errors" value={ops.console.rpc_errors} />
-          <MetricCard label="Active board streams" value={ops.console.active_streams} />
-        </div>
-      ) : null}
-
-      {showSecurity ? (
-        ops?.security ? (
-          <section className="console-card rounded-xl border border-line bg-panel">
-            <h3 className="text-base font-bold text-ink">Access and reveal telemetry</h3>
-            <p className="mt-1 text-base text-muted">
-              Counts only. Reveal audit rows stay on Audit &amp; Control for roles allowed to list
-              them.
-            </p>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <MetricCard label="Auth failures" value={ops.security.auth_failures} />
-              <MetricCard label="Rate limited" value={ops.security.rate_limited} />
-              <MetricCard label="Phone reveal attempts" value={ops.security.phone_reveals} />
-            </div>
-          </section>
-        ) : null
-      ) : (
-        <p className="text-base text-muted">
+      {!canViewOpsSecurity(role) ? (
+        <p className="text-muted">
           Access-failure and phone-reveal counters are restricted to Coordinator, DPO, PI, and
           Medical Director roles.
         </p>
-      )}
+      ) : security ? (
+        <Panel
+          title="Access and reveal telemetry"
+          description="Counts only. Reveal audit rows stay on Audit & Control for roles allowed to list them."
+        >
+          <StatGrid label="Access and reveal counts">
+            <Stat label="Auth failures" value={security.auth_failures} />
+            <Stat label="Rate limited" value={security.rate_limited} />
+            <Stat label="Phone reveal attempts" value={security.phone_reveals} />
+          </StatGrid>
+        </Panel>
+      ) : null}
     </div>
   );
 }

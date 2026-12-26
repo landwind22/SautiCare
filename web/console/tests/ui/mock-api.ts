@@ -1,0 +1,560 @@
+// Synthetic console-api for UI checks: serves dist/ under the production CSP and
+// answers the ConsoleService RPCs from schema-checked fixtures. No database, no
+// real data. The scenario comes from the `mock_scenario` cookie.
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { create, type DescMessage, type MessageInitShape, toJson } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import * as pb from "../../src/gen/sauti/v1/console_pb.ts";
+
+const PORT = Number(process.env["MOCK_PORT"] ?? 4179);
+const DIST = process.env["MOCK_DIST"] ?? fileURLToPath(new URL("../../dist", import.meta.url));
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+// Mirrors buildCSP in internal/platform/consoleapi/security.go.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
+type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended";
+
+const ago = (ms: number) => timestampFromMs(Date.now() - ms);
+const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
+const uuid = (n: number) => `01930000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+
+const WARDS = ["Bwaise I", "Bwaise II", "Kawempe I", "Kazo-Angola", "Makerere III", "Mulago II"];
+const STATES = ["triaged", "dispatching", "assigned", "on_scene", "transporting"];
+const CATEGORIES = ["obstetric", "trauma", "acute_medical", "poisoning", "other"];
+const SEVERITIES = ["red", "yellow", "green", "red", "yellow", ""];
+
+function incident(n: number): MessageInitShape<typeof pb.IncidentSummarySchema> {
+  return {
+    id: uuid(n),
+    reference: `${100 + n}-204-${7710 + n}`,
+    channel: n % 2 ? "ussd_at" : "ivr",
+    state: STATES[n % STATES.length] ?? "assigned",
+    version: BigInt(n + 3),
+    severity: SEVERITIES[n % SEVERITIES.length] ?? "",
+    category: CATEGORIES[n % CATEGORIES.length] ?? "",
+    ageBand: n % 3 ? "age_18_59" : "under_5",
+    ward: WARDS[n % WARDS.length] ?? "",
+    landmark:
+      n === 1
+        ? "Opposite the old Kawempe Mbogo Muslim Secondary School borehole, behind the welding yard"
+        : "Near the main market gate",
+    hasZone: n % 4 !== 3,
+    zoneCol: 904 + (n % 6),
+    zoneRow: 76 + (n % 5),
+    locationQuality: "landmark",
+    escalated: n < 2,
+    absorbedCount: n === 0 ? 2 : 0,
+    t1: ago((n * 7 + 3) * MIN),
+    ...(n % 5 === 0 ? {} : { t2: ago((n * 7 + 2) * MIN) }),
+  };
+}
+
+function snapshot(s: Scenario) {
+  const incidents = s === "empty" ? [] : Array.from({ length: 14 }, (_, i) => incident(i));
+  return {
+    generatedAt: ago(0),
+    control:
+      s === "suspended"
+        ? { suspended: true, reason: "Gateway fault under investigation", changedAt: ago(HOUR) }
+        : { suspended: false },
+    surge:
+      s === "empty" ? { waiting: 0, available: 12 } : { waiting: 6, available: 3, surge: true },
+    incidents,
+    escalations:
+      s === "empty"
+        ? []
+        : [
+            {
+              incidentId: uuid(0),
+              reference: "100-204-7710",
+              severity: "red",
+              seq: 9n,
+              reasons: ["red_no_acceptance"],
+              oldestAt: ago(4 * MIN),
+              calls: 2,
+            },
+            {
+              incidentId: uuid(1),
+              reference: "101-204-7711",
+              severity: "yellow",
+              seq: 4n,
+              reasons: ["voice_handed_over", "dispatch_stalled"],
+              oldestAt: ago(11 * MIN),
+              calls: 5,
+            },
+          ],
+    taskCounts:
+      s === "empty"
+        ? {}
+        : {
+            unackedEscalations: 2,
+            locationCallbacks: 2,
+            followUpsPending: 3,
+            dsrsOpen: 2,
+            dsrsOverdue: 1,
+            breachesOpen: 1,
+          },
+    tool4Status: "pending",
+    totalActiveCount: incidents.length,
+  } satisfies MessageInitShape<typeof pb.BoardSnapshotSchema>;
+}
+
+const responders = Array.from({ length: 9 }, (_, i) => ({
+  id: uuid(500 + i),
+  role: i % 3 === 2 ? "transporter" : "vht",
+  ward: WARDS[i % WARDS.length] ?? "",
+  stage: `Stage ${i + 1}`,
+  certifiedAt: ago(200 * DAY),
+  certifiedUntil: ahead((i * 40 - 20) * DAY),
+  insuredUntil: ahead((i * 30 + 5) * DAY),
+  kitOk: i !== 3,
+  status: "active",
+  skills: i % 2 ? ["first_aid", "basic_obstetric"] : [],
+  scopeOfPractice: i % 2 ? "basic_first_aid" : "",
+  cadreAffiliation: i % 2 ? "vht" : "",
+  eligibleNow: i % 3 !== 0,
+  gateFailureReason: i % 3 ? "" : "responder: certification expired",
+  onShiftNow: i % 2 === 0,
+}));
+
+type Handler = (body: Record<string, unknown>, s: Scenario) => unknown;
+
+function reply<D extends DescMessage>(
+  schema: D,
+  init: (b: Record<string, unknown>, s: Scenario) => MessageInitShape<D>,
+): Handler {
+  return (body, s) => toJson(schema, create(schema, init(body, s)));
+}
+
+const interval = (count: number, medianSeconds: number, p90Seconds: number) => ({
+  count,
+  medianSeconds,
+  p90Seconds,
+});
+
+const RPC: Record<string, Handler> = {
+  GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s) => ({
+    snapshot: snapshot(s),
+  })),
+  GetIncident: reply(pb.GetIncidentResponseSchema, (b) => {
+    const n = Number(String(b["incidentId"]).slice(-12));
+    return {
+      detail: {
+        incident: { ...incident(n), t3: ago(MIN) },
+        events: [
+          {
+            seq: 1n,
+            type: "incident.opened",
+            recordedAt: ago(9 * MIN),
+            actorKind: "caller",
+            logicVersion: "tool1-placeholder-0.2",
+          },
+          {
+            seq: 2n,
+            type: "incident.classified",
+            recordedAt: ago(8 * MIN),
+            actorKind: "system",
+            logicVersion: "tool1-placeholder-0.2",
+          },
+          {
+            seq: 9n,
+            type: "incident.escalated",
+            recordedAt: ago(4 * MIN),
+            actorKind: "system",
+            payloadJson: '{"reason":"red_no_acceptance","role":"vht"}',
+          },
+          ...([5, 77].includes(n)
+            ? [
+                {
+                  seq: 12n,
+                  type: "incident.merged",
+                  recordedAt: ago(3 * MIN),
+                  actorKind: "system",
+                  payloadJson: JSON.stringify({ into: uuid(0) }),
+                },
+              ]
+            : []),
+          // One merged call is in the loaded queue and one is not.
+          ...(n === 0
+            ? [5, 77].map((member, i) => ({
+                seq: BigInt(10 + i),
+                type: "incident.merge_absorbed",
+                recordedAt: ago((3 - i) * MIN),
+                actorKind: "system",
+                payloadJson: JSON.stringify({ from: uuid(member) }),
+              }))
+            : []),
+        ],
+        alerts: [
+          {
+            id: uuid(900),
+            responderId: uuid(500),
+            role: "vht",
+            ring: 1,
+            wave: 1,
+            outcome: "declined",
+            declineReason: "too_far",
+          },
+          {
+            id: uuid(901),
+            responderId: uuid(501),
+            role: "vht",
+            ring: 2,
+            wave: 1,
+            outcome: "no_response",
+          },
+        ],
+        assignments: [{ role: "vht", responderId: uuid(502), acceptedAt: ago(3 * MIN) }],
+        forwards: [{ facilityId: "fac-mulago-nrh", gazetteerVersion: "g1", sentAt: ago(2 * MIN) }],
+      },
+    };
+  }),
+  ListTasks: reply(pb.ListTasksResponseSchema, (_b, s) =>
+    s === "empty"
+      ? {}
+      : {
+          locationCallbacks: [
+            {
+              incidentId: uuid(1),
+              reference: "101-204-7711",
+              severity: "yellow",
+              t1: ago(12 * MIN),
+            },
+            { incidentId: uuid(3), reference: "103-204-7713", severity: "red", t1: ago(24 * MIN) },
+          ],
+          followUps: [
+            {
+              incidentId: uuid(20),
+              reference: "120-204-7730",
+              consentStatus: "consented",
+              status: "queued",
+              attemptCount: 1,
+            },
+            {
+              incidentId: uuid(21),
+              reference: "121-204-7731",
+              consentStatus: "pending",
+              status: "awaiting_consent",
+              attemptCount: 0,
+              lateContact: true,
+            },
+            {
+              incidentId: uuid(22),
+              reference: "122-204-7732",
+              consentStatus: "guardian_permission",
+              status: "completed",
+              attemptCount: 3,
+            },
+          ],
+          dsrs: [
+            {
+              id: uuid(30),
+              requestType: "access",
+              status: "received",
+              subjectRef: "SUBJ-2026-014",
+              dueAt: ahead(9 * DAY),
+            },
+            {
+              id: uuid(31),
+              requestType: "erasure",
+              status: "in_progress",
+              subjectRef: "SUBJ-2026-009",
+              dueAt: ago(2 * DAY),
+              overdue: true,
+            },
+          ],
+          breaches: [
+            {
+              id: uuid(40),
+              summaryCode: "BR-2026-003",
+              severity: "high",
+              status: "notified_authority",
+              dueImmediate: ago(HOUR),
+              due24h: ahead(23 * HOUR),
+              due48h: ahead(47 * HOUR),
+              due72h: ahead(71 * HOUR),
+              due7d: ahead(7 * DAY),
+              pdpoForm7Ref: "PDPO-F7-2026-03",
+              subjectNoticeDirective: "pending_pdpo",
+            },
+          ],
+          expiringResponders: responders.slice(0, 2),
+        },
+  ),
+  GetGazetteer: reply(pb.GetGazetteerResponseSchema, () => ({
+    version: "placeholder-0.1",
+    status: "placeholder",
+    wards: WARDS.map((nameEn, i) => ({
+      id: `w${i}`,
+      nameEn,
+      centreCol: 904 + i,
+      centreRow: 76 + ((i * 2) % 5),
+    })),
+    facilities: [
+      {
+        id: "f1",
+        nameEn: "Kawempe National Referral Hospital",
+        lat: 0.379,
+        lon: 32.557,
+        zoneCol: 905,
+        zoneRow: 79,
+        forwardingEnabled: true,
+      },
+      {
+        id: "f2",
+        nameEn: "Mulago National Referral Hospital",
+        lat: 0.338,
+        lon: 32.576,
+        zoneCol: 908,
+        zoneRow: 76,
+        forwardingEnabled: false,
+      },
+    ],
+  })),
+  ListResponders: reply(pb.ListRespondersResponseSchema, (_b, s) => ({
+    responders: s === "empty" ? [] : responders,
+  })),
+  GetResponderHistory: reply(pb.GetResponderHistoryResponseSchema, () => ({
+    items: [
+      { alertId: uuid(700), outcome: "no_response", sentAt: ago(DAY) },
+      { alertId: uuid(701), outcome: "declined", declineReason: "too_far", sentAt: ago(2 * DAY) },
+    ],
+  })),
+  ListControlLog: reply(pb.ListControlLogResponseSchema, (_b, s) => ({
+    entries:
+      s === "empty"
+        ? []
+        : [
+            {
+              id: "1",
+              recordedAt: ago(DAY),
+              action: "resumed",
+              reason: "Gateway confirmed healthy",
+              staffId: uuid(1),
+            },
+            {
+              id: "2",
+              recordedAt: ago(DAY + HOUR),
+              action: "suspended",
+              reason: "Aggregator returned duplicate sessions for eleven minutes",
+              staffId: uuid(1),
+            },
+          ],
+  })),
+  ListRevealLog: reply(pb.ListRevealLogResponseSchema, (_b, s) => ({
+    entries:
+      s === "empty"
+        ? []
+        : [
+            {
+              id: "1",
+              incidentId: uuid(1),
+              reference: "101-204-7711",
+              staffId: uuid(1),
+              reason: "callback",
+              revealedAt: ago(HOUR),
+            },
+          ],
+  })),
+  RevealCallerPhone: reply(pb.RevealCallerPhoneResponseSchema, (b) => ({
+    incidentId: String(b["incidentId"]),
+    phoneE164: "+256700000000",
+    revealedAt: ago(0),
+    ttlSeconds: 60,
+  })),
+  GetMoHReport: reply(pb.GetMoHReportResponseSchema, () => ({
+    fiscalYear: "FY2026/27",
+    dhis2Period: "2026July",
+    caseloadTotal: 1284,
+    ambulanceArrivalPct: 11.4,
+    mohSp2BaselinePct: 7,
+    mohSp2Target2030Pct: 30,
+    knownTransportTotal: 640,
+    obstetricIncidents: 412,
+    newbornIncidents: 38,
+    mergedDuplicateCalls: 57,
+    outbreakFlagged: 2,
+    observedOnly: true,
+    callToDispatch: interval(1204, 94, 210),
+    dispatchToAlert: interval(1190, 6.2, 14),
+    dispatchToAccept: interval(1102, 71, 188),
+    dispatchToScene: interval(980, 640, 1410),
+    sceneCare: interval(940, 520, 1180),
+    sceneToFacility: interval(902, 890, 1720),
+    callToFacility: interval(880, 2310, 4020),
+  })),
+  GetFinancingSummary: reply(pb.GetFinancingSummaryResponseSchema, () => ({
+    currency: "UGX",
+    callerFeeUgx: 0n,
+    disclaimer: "M3 arrival corroboration pending",
+    incidentCount: 1284,
+    totalCostUgx: 48_210_500n,
+    totalCostUsd: 13_120.4,
+    costPerIncidentUgx: 37_547n,
+  })),
+};
+
+const OPS = {
+  observed_only: true,
+  modelled_health_impact: false,
+  audit_pipeline_separate: true,
+  console: {
+    rpc_requests: 18422,
+    rpc_errors: 3,
+    http_requests: 20110,
+    http_errors: 5,
+    active_streams: 4,
+    http_inflight: 1,
+  },
+  security: { auth_failures: 2, rate_limited: 0, phone_reveals: 7 },
+};
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".txt": "text/plain",
+  ".pmtiles": "application/octet-stream",
+};
+
+function cookies(req: IncomingMessage): Record<string, string> {
+  return Object.fromEntries(
+    (req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=") as [string, string]),
+  );
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return Buffer.concat(chunks);
+}
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function envelope(flags: number, body: unknown): Buffer {
+  const data = Buffer.from(JSON.stringify(body));
+  const head = Buffer.alloc(5);
+  head.writeUInt8(flags, 0);
+  head.writeUInt32BE(data.length, 1);
+  return Buffer.concat([head, data]);
+}
+
+function session(role: string, s: Scenario, extended: boolean) {
+  const idle = s === "expiring" && !extended ? 90_000 : 30 * MIN;
+  return {
+    authenticated: true,
+    staff_id: uuid(1),
+    role,
+    display_name: "Demo Staff Member",
+    expires_at: new Date(Date.now() + 8 * HOUR).toISOString(),
+    idle_expires_at: new Date(Date.now() + idle).toISOString(),
+    idle_timeout_seconds: (30 * MIN) / 1_000,
+    dev_auth: true,
+    oidc: true,
+  };
+}
+
+const server = createServer(async (req, res) => {
+  res.setHeader("Content-Security-Policy", CSP);
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const jar = cookies(req);
+  const scenario = (jar["mock_scenario"] ?? "busy") as Scenario;
+  const role = jar["mock_role"];
+  // Per browser, so tests that run side by side cannot extend each other's session.
+  const extended = jar["mock_extended"] === "1";
+
+  if (url.pathname === "/auth/session") {
+    return role
+      ? json(res, 200, session(role, scenario, extended))
+      : json(res, 401, { authenticated: false, dev_auth: true, oidc: true });
+  }
+  if (url.pathname === "/auth/dev-login") {
+    const next = String(JSON.parse((await readBody(req)).toString())["role"]);
+    res.setHeader("Set-Cookie", `mock_role=${next}; Path=/; SameSite=Strict`);
+    return json(res, 200, session(next, scenario, extended));
+  }
+  if (url.pathname === "/auth/logout") {
+    res.setHeader("Set-Cookie", "mock_role=; Path=/; Max-Age=0");
+    res.writeHead(204);
+    return res.end();
+  }
+  if (url.pathname === "/api/v1/ops/snapshot") {
+    if (scenario === "down") return json(res, 503, {});
+    return json(res, 200, role === "readonly_observer" ? { ...OPS, security: undefined } : OPS);
+  }
+  if (url.pathname.startsWith("/sauti.v1.ConsoleService/")) {
+    const method = url.pathname.split("/").pop() ?? "";
+    const raw = await readBody(req);
+    if (method === "WatchBoard") {
+      if (scenario === "down")
+        return json(res, 503, { code: "unavailable", message: "stream unavailable" });
+      res.writeHead(200, { "Content-Type": "application/connect+json" });
+      const send = () =>
+        res.write(
+          envelope(
+            0,
+            toJson(
+              pb.WatchBoardResponseSchema,
+              create(pb.WatchBoardResponseSchema, { snapshot: snapshot(scenario) }),
+            ),
+          ),
+        );
+      send();
+      const id = setInterval(send, 5_000);
+      req.socket.on("close", () => clearInterval(id));
+      return;
+    }
+    if (scenario === "down")
+      return json(res, 503, { code: "unavailable", message: "store unavailable" });
+    // As on the server, a call that nobody asked for does not extend the session.
+    if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
+      res.setHeader("Set-Cookie", "mock_extended=1; Path=/");
+    const handler = RPC[method];
+    // Writes answer with an empty message: the UI refetches, tests assert the request.
+    return json(
+      res,
+      200,
+      handler ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario) : {},
+    );
+  }
+
+  if (url.pathname === "/map-style.json") {
+    const background = { id: "bg", type: "background", paint: { "background-color": "#eef2ee" } };
+    return json(res, 200, { version: 8, sources: {}, layers: [background] });
+  }
+
+  const rel = normalize(url.pathname).replace(/^\/+/, "") || "index.html";
+  try {
+    const file = await readFile(join(DIST, rel));
+    res.writeHead(200, { "Content-Type": MIME[extname(rel)] ?? "application/octet-stream" });
+    res.end(file);
+  } catch {
+    res.writeHead(404);
+    res.end();
+  }
+});
+
+server.listen(PORT, "127.0.0.1", () => console.log(`mock console-api on http://127.0.0.1:${PORT}`));

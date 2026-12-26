@@ -1,10 +1,21 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
+import { Check, RefreshCw, TriangleAlert } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import type { BoardSnapshot, EscalationItem, IncidentSummary } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canControlDispatch } from "../lib/auth";
 import { consoleClient } from "../lib/client";
-import { formatElapsed, severityMeta } from "../lib/format";
+import { labelFor, labelList } from "../lib/labels";
+import { SETTLE_MS, useSettled, useStandsStill } from "../lib/useSettled";
+import { Badge, SeverityBadge } from "../ui/Badge";
+import { Button, LinkButton } from "../ui/Button";
+import { type Column, DataTable } from "../ui/DataTable";
+import { Elapsed } from "../ui/Elapsed";
+import { CheckboxField, SelectField, TextField, ToggleGroup } from "../ui/Field";
+import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
+import { Panel } from "../ui/Panel";
+import { Empty } from "../ui/QueryState";
+import { Stat, StatGrid } from "../ui/Stat";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { FacilityMap } from "./FacilityMap";
 import { IncidentDrawer } from "./IncidentDrawer";
 
@@ -16,12 +27,251 @@ interface BoardViewProps {
   onRefresh: () => Promise<void>;
 }
 
-const SEVERITY_FILTERS = ["all", "red", "yellow", "green"] as const;
+const NO_INCIDENTS: IncidentSummary[] = [];
+
+const SEVERITY_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "red", label: "Red" },
+  { value: "yellow", label: "Yellow" },
+  { value: "green", label: "Green" },
+] as const;
+
 const SORT_OPTIONS = [
-  { value: "priority", label: "Severity & T2" },
+  { value: "priority", label: "Severity, then T2" },
   { value: "oldest", label: "Longest elapsed" },
   { value: "newest", label: "Newest first" },
 ] as const;
+
+interface Filters {
+  severity: (typeof SEVERITY_FILTERS)[number]["value"];
+  category: string;
+  escalatedOnly: boolean;
+  search: string;
+  sort: (typeof SORT_OPTIONS)[number]["value"];
+}
+
+const NO_FILTERS: Filters = {
+  severity: "all",
+  category: "all",
+  escalatedOnly: false,
+  search: "",
+  sort: "priority",
+};
+
+function applyFilters(incidents: IncidentSummary[], f: Filters): IncidentSummary[] {
+  const q = f.search.trim().toLowerCase();
+  const list = incidents.filter((i) => {
+    if (f.severity !== "all" && i.severity !== f.severity) return false;
+    if (f.category !== "all" && i.category !== f.category) return false;
+    if (f.escalatedOnly && !i.escalated) return false;
+    if (!q) return true;
+    const text = [i.reference, i.ward, i.landmark, labelFor(i.category), labelFor(i.state)];
+    return text.join(" ").toLowerCase().includes(q);
+  });
+  // The server already orders by severity, then T2.
+  if (f.sort === "priority") return list;
+  const startedAt = (i: IncidentSummary) => Number((i.t2 ?? i.t1)?.seconds ?? 0n);
+  const direction = f.sort === "oldest" ? 1 : -1;
+  return list.sort((a, b) => direction * (startedAt(a) - startedAt(b)));
+}
+
+function queueColumns(onOpen: (id: string) => void): Column<IncidentSummary>[] {
+  return [
+    {
+      header: "Reference",
+      rowHeader: true,
+      selfEvident: true,
+      cell: (i) => (
+        <span className="flex flex-wrap items-center gap-x-2">
+          <LinkButton onClick={() => onOpen(i.id)} className="whitespace-nowrap font-mono">
+            {i.reference}
+          </LinkButton>
+          {i.absorbedCount > 0 ? <Badge>+{i.absorbedCount} merged</Badge> : null}
+        </span>
+      ),
+    },
+    {
+      header: "Severity",
+      selfEvident: true,
+      cell: (i) => <SeverityBadge severity={i.severity} />,
+    },
+    {
+      header: "State",
+      cell: (i) => (
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
+          {labelFor(i.state)}
+          {i.escalated ? <Badge tone="red">Escalated</Badge> : null}
+        </span>
+      ),
+    },
+    {
+      header: "Elapsed",
+      cell: (i) => (
+        <span className="whitespace-nowrap font-semibold">
+          <Elapsed since={i.t2 ?? i.t1} />
+        </span>
+      ),
+    },
+    {
+      header: "Ward / Landmark",
+      wide: true,
+      cell: (i) => (
+        <>
+          {i.ward || "—"}
+          {i.landmark ? <span className="block text-muted">{i.landmark}</span> : null}
+        </>
+      ),
+    },
+    {
+      header: "Category",
+      wide: true,
+      cell: (i) => (
+        <span className="text-muted">
+          {i.category ? labelFor(i.category) : "—"}
+          {i.ageBand ? ` · ${labelFor(i.ageBand)}` : ""}
+        </span>
+      ),
+    },
+  ];
+}
+
+function AcknowledgeButton({
+  reference,
+  busy,
+  onAcknowledge,
+}: {
+  reference: string;
+  busy: boolean;
+  onAcknowledge: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const standsStill = useStandsStill(ref, SETTLE_MS);
+  return (
+    <Button
+      ref={ref}
+      variant="primary"
+      icon={Check}
+      busy={busy}
+      onClick={(e) => {
+        // A key press (detail 0) goes to the focused button, wherever it has moved.
+        if (e.detail === 0 || standsStill()) onAcknowledge();
+      }}
+    >
+      Acknowledge<span className="sr-only"> {reference}</span>
+    </Button>
+  );
+}
+
+function Escalations({
+  items,
+  role,
+  onOpen,
+  onRefresh,
+}: {
+  items: EscalationItem[];
+  role: ConsoleRole | undefined;
+  onOpen: (id: string) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const outcome = useOutcome();
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  // Cards move when one arrives or leaves. A press already on its way must not
+  // acknowledge an escalation that has just slid under the pointer.
+  const settled = useSettled(items.map((i) => `${i.incidentId}-${i.seq}`).join(), SETTLE_MS);
+  const ackMut = useMutation({
+    mutationFn: async (esc: EscalationItem) => {
+      await consoleClient.acknowledgeEscalation({ incidentId: esc.incidentId, seq: esc.seq });
+    },
+    onSuccess: (_data, esc) => {
+      outcome.succeed(`Escalation on ${esc.reference} acknowledged.`);
+      // The pressed button is about to go, and focus would fall to the top of the page.
+      if (groupRef.current?.contains(document.activeElement)) {
+        groupRef.current.focus({ preventScroll: true });
+      }
+      void onRefresh();
+    },
+    onError: (err, esc) => outcome.fail(err, `Acknowledge ${esc.reference}`),
+  });
+
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls
+    <div
+      ref={groupRef}
+      role="group"
+      aria-label="Escalations"
+      tabIndex={-1}
+      className={items.length > 0 || outcome.outcome ? "space-y-4" : "sr-only"}
+    >
+      {items.length > 0 ? (
+        <Panel title={`Unacknowledged escalations (${items.length})`} icon={TriangleAlert} urgent>
+          <ul className="grid gap-2 md:grid-cols-2">
+            {items.map((esc) => (
+              <li
+                key={`${esc.incidentId}-${esc.seq}`}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg bg-red-tint px-3 py-2"
+              >
+                <div className="min-w-0 flex-1 basis-48">
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    <LinkButton onClick={() => onOpen(esc.incidentId)} className="font-mono">
+                      {esc.reference}
+                    </LinkButton>
+                    <SeverityBadge severity={esc.severity} />
+                  </span>
+                  <p className="font-medium text-ink tabular-nums">
+                    {labelList(esc.reasons)}
+                    <span className="block text-muted">
+                      <Elapsed since={esc.oldestAt} /> ago · {esc.calls} calls
+                    </span>
+                  </p>
+                </div>
+                {canControlDispatch(role) ? (
+                  <AcknowledgeButton
+                    reference={esc.reference}
+                    busy={ackMut.isPending || !settled}
+                    onAcknowledge={() => ackMut.mutate(esc)}
+                  />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      {/* Below the cards, so that a result never moves one under the pointer. */}
+      <OutcomeNotice controls={outcome} docked />
+    </div>
+  );
+}
+
+function Summary({ snapshot }: { snapshot: BoardSnapshot | null }) {
+  const active = snapshot?.incidents.filter((i) => i.state !== "closed" && i.state !== "merged");
+  // Before the first snapshot nothing is known, and "0 red" would be a false all-clear.
+  const count = (severity: string) =>
+    active ? active.filter((i) => i.severity === severity).length : null;
+  const partial = snapshot?.truncated ? "in loaded rows" : undefined;
+  const total = snapshot?.truncated ? snapshot.totalActiveCount : active?.length;
+  return (
+    <StatGrid label="Operational summary">
+      <Stat label="Active incidents" value={total ?? null} />
+      <Stat label="Red (immediate)" value={count("red")} tone="red" note={partial} />
+      <Stat label="Yellow (urgent)" value={count("yellow")} tone="yellow" note={partial} />
+      <Stat label="Green (routine)" value={count("green")} tone="green" note={partial} />
+      <Stat label="Responders ready" value={snapshot?.surge?.available ?? null} />
+      <Stat
+        label="Clinical gates"
+        value={
+          snapshot ? (
+            <span className="block text-base font-semibold">
+              Tool 4: {snapshot.tool4Status || "pending"}
+              <span className="block text-muted">
+                Capability forwarding: {snapshot.capabilityAwareForwarding ? "on" : "off"}
+              </span>
+            </span>
+          ) : null
+        }
+      />
+    </StatGrid>
+  );
+}
 
 export function BoardView({
   snapshot,
@@ -30,19 +280,10 @@ export function BoardView({
   onToggleTerminal,
   onRefresh,
 }: BoardViewProps) {
-  const [sevFilter, setSevFilter] = useState<(typeof SEVERITY_FILTERS)[number]>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [escalatedOnly, setEscalatedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<(typeof SORT_OPTIONS)[number]["value"]>("priority");
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [ackErr, setAckErr] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
+  const [refreshing, setRefreshing] = useState(false);
+  const change = (patch: Partial<Filters>) => setFilters((prev) => ({ ...prev, ...patch }));
 
   const gazQuery = useQuery({
     queryKey: ["gazetteer"],
@@ -50,354 +291,152 @@ export function BoardView({
     staleTime: 60_000,
   });
 
-  const ackMut = useMutation({
-    mutationFn: async ({ incidentId, seq }: { incidentId: string; seq: bigint }) => {
-      await consoleClient.acknowledgeEscalation({ incidentId, seq });
-    },
-    onSuccess: () => {
-      setAckErr(null);
-      void onRefresh();
-    },
-    onError: (err) => {
-      setAckErr(err instanceof Error ? err.message : "Failed to acknowledge escalation.");
-    },
-  });
-
-  const incidents = snapshot?.incidents ?? [];
-  const activeIncidents = useMemo(
-    () => incidents.filter((i) => i.state !== "closed" && i.state !== "merged"),
-    [incidents],
-  );
+  const incidents = snapshot?.incidents ?? NO_INCIDENTS;
+  const activeLoaded = incidents.filter((i) => i.state !== "closed" && i.state !== "merged").length;
+  const filtered = useMemo(() => applyFilters(incidents, filters), [incidents, filters]);
+  const columns = useMemo(() => queueColumns(setSelectedId), []);
   const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const i of incidents) {
-      if (i.category) set.add(i.category);
-    }
-    return Array.from(set).sort();
+    const codes = [...new Set(incidents.map((i) => i.category).filter(Boolean))].sort();
+    return [
+      { value: "all", label: "All categories" },
+      ...codes.map((value) => ({ value, label: labelFor(value) })),
+    ];
   }, [incidents]);
   const filtersActive =
-    sevFilter !== "all" || categoryFilter !== "all" || escalatedOnly || searchQuery.trim() !== "";
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = incidents.filter((i) => {
-      if (sevFilter !== "all" && i.severity !== sevFilter) return false;
-      if (categoryFilter !== "all" && i.category !== categoryFilter) return false;
-      if (escalatedOnly && !i.escalated) return false;
-      if (q) {
-        const hay = `${i.reference} ${i.ward} ${i.landmark} ${i.category} ${i.state}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-    if (sortBy === "priority") return list;
-    const tsSec = (i: (typeof list)[number]) => Number((i.t2 ?? i.t1)?.seconds ?? 0n);
-    return [...list].sort((a, b) =>
-      sortBy === "oldest" ? tsSec(a) - tsSec(b) : tsSec(b) - tsSec(a),
-    );
-  }, [incidents, sevFilter, categoryFilter, escalatedOnly, searchQuery, sortBy]);
+    filters.severity !== "all" ||
+    filters.category !== "all" ||
+    filters.escalatedOnly ||
+    filters.search.trim() !== "";
 
-  const counts = useMemo(() => {
-    let red = 0;
-    let yellow = 0;
-    let green = 0;
-    for (const i of activeIncidents) {
-      if (i.severity === "red") red += 1;
-      else if (i.severity === "yellow") yellow += 1;
-      else if (i.severity === "green") green += 1;
-    }
-    return { red, yellow, green };
-  }, [activeIncidents]);
+  const refresh = async () => {
+    setRefreshing(true);
+    await onRefresh();
+    setRefreshing(false);
+  };
 
   return (
-    <div className="min-w-0 space-y-5">
-      <section
-        aria-label="Operational summary"
-        className="grid grid-cols-1 gap-3 min-[24.375rem]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
-      >
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-muted">Active incidents</div>
-          <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-            {snapshot?.truncated && snapshot.totalActiveCount > 0
-              ? snapshot.totalActiveCount
-              : activeIncidents.length}
-          </div>
-        </div>
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-t-red">Red (immediate)</div>
-          <div className="mt-1 text-2xl font-bold text-t-red tabular-nums">{counts.red}</div>
-        </div>
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-t-yellow">Yellow (urgent)</div>
-          <div className="mt-1 text-2xl font-bold text-t-yellow tabular-nums">{counts.yellow}</div>
-        </div>
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-t-green">Green (routine)</div>
-          <div className="mt-1 text-2xl font-bold text-t-green tabular-nums">{counts.green}</div>
-        </div>
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-muted">Responders ready</div>
-          <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-            {snapshot?.surge?.available ?? 0}
-          </div>
-        </div>
-        <div className="console-card min-w-0 rounded-xl border border-line bg-panel">
-          <div className="text-sm font-semibold text-muted">Clinical gates</div>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <span className="rounded-full bg-amber-tint px-2 py-1 text-sm font-bold text-t-yellow">
-              Tool 4: {snapshot?.tool4Status ?? "pending"}
-            </span>
-            <span className="rounded-full bg-canvas px-2 py-1 text-sm font-semibold text-muted">
-              Cap fwd: {snapshot?.capabilityAwareForwarding ? "on" : "off"}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {(snapshot?.escalations.length ?? 0) > 0 ? (
-        <section
-          aria-label="Unacknowledged escalations"
-          className="console-card rounded-xl border border-t-red/30 bg-red-tint/70"
-        >
-          <div className="mb-3 flex items-center gap-2 text-base font-bold text-t-red">
-            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            <span>Unacknowledged escalations ({snapshot?.escalations.length})</span>
-          </div>
-          {ackErr ? (
-            <p role="alert" className="mb-2 text-base font-semibold text-t-red">
-              {ackErr}
-            </p>
-          ) : null}
-          <div className="grid gap-2 md:grid-cols-2">
-            {snapshot?.escalations.map((esc) => (
-              <div
-                key={`${esc.incidentId}-${esc.seq.toString()}`}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-t-red/20 bg-panel px-3 py-3"
-              >
-                <div className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(esc.incidentId)}
-                    className="font-mono text-base font-bold text-ink underline-offset-2 hover:underline tabular-nums"
-                  >
-                    {esc.reference}
-                  </button>
-                  <p className="text-sm font-medium text-muted">
-                    {esc.reasons.join(", ")} · {formatElapsed(esc.oldestAt, nowMs)} ago ·{" "}
-                    {esc.calls} calls
-                  </p>
-                </div>
-                {canControlDispatch(role) ? (
-                  <button
-                    type="button"
-                    disabled={ackMut.isPending}
-                    onClick={() => ackMut.mutate({ incidentId: esc.incidentId, seq: esc.seq })}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-brand px-3 py-2 text-base font-bold text-lime disabled:opacity-50"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    Acknowledge
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
+    <div className="min-w-0 space-y-4">
+      <Escalations
+        items={snapshot?.escalations ?? []}
+        role={role}
+        onOpen={setSelectedId}
+        onRefresh={onRefresh}
+      />
+      <Summary snapshot={snapshot} />
 
       {snapshot?.truncated ? (
-        <div
-          role="status"
-          className="rounded-xl border border-t-yellow/30 bg-amber-tint px-4 py-3 text-base font-semibold text-t-yellow"
-        >
-          Queue truncated to first {incidents.length} records ({snapshot.totalActiveCount} active
-          incidents total).{" "}
-          {snapshot.totalActiveCount > activeIncidents.length
-            ? "Additional active incidents are omitted from this view"
-            : "Additional historical records are omitted from this view"}
-          ; local search and filters only narrow the loaded subset.
+        <div role="status">
+          <Notice tone="warning">
+            Queue truncated to first {incidents.length} records ({snapshot.totalActiveCount} active
+            incidents total).{" "}
+            {snapshot.totalActiveCount > activeLoaded
+              ? "Additional active incidents are omitted from this view."
+              : "Additional historical records are omitted from this view."}{" "}
+            Search and filters only narrow the records loaded here.
+          </Notice>
         </div>
       ) : null}
 
-      <div className="grid min-w-0 gap-5">
-        <section
-          aria-label="Incident queue"
-          className="min-w-0 overflow-hidden rounded-xl border border-line bg-panel"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-            <fieldset
-              className="flex flex-wrap items-center gap-1.5 border-0 p-0"
-              aria-label="Filter by severity"
-            >
-              {SEVERITY_FILTERS.map((f) => {
-                const active = sevFilter === f;
-                return (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setSevFilter(f)}
-                    aria-pressed={active}
-                    className={`rounded-full border px-3 py-2 text-sm font-bold uppercase tracking-wide transition-colors ${
-                      active
-                        ? "border-brand bg-brand text-lime"
-                        : "border-line bg-canvas text-muted hover:text-ink"
-                    }`}
-                  >
-                    {f}
-                  </button>
-                );
-              })}
-            </fieldset>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ref, ward, landmark…"
-                aria-label="Search incidents"
-                className="w-full min-w-[10rem] rounded-lg border border-line-strong bg-canvas px-3 py-2 text-base text-ink sm:w-56"
-              />
-              <select
-                aria-label="Filter by category"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="rounded-lg border border-line-strong bg-canvas px-3 py-2 text-base font-semibold text-ink"
-              >
-                <option value="all">All categories</option>
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Sort incidents"
-                value={sortBy}
-                onChange={(e) =>
-                  setSortBy(e.target.value as (typeof SORT_OPTIONS)[number]["value"])
-                }
-                className="rounded-lg border border-line-strong bg-canvas px-3 py-2 text-base font-semibold text-ink"
-              >
-                {SORT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              <label className="inline-flex items-center gap-2 text-base font-medium text-muted">
-                <input
-                  type="checkbox"
-                  checked={escalatedOnly}
-                  onChange={(e) => setEscalatedOnly(e.target.checked)}
-                />
-                Escalated
-              </label>
-              <label className="inline-flex items-center gap-2 text-base font-medium text-muted">
-                <input
-                  type="checkbox"
-                  checked={includeTerminal}
-                  onChange={(e) => onToggleTerminal(e.target.checked)}
-                />
-                Show closed
-              </label>
-              <button
-                type="button"
-                onClick={() => void onRefresh()}
-                className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-panel px-3 py-2 text-base font-semibold text-ink hover:bg-canvas"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Refresh
-              </button>
-            </div>
+      <Panel
+        title="Incident queue"
+        aside={
+          <Button icon={RefreshCw} busy={refreshing} onClick={() => void refresh()}>
+            Refresh
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-3 pb-3 lg:flex-row lg:flex-wrap lg:items-center">
+          <ToggleGroup
+            label="Filter by severity"
+            options={SEVERITY_FILTERS}
+            value={filters.severity}
+            onChange={(severity) => change({ severity })}
+          />
+          <TextField
+            type="search"
+            label="Search incidents"
+            hideLabel
+            placeholder="Search ref, ward, landmark…"
+            value={filters.search}
+            onChange={(e) => change({ search: e.target.value })}
+            className="lg:w-64"
+          />
+          <div className="grid grid-cols-2 gap-3 lg:flex">
+            <SelectField
+              label="Filter by category"
+              hideLabel
+              options={categories}
+              value={filters.category}
+              onChange={(category) => change({ category })}
+            />
+            <SelectField
+              label="Sort incidents"
+              hideLabel
+              options={SORT_OPTIONS}
+              value={filters.sort}
+              onChange={(sort) => change({ sort })}
+            />
           </div>
+          <div className="flex flex-wrap gap-x-5">
+            <CheckboxField
+              label="Escalated"
+              checked={filters.escalatedOnly}
+              onChange={(e) => change({ escalatedOnly: e.target.checked })}
+            />
+            <CheckboxField
+              label="Show closed"
+              checked={includeTerminal}
+              onChange={(e) => onToggleTerminal(e.target.checked)}
+            />
+          </div>
+          <p role="status" className="text-muted tabular-nums lg:ml-auto">
+            {snapshot && filtersActive ? `Showing ${filtered.length} of ${incidents.length}` : ""}
+          </p>
+        </div>
 
-          {snapshot == null ? (
-            <p className="px-4 py-10 text-center text-base text-muted">Loading incident queue…</p>
-          ) : filtered.length === 0 ? (
-            <p className="px-4 py-10 text-center text-base text-muted">
-              {incidents.length === 0 && !filtersActive
-                ? "No incidents yet."
-                : "No incidents match the current filter."}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[42rem] text-left text-base">
-                <thead className="border-b border-line bg-canvas/70 text-sm font-semibold text-muted">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Reference</th>
-                    <th className="px-3 py-3 font-semibold">Severity</th>
-                    <th className="px-3 py-3 font-semibold">State</th>
-                    <th className="px-3 py-3 font-semibold">Category</th>
-                    <th className="px-3 py-3 font-semibold">Ward / Landmark</th>
-                    <th className="px-3 py-3 font-semibold">Elapsed</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {filtered.map((inc) => {
-                    const meta = severityMeta(inc.severity);
-                    return (
-                      <tr key={inc.id} className="transition-colors hover:bg-lime-tint/35">
-                        <td className="px-4 py-3 font-mono font-bold tabular-nums">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedId(inc.id)}
-                            className="text-ink underline-offset-2 hover:underline"
-                          >
-                            {inc.reference}
-                          </button>
-                          {inc.absorbedCount > 0 ? (
-                            <span className="ml-1.5 rounded bg-canvas px-1.5 py-0.5 text-sm font-semibold text-muted">
-                              +{inc.absorbedCount}
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-3">
-                          <span
-                            className={`inline-block rounded-full border px-2 py-1 text-sm font-bold ${meta.className}`}
-                          >
-                            {meta.label}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-base font-medium text-ink">
-                          {inc.state}
-                          {inc.escalated ? (
-                            <span className="ml-1.5 text-t-red font-bold">Escalated</span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-3 text-base text-muted">
-                          {inc.category || "—"}
-                          {inc.ageBand ? ` · ${inc.ageBand}` : ""}
-                        </td>
-                        <td className="px-3 py-3 text-base text-ink">
-                          {inc.ward || "—"}
-                          {inc.landmark ? (
-                            <span className="block text-muted">{inc.landmark}</span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 py-3 text-base font-semibold text-ink tabular-nums">
-                          {formatElapsed(inc.t2 ?? inc.t1, nowMs)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+        {snapshot === null ? (
+          <Empty>
+            Waiting for the incident queue. Nothing has been received yet, so do not read this as an
+            empty queue.
+          </Empty>
+        ) : filtered.length > 0 ? (
+          <DataTable
+            caption="Incident queue"
+            columns={columns}
+            rows={filtered}
+            rowKey={(i) => i.id}
+          />
+        ) : filtersActive ? (
+          <Empty>
+            <p>No incidents match the current filter.</p>
+            <Button onClick={() => setFilters(NO_FILTERS)} className="mt-3">
+              Clear filters
+            </Button>
+          </Empty>
+        ) : (
+          <Empty>No incidents yet. New reports appear here as soon as they are triaged.</Empty>
+        )}
+      </Panel>
 
+      <ErrorBoundary name="Zone map">
         <FacilityMap
           gazetteer={gazQuery.data}
+          gazetteerFailed={gazQuery.isError}
           incidents={filtered}
-          onSelectIncident={(id) => setSelectedId(id)}
+          onSelectIncident={setSelectedId}
         />
-      </div>
+      </ErrorBoundary>
 
-      <IncidentDrawer
-        incidentId={selectedId}
-        role={role}
-        onClose={() => setSelectedId(null)}
-        onMutated={() => void onRefresh()}
-      />
+      {selectedId ? (
+        <IncidentDrawer
+          key={selectedId}
+          incidentId={selectedId}
+          role={role}
+          incidents={incidents}
+          onClose={() => setSelectedId(null)}
+          onMutated={() => void onRefresh()}
+        />
+      ) : null}
     </div>
   );
 }

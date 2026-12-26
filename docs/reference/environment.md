@@ -48,7 +48,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_CONSOLE_ALLOWED_ORIGINS` | console-api | comma-separated CSRF/Origin allowlist beyond same-origin `Host` | — |
 | `SAUTI_CONSOLE_TILE_ORIGIN` | console-api | optional self-hosted PMTiles/tile origin added to CSP `connect-src` | — |
 | `SAUTI_TRUSTED_PROXY_CIDRS` | console-api | comma-separated CIDR/IP list of reverse proxies trusted to supply `X-Forwarded-For` and `X-Forwarded-Proto` | — |
-| `SAUTI_SESSION_IDLE_TIMEOUT` | console-api | sliding idle timeout for coordinator sessions (Go duration; passive `WatchBoard` checks do not extend it) | `30m` |
+| `SAUTI_SESSION_IDLE_TIMEOUT` | console-api | sliding idle timeout for coordinator sessions (Go duration; passive `WatchBoard` checks and calls marked `Sauti-Unattended` do not extend it) | `30m` |
 | `SAUTI_STEP_UP_MAX_AGE` | console-api | RFC 9470 max `auth_time` age for `RevealCallerPhone` and `SuspendDispatch` (Go duration; `0` disables in dev/test) | `15m` |
 | `SAUTI_OIDC_ISSUER` | console-api | OIDC issuer URL (`https://` required in production; loopback and `.local` lab hosts refused) | — |
 | `SAUTI_OIDC_CLIENT_ID` | console-api | OIDC client identifier | — |

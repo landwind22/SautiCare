@@ -15,7 +15,11 @@ export interface AuthSession {
   display_name?: string | undefined;
   expires_at?: string | undefined;
   idle_expires_at?: string | undefined;
+  /** How long a session lasts without activity. */
+  idle_timeout_seconds?: number | undefined;
   auth_time?: string | undefined;
+  /** How far this device's clock is ahead of the server's. */
+  clock_ahead_ms?: number | undefined;
   dev_auth: boolean;
   oidc: boolean;
 }
@@ -80,11 +84,17 @@ export function canViewBreaches(role: ConsoleRole | undefined): boolean {
   return role === "coordinator" || role === "dpo" || role === "medical_director";
 }
 
+const SESSION_CHECK_TIMEOUT_MS = 15_000;
+
 export async function fetchSession(): Promise<AuthSession> {
   const res = await fetch("/auth/session", {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
+    // A request that hangs would also hold back the next check and its warning.
+    signal: AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS),
   });
+  // Only an answer about the session can end it. A server fault says nothing about it.
+  if (res.status >= 500) throw new Error(`Session check failed (${res.status})`);
   const data = (await res.json()) as Partial<AuthSession>;
   if (!res.ok || !data.authenticated) {
     return { authenticated: false, ...sessionFlags(data) };
@@ -96,7 +106,9 @@ export async function fetchSession(): Promise<AuthSession> {
     display_name: data.display_name,
     expires_at: data.expires_at,
     idle_expires_at: data.idle_expires_at,
+    idle_timeout_seconds: data.idle_timeout_seconds,
     auth_time: data.auth_time,
+    clock_ahead_ms: Date.now() - Date.parse(res.headers.get("Date") ?? "") || 0,
     ...sessionFlags(data),
   };
 }

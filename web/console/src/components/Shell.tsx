@@ -2,21 +2,34 @@ import {
   Activity,
   BarChart3,
   ClipboardCheck,
+  Clock,
   Gauge,
   LogOut,
+  type LucideIcon,
+  Monitor,
+  Moon,
   RefreshCw,
   ShieldCheck,
+  Sun,
   Users,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
-import { type AuthSession, canViewStudyReports, ROLE_LABELS } from "../lib/auth";
-import { formatEAT } from "../lib/format";
-import type { StreamStatus } from "../lib/stream";
+import type { BoardSnapshot, EscalationItem } from "../gen/sauti/v1/console_pb";
+import { type AuthSession, ROLE_LABELS } from "../lib/auth";
+import { playChime } from "../lib/chime";
+import { formatEAT, formatEATClock } from "../lib/format";
+import { labelInline } from "../lib/labels";
+import type { SessionWarning } from "../lib/session";
+import { STREAM_LABELS, type StreamStatus } from "../lib/stream";
+import { type ConsoleTab, TAB_LABELS, tabHref, tabsForRole } from "../lib/tabs";
+import { THEME_CHOICES, type ThemeChoice, useTheme } from "../lib/theme";
+import { useNow } from "../lib/useNow";
+import { Button, buttonClass, IconButton } from "../ui/Button";
+import { DialogAlerts } from "../ui/Dialog";
 
-export type ConsoleTab = "board" | "tasks" | "responders" | "audit" | "ops" | "reports";
+const STALE_AFTER_SEC = 30;
 
 interface ShellProps {
   session: AuthSession;
@@ -25,48 +38,198 @@ interface ShellProps {
   lastReceivedMs: number | null;
   onRefresh: () => void;
   activeTab: ConsoleTab;
-  onSelectTab: (tab: ConsoleTab) => void;
   onLogout: () => void;
+  sessionWarning: SessionWarning | null;
+  onExtendSession: () => Promise<void>;
   children: ReactNode;
 }
 
-const STREAM_BADGE: Record<StreamStatus, { label: string; dot: string }> = {
-  live: { label: "Live stream", dot: "bg-t-green" },
-  connecting: { label: "Connecting", dot: "bg-t-pending" },
-  reconnecting: { label: "Reconnecting", dot: "bg-t-yellow" },
-  error: { label: "Fallback poll", dot: "bg-t-red" },
+const STREAM_DOTS: Record<StreamStatus, string> = {
+  live: "bg-t-green",
+  connecting: "bg-t-pending",
+  reconnecting: "bg-t-yellow",
+  error: "bg-t-red",
 };
 
-function playAlertChime(): void {
-  const AudioCtx = window.AudioContext;
-  if (typeof AudioCtx !== "function") return;
-  const ctx = new AudioCtx();
-  if (ctx.state === "suspended") {
-    void ctx.close();
-    return;
+const TAB_ICONS: Record<ConsoleTab, LucideIcon> = {
+  board: Activity,
+  tasks: ClipboardCheck,
+  responders: Users,
+  audit: ShieldCheck,
+  ops: Gauge,
+  reports: BarChart3,
+};
+
+const THEME_ICONS: Record<ThemeChoice, LucideIcon> = { system: Monitor, light: Sun, dark: Moon };
+
+function tabBadges(
+  snapshot: BoardSnapshot | null,
+): Partial<Record<ConsoleTab, { count: number; urgent: boolean }>> {
+  const c = snapshot?.taskCounts;
+  return {
+    board: {
+      count: snapshot?.totalActiveCount || snapshot?.incidents.length || 0,
+      urgent: false,
+    },
+    tasks: {
+      count:
+        (c?.unackedEscalations ?? 0) +
+        (c?.locationCallbacks ?? 0) +
+        (c?.followUpsPending ?? 0) +
+        (c?.dsrsOpen ?? 0) +
+        (c?.breachesOpen ?? 0),
+      urgent:
+        (c?.unackedEscalations ?? 0) > 0 ||
+        (c?.locationCallbacks ?? 0) > 0 ||
+        (c?.dsrsOverdue ?? 0) > 0 ||
+        (c?.breachesOpen ?? 0) > 0,
+    },
+  };
+}
+
+function ThemeButton() {
+  const [choice, choose] = useTheme();
+  const next =
+    THEME_CHOICES[(THEME_CHOICES.indexOf(choice) + 1) % THEME_CHOICES.length] ?? "system";
+  return (
+    <IconButton
+      variant="secondary"
+      icon={THEME_ICONS[choice]}
+      label={`Theme: ${choice}. Switch to ${next}`}
+      onClick={() => choose(next)}
+    />
+  );
+}
+
+/**
+ * The words that a screen reader announces stay fixed. The age sits outside the live
+ * region, or every tick would interrupt with the whole alert again.
+ */
+function StaleBar({
+  lastReceivedMs,
+  streamStatus,
+  onRefresh,
+}: Pick<ShellProps, "lastReceivedMs" | "streamStatus" | "onRefresh">) {
+  const now = useNow(5_000);
+  const age = lastReceivedMs ? Math.max(0, Math.floor((now - lastReceivedMs) / 1000)) : 0;
+  const stale = streamStatus === "error" || (lastReceivedMs !== null && age >= STALE_AFTER_SEC);
+  return (
+    <>
+      <div role="alert" className="sr-only">
+        {stale
+          ? "Live stream unavailable. Board data may be stale. Core USSD and voice dispatch continues unaffected."
+          : ""}
+      </div>
+      {stale ? (
+        <div className="console-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-t-red bg-red-tint py-2 font-semibold text-t-red">
+          <p className="tabular-nums">
+            Live stream unavailable: board data may be stale
+            {lastReceivedMs ? ` (last synced ${age}s ago)` : ""}. Core USSD/voice dispatch continues
+            unaffected.
+          </p>
+          <Button variant="danger" icon={RefreshCw} onClick={onRefresh}>
+            Reconnect now
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function sessionWarningText({ endsAt, extendable, cutOffAt }: SessionWarning): string {
+  const end = formatEATClock(endsAt);
+  if (!extendable) {
+    return `Your session ends at ${end}. Finish what you are doing, then sign in again.`;
   }
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(880, ctx.currentTime);
-  osc.frequency.setValueAtTime(660, ctx.currentTime + 0.14);
-  gain.gain.setValueAtTime(0.08, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  let closed = false;
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    void ctx.close();
+  if (cutOffAt) {
+    return `Your idle time runs out at ${end}, but the console cannot reach the server to check. If it still cannot by ${formatEATClock(cutOffAt)}, it signs you out.`;
+  }
+  return `You will be signed out at ${end} because the console has been idle. Watching the board does not count as activity.`;
+}
+
+function SessionBar({
+  warning,
+  onExtend,
+}: {
+  warning: SessionWarning;
+  onExtend: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const extend = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await onExtend();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
   };
-  const fallback = window.setTimeout(cleanup, 600);
-  osc.onended = () => {
-    window.clearTimeout(fallback);
-    cleanup();
-  };
-  osc.start();
-  osc.stop(ctx.currentTime + 0.32);
+  return (
+    <div
+      role="alert"
+      className="console-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-t-yellow bg-amber-tint py-2 font-semibold text-t-yellow"
+    >
+      <p className="flex items-start gap-2">
+        <Clock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+        <span>
+          {sessionWarningText(warning)}
+          {failed ? " The console could not reach the server. Try again." : ""}
+        </span>
+      </p>
+      {warning.extendable ? (
+        <Button variant="primary" busy={busy} onClick={() => void extend()}>
+          Stay signed in
+        </Button>
+      ) : (
+        <a href="/auth/login?step_up=1" className={buttonClass("primary")}>
+          Sign in again
+        </a>
+      )}
+    </div>
+  );
+}
+
+const keyOf = (e: EscalationItem) => `${e.incidentId}:${e.seq}`;
+
+function newEscalationText(items: readonly EscalationItem[]): string {
+  const first = items[0];
+  if (!first) return "";
+  const detail = `incident ${first.reference}: ${first.reasons.map(labelInline).join(", ")}`;
+  return items.length > 1
+    ? `${items.length} new escalations. One is ${detail}.`
+    : `New escalation on ${detail}.`;
+}
+
+/**
+ * Announces and chimes for new escalations, whichever section is open. `waiting` holds
+ * all that arrived while staff were watching and that nobody has acknowledged, newest first.
+ */
+function useEscalationAlerts(
+  snapshot: BoardSnapshot | null,
+  soundEnabled: boolean,
+): { latest: readonly EscalationItem[]; waiting: readonly EscalationItem[] } {
+  const [latest, setLatest] = useState<readonly EscalationItem[]>([]);
+  const [arrivedKeys, setArrivedKeys] = useState<readonly string[]>([]);
+  const seenRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    const seen = seenRef.current;
+    seenRef.current = new Set(snapshot.escalations.map(keyOf));
+    if (seen === null) return;
+    const arrived = snapshot.escalations.filter((e) => !seen.has(keyOf(e)));
+    if (arrived.length === 0) return;
+    setLatest(arrived);
+    setArrivedKeys((keys) => [...arrived.map(keyOf), ...keys]);
+    if (soundEnabled) playChime();
+  }, [snapshot, soundEnabled]);
+
+  const escalations = snapshot?.escalations ?? [];
+  const waiting = arrivedKeys.flatMap((key) => escalations.filter((e) => keyOf(e) === key));
+  return { latest, waiting };
 }
 
 export function Shell({
@@ -76,249 +239,200 @@ export function Shell({
   lastReceivedMs,
   onRefresh,
   activeTab,
-  onSelectTab,
   onLogout,
+  sessionWarning,
+  onExtendSession,
   children,
 }: ShellProps) {
   const [soundEnabled, setSoundEnabled] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const seenEscKeysRef = useRef<Set<string> | null>(null);
+  const { latest, waiting } = useEscalationAlerts(snapshot, soundEnabled);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const activeLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const shownTabRef = useRef(activeTab);
+
+  const unacked = snapshot?.escalations.length ?? 0;
+  const title = TAB_LABELS[activeTab];
+  useEffect(() => {
+    document.title = `${unacked > 0 ? `(${unacked}) ` : ""}${title} · Sauti Dispatch`;
+  }, [unacked, title]);
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 5_000);
-    return () => clearInterval(id);
-  }, []);
+    activeLinkRef.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+    if (shownTabRef.current === activeTab) return;
+    shownTabRef.current = activeTab;
+    window.scrollTo?.(0, 0);
+    mainRef.current?.focus({ preventScroll: true });
+  }, [activeTab]);
 
-  useEffect(() => {
-    const escalations = snapshot?.escalations ?? [];
-    const currentKeys = new Set(escalations.map((e) => `${e.incidentId}:${e.seq.toString()}`));
-    if (seenEscKeysRef.current === null) {
-      seenEscKeysRef.current = currentKeys;
-      return;
-    }
-    const newlyArrived = escalations.filter(
-      (e) => !seenEscKeysRef.current?.has(`${e.incidentId}:${e.seq.toString()}`),
-    );
-    seenEscKeysRef.current = currentKeys;
-    if (newlyArrived.length > 0) {
-      const first = newlyArrived[0];
-      if (first) {
-        const prefix =
-          newlyArrived.length > 1
-            ? `${newlyArrived.length} new escalations (latest: `
-            : "New escalation on ";
-        const suffix = newlyArrived.length > 1 ? ")." : ".";
-        setAnnouncement(
-          `${prefix}incident ${first.reference}: ${first.reasons.join(", ")}${suffix}`,
-        );
-      }
-      if (soundEnabled) playAlertChime();
-    }
-  }, [snapshot?.escalations, soundEnabled]);
-
-  const counts = snapshot?.taskCounts;
-  const openTasks =
-    (counts?.unackedEscalations ?? 0) +
-    (counts?.locationCallbacks ?? 0) +
-    (counts?.followUpsPending ?? 0) +
-    (counts?.dsrsOpen ?? 0) +
-    (counts?.breachesOpen ?? 0);
-
-  const allTabs: Array<{
-    id: ConsoleTab;
-    label: string;
-    icon: typeof Activity;
-    badge?: number | undefined;
-    urgent?: boolean | undefined;
-  }> = [
-    {
-      id: "board",
-      label: "Live Board",
-      icon: Activity,
-      badge: snapshot?.totalActiveCount || snapshot?.incidents.length || 0,
-    },
-    {
-      id: "tasks",
-      label: "Tasks & Tool 4",
-      icon: ClipboardCheck,
-      badge: openTasks,
-      urgent:
-        (counts?.unackedEscalations ?? 0) > 0 ||
-        (counts?.locationCallbacks ?? 0) > 0 ||
-        (counts?.dsrsOverdue ?? 0) > 0 ||
-        (counts?.breachesOpen ?? 0) > 0,
-    },
-    { id: "responders", label: "Responders", icon: Users },
-    { id: "audit", label: "Audit & Control", icon: ShieldCheck },
-    { id: "ops", label: "Reliability", icon: Gauge },
-    { id: "reports", label: "MoH & Financing", icon: BarChart3 },
-  ];
-  const tabs = allTabs.filter((tab) => tab.id !== "reports" || canViewStudyReports(session.role));
-
-  const badge = STREAM_BADGE[streamStatus];
   const suspended = Boolean(snapshot?.control?.suspended);
+  const urgentBar =
+    "console-gutter border-b border-t-red bg-red-tint py-2 font-semibold text-t-red";
+  const sessionBar = sessionWarning ? (
+    <SessionBar warning={sessionWarning} onExtend={onExtendSession} />
+  ) : null;
+  const standingAlerts = (
+    <>
+      <StaleBar lastReceivedMs={lastReceivedMs} streamStatus={streamStatus} onRefresh={onRefresh} />
+      {suspended ? (
+        <div role="alert" className={urgentBar}>
+          Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}
+        </div>
+      ) : null}
+      {sessionBar}
+    </>
+  );
+  const allAlerts = (
+    <div className="no-print">
+      <div aria-live="assertive" aria-atomic="true">
+        {waiting[0] ? (
+          <p key={keyOf(waiting[0])} className={urgentBar}>
+            {newEscalationText(waiting)}
+          </p>
+        ) : null}
+      </div>
+      {standingAlerts}
+    </div>
+  );
+
+  const badges = tabBadges(snapshot);
   const surge = Boolean(snapshot?.surge?.surge);
-  const staleSec = lastReceivedMs ? Math.max(0, Math.floor((nowMs - lastReceivedMs) / 1000)) : 0;
-  const isStale = lastReceivedMs !== null && staleSec >= 30;
+  const role = session.role ? ROLE_LABELS[session.role] : "Unknown role";
 
   return (
-    <div className="min-h-screen min-w-0 bg-canvas text-ink">
-      <a href="#main" className="skip-link">
+    <div className="min-h-dvh min-w-0 bg-canvas text-ink">
+      {/* biome-ignore lint/a11y/useValidAnchor: a skip link navigates within the page */}
+      <a
+        href="#main"
+        className="skip-link"
+        onClick={(e) => {
+          // The address holds the section, so the jump must not replace it.
+          e.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
         Skip to workspace
       </a>
 
       <div aria-live="assertive" aria-atomic="true" className="sr-only">
-        {announcement}
+        {/* A new key replaces the node, so the same words are announced again. */}
+        {latest[0] ? <p key={keyOf(latest[0])}>{newEscalationText(latest)}</p> : null}
       </div>
 
-      {isStale || streamStatus === "error" ? (
-        <div
-          role="alert"
-          className="console-gutter flex flex-wrap items-center justify-between gap-3 border-b border-t-red/30 bg-red-tint py-3 text-base font-semibold text-t-red"
-        >
-          <span>
-            Live stream unavailable — board data may be stale
-            {lastReceivedMs ? ` (last synced ${staleSec}s ago)` : ""}. Core USSD/voice dispatch
-            continues unaffected.
-          </span>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center gap-2 rounded-md border border-t-red/40 bg-panel px-3 py-2 text-base font-bold text-t-red hover:bg-t-red hover:text-white"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Reconnect now
-          </button>
-        </div>
-      ) : null}
-
-      {suspended ? (
-        <div
-          role="alert"
-          className="console-gutter border-b border-t-red/30 bg-red-tint py-3 text-base font-semibold text-t-red"
-        >
-          Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}
-        </div>
-      ) : null}
+      <div className="alert-bar no-print">{standingAlerts}</div>
 
       {!suspended && surge ? (
         <div
           role="status"
-          className="console-gutter border-b border-t-yellow/30 bg-amber-tint py-3 text-base font-semibold text-t-yellow"
+          className="console-gutter border-b border-t-yellow/50 bg-amber-tint py-2 font-semibold text-t-yellow"
         >
-          Surge active — {snapshot?.surge?.waiting ?? 0} waiting incidents,{" "}
+          Surge active: {snapshot?.surge?.waiting ?? 0} waiting incidents,{" "}
           {snapshot?.surge?.available ?? 0} available responders. Queue ordered by severity then T2.
         </div>
       ) : null}
 
-      <header className="border-b border-line bg-panel">
-        <div className="console-gutter mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 py-3">
+      <header className="no-print border-b border-line bg-panel">
+        <div className="console-gutter mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2">
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-brand text-sm font-bold text-lime"
+              className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line bg-brand font-bold text-lime sm:inline-flex"
               aria-hidden="true"
             >
               SD
             </span>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-lg font-bold text-ink">Sauti Dispatch</span>
-                <span className="text-sm font-semibold text-muted">Coordinator Console</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-muted tabular-nums">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className={`h-2 w-2 rounded-full ${badge.dot}`} aria-hidden="true" />
-                  {badge.label}
+              <p className="truncate text-lg font-bold text-ink">
+                Sauti Dispatch
+                <span className="ml-2 hidden text-base font-semibold text-muted lg:inline">
+                  Coordinator Console
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>{formatEAT(snapshot?.generatedAt)}</span>
-              </div>
+              </p>
+              <p className="flex flex-wrap items-center gap-x-1.5 text-muted tabular-nums">
+                <span
+                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${STREAM_DOTS[streamStatus]}`}
+                  aria-hidden="true"
+                />
+                <span className="whitespace-nowrap">{STREAM_LABELS[streamStatus]}</span>
+                <span>
+                  <span aria-hidden="true" className="hidden sm:inline">
+                    ·{" "}
+                  </span>
+                  {formatEAT(snapshot?.generatedAt)}
+                </span>
+              </p>
             </div>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((v) => !v)}
-              aria-pressed={soundEnabled}
-              title={
-                soundEnabled ? "Mute escalation chime" : "Enable audible chime for new escalations"
-              }
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-base font-semibold transition-colors ${
-                soundEnabled
-                  ? "border-brand bg-lime-tint text-ink"
-                  : "border-line-strong bg-panel text-muted hover:text-ink"
-              }`}
-            >
-              {soundEnabled ? (
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <VolumeX className="h-4 w-4" aria-hidden="true" />
-              )}
-              <span>{soundEnabled ? "Chime on" : "Chime off"}</span>
-            </button>
-
-            <div className="min-w-0 text-right">
-              <div className="text-base font-semibold text-ink">
-                {session.display_name || "Staff"}
-              </div>
-              <div className="text-sm font-medium text-muted">
-                {session.role ? ROLE_LABELS[session.role] : "Unknown role"}
-              </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="min-w-0 max-w-56 flex-1 basis-32 md:flex-none md:text-right">
+              <p className="truncate font-semibold text-ink">{session.display_name || "Staff"}</p>
+              <p className="truncate text-muted">{role}</p>
             </div>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-panel px-3 py-2 text-base font-semibold text-ink transition-colors hover:bg-canvas"
+            <Button
+              title={soundEnabled ? "Mute the escalation chime" : "Chime on every new escalation"}
+              // Turning it on sounds it once, so staff know this device can be heard.
+              onClick={() => setSoundEnabled(soundEnabled ? false : playChime())}
+              className={`min-w-11 ${soundEnabled ? "bg-lime-tint" : ""}`}
+              icon={soundEnabled ? Volume2 : VolumeX}
             >
-              <LogOut className="h-4 w-4" aria-hidden="true" />
-              Sign out
-            </button>
+              <span className="sr-only sm:not-sr-only">
+                {soundEnabled ? "Chime on" : "Chime off"}
+              </span>
+            </Button>
+            <ThemeButton />
+            <Button icon={LogOut} onClick={onLogout} className="min-w-11">
+              <span className="sr-only sm:not-sr-only">Sign out</span>
+            </Button>
           </div>
         </div>
 
         <nav aria-label="Console sections" className="console-gutter mx-auto max-w-[1440px]">
-          <div className="flex flex-wrap gap-1">
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
+          <div className="nav-strip">
+            {tabsForRole(session.role).map((tab) => {
+              const Icon = TAB_ICONS[tab];
+              const active = activeTab === tab;
+              const badge = badges[tab];
               return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onSelectTab(tab.id)}
+                <a
+                  key={tab}
+                  ref={active ? activeLinkRef : undefined}
+                  href={tabHref(tab)}
                   aria-current={active ? "page" : undefined}
-                  className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-base font-semibold transition-colors ${
+                  // A browser leaves a half-visible link where it is; bring all of it in.
+                  onFocus={(e) =>
+                    e.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+                  }
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-2 border-b-[3px] px-3 py-2 font-semibold -outline-offset-2 transition-colors ${
                     active
-                      ? "border-brand text-ink"
+                      ? "border-primary text-ink"
                       : "border-transparent text-muted hover:border-line-strong hover:text-ink"
                   }`}
                 >
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  {typeof tab.badge === "number" && tab.badge > 0 ? (
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {TAB_LABELS[tab]}
+                  {badge && badge.count > 0 ? (
                     <span
-                      className={`rounded-full px-2 py-0.5 text-sm font-bold tabular-nums ${
-                        tab.urgent
-                          ? "bg-red-tint text-t-red"
-                          : active
-                            ? "bg-lime text-brand"
-                            : "bg-canvas text-muted"
+                      className={`rounded-full px-2 text-sm font-bold tabular-nums ${
+                        badge.urgent ? "bg-red-tint text-t-red" : "bg-lime text-brand"
                       }`}
                     >
-                      {tab.badge}
+                      {badge.count}
                     </span>
                   ) : null}
-                </button>
+                </a>
               );
             })}
           </div>
         </nav>
       </header>
 
-      <main id="main" className="console-main mx-auto max-w-[1440px]">
-        {children}
+      <main
+        id="main"
+        ref={mainRef}
+        tabIndex={-1}
+        className="console-gutter console-main mx-auto max-w-[1440px]"
+      >
+        <h1 className="sr-only">{title}</h1>
+        <DialogAlerts value={{ all: allAlerts, session: sessionBar }}>{children}</DialogAlerts>
       </main>
     </div>
   );

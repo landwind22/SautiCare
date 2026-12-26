@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   test: {
     include: ["src/**/*.test.{ts,tsx}"],
+    // Vitest blanks stylesheets by default; the token test reads this one.
+    css: { include: [/index\.css/] },
   },
   build: {
     target: ["chrome114", "firefox115", "safari16.4"],

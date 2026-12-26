@@ -12,7 +12,7 @@ export const SQUARE = 24; // a responder's square
 const GAP = 4;
 const FAN_MIN = 30; // a fan's least radius, so its leader lines show
 const ROW = 3; // responders per line in a ward's group
-const SIZE = { pin: 13, ward: 15, landmark: 11 }; // font sizes, px
+const SIZE = { pin: 13, ward: 15, landmark: 12 }; // font sizes, px
 const CHAR = 0.62; // a character's width per px of font size: an estimate, for placing text
 
 // projector maps WGS84 into a width × height frame, north up, fitting the

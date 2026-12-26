@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Playwright + axe WCAG 2.2 AA against a local console-api. No live telephony.
+# Playwright + axe WCAG 2.2 AA: the console on fixtures, then on a local
+# console-api. No live telephony.
 # Binds 127.0.0.1:7861 so host ports 8081/8082 stay unused.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -59,7 +60,14 @@ fi
 pnpm --dir web/console build
 pnpm --dir web/console exec playwright install --with-deps chromium
 
-go run ./cmd/console-api &
+# The built console against fixtures: every view, both themes, narrow screens,
+# large text, keyboard use, and failures the real service cannot be made to show.
+pnpm --dir web/console exec playwright test --config playwright.ui.config.ts
+
+# A built binary, so that the trap stops the server itself: killing `go run`
+# leaves its child holding the port.
+go build -o "$keys/console-api" ./cmd/console-api
+"$keys/console-api" &
 api_pid=$!
 for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:7861/" >/dev/null 2>&1; then

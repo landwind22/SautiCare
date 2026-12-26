@@ -1,446 +1,437 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, Lock, Split, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Lock, Split } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import type { IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "../lib/activity";
 import { type ConsoleRole, canControlDispatch, canRevealPhone } from "../lib/auth";
 import { consoleClient } from "../lib/client";
-import { formatEAT, severityMeta } from "../lib/format";
+import { formatEAT } from "../lib/format";
+import { shortId } from "../lib/ids";
+import { labelFor } from "../lib/labels";
+import { useFollowedQuery } from "../lib/useFollowedQuery";
+import { SETTLE_MS, useSettled } from "../lib/useSettled";
+import { SeverityBadge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { type Column, DataTable } from "../ui/DataTable";
+import { ConfirmButton, Dialog } from "../ui/Dialog";
+import { SelectField } from "../ui/Field";
+import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
+import { QueryState } from "../ui/QueryState";
 import { RevealDialog } from "./RevealDialog";
 
+/** How often to look again while the board cannot confirm what the drawer shows. */
+const RECHECK_MS = 10_000;
+
 interface IncidentDrawerProps {
-  incidentId: string | null;
+  incidentId: string;
   role: ConsoleRole | undefined;
+  /** The live queue. The drawer follows it, and names merged calls from it. */
+  incidents?: readonly IncidentSummary[];
   onClose: () => void;
   onMutated: () => void;
 }
 
-function parseEscalationSummary(payloadJson: string): string {
+function payloadText(payloadJson: string, key: string): string {
   try {
     const parsed: unknown = JSON.parse(payloadJson);
-    if (!parsed || typeof parsed !== "object") return "unspecified";
-    const reason = Object.getOwnPropertyDescriptor(parsed, "reason")?.value;
-    const role = Object.getOwnPropertyDescriptor(parsed, "role")?.value;
-    const parts: string[] = [];
-    if (typeof reason === "string" && reason) parts.push(reason);
-    if (typeof role === "string" && role) parts.push(`role:${role}`);
-    return parts.length > 0 ? parts.join(" · ") : "unspecified";
+    if (!parsed || typeof parsed !== "object") return "";
+    const value: unknown = Object.getOwnPropertyDescriptor(parsed, key)?.value;
+    return typeof value === "string" ? value : "";
   } catch {
-    return "unspecified";
+    return "";
   }
 }
 
-export function IncidentDrawer({ incidentId, role, onClose, onMutated }: IncidentDrawerProps) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const [revealOpen, setRevealOpen] = useState(false);
-  const [memberId, setMemberId] = useState("");
-  const [expectedMergeSeq, setExpectedMergeSeq] = useState("");
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+function escalationSummary(payloadJson: string): string {
+  const reason = payloadText(payloadJson, "reason");
+  const role = payloadText(payloadJson, "role");
+  const parts = [reason ? labelFor(reason) : "", role ? `role: ${labelFor(role)}` : ""];
+  return parts.filter(Boolean).join(" · ") || "Unspecified";
+}
 
-  useEffect(() => {
-    const dlg = dialogRef.current;
-    if (!dlg) return;
-    if (incidentId) {
-      setRevealOpen(false);
-      setMemberId("");
-      setExpectedMergeSeq("");
-      setActionMsg(null);
-      if (!dlg.open) dlg.showModal();
-    } else if (dlg.open) {
-      dlg.close();
-    }
-  }, [incidentId]);
+/**
+ * Calls merged into this incident and not split out since, in timeline order. Each comes with
+ * the number of the event that merged it, which changes when it is split and merged again.
+ */
+export function mergedMembers(detail: IncidentDetail): Map<string, bigint> {
+  const members = new Map<string, bigint>();
+  for (const ev of detail.events) {
+    const from = payloadText(ev.payloadJson, "from");
+    if (!from) continue;
+    if (ev.type === "incident.merge_absorbed") members.set(from, ev.seq);
+    else if (ev.type === "incident.split") members.delete(from);
+  }
+  return members;
+}
 
-  const query = useQuery({
-    queryKey: ["incident", incidentId, role],
+function Facts({ items }: { items: Array<[string, ReactNode]> }) {
+  return (
+    <dl className="grid grid-cols-1 gap-x-4 gap-y-3 min-[24.375rem]:grid-cols-2">
+      {items.map(([term, value]) => (
+        <div key={term} className="min-w-0">
+          <dt className="text-muted">{term}</dt>
+          <dd className="font-semibold text-ink tabular-nums [overflow-wrap:anywhere]">
+            {value || "—"}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="border-t border-line pt-4">
+      <h3 className="mb-2 font-bold text-ink">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+const ALERT_COLUMNS: Column<IncidentDetail["alerts"][number]>[] = [
+  { header: "Role", rowHeader: true, cell: (a) => labelFor(a.role) },
+  { header: "Ring/Wave", cell: (a) => `${a.ring}/${a.wave}` },
+  { header: "Outcome", cell: (a) => labelFor(a.outcome) },
+  { header: "Reason", cell: (a) => (a.declineReason ? labelFor(a.declineReason) : "—") },
+];
+
+function SplitForm({
+  detail,
+  incidents,
+  reference,
+  busy,
+  onSplit,
+}: {
+  detail: IncidentDetail;
+  reference: string;
+  incidents: readonly IncidentSummary[];
+  busy: boolean;
+  onSplit: (memberId: string, expectedMergeSeq: bigint) => void;
+}) {
+  const members = mergedMembers(detail);
+  const [chosen, setChosen] = useState("");
+  // A call that was split out does not come back as the choice when it is merged again.
+  if (chosen && !members.has(chosen)) setChosen("");
+  const selected = members.has(chosen) ? chosen : ([...members.keys()][0] ?? "");
+  const nameOf = (id: string) =>
+    incidents.find((i) => i.id === id)?.reference ?? `Incident …${shortId(id)}`;
+  const options = [...members.keys()].map((id) => ({ value: id, label: nameOf(id) }));
+
+  // The server refuses the split if the call is in another merge by then. Its number for
+  // the merge is on the merged call, not on this incident.
+  const merge = useQuery({
+    queryKey: ["merge", selected, String(members.get(selected))],
     queryFn: async () => {
-      if (!incidentId) return null;
-      const res = await consoleClient.getIncident({ incidentId });
-      return res.detail ?? null;
+      const call = await consoleClient.getIncident({ incidentId: selected }, UNATTENDED);
+      const merged = call.detail?.events.filter((ev) => ev.type === "incident.merged") ?? [];
+      const seq = merged.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
+      if (seq === 0n) throw new Error("The call has no merge on record.");
+      return seq;
     },
-    enabled: Boolean(incidentId),
+    staleTime: Number.POSITIVE_INFINITY,
   });
+  const mergeSeq = merge.data;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <SelectField
+          label="Merged call to split out"
+          options={options}
+          value={selected}
+          onChange={setChosen}
+          className="flex-1 basis-48"
+        />
+        <ConfirmButton
+          icon={Split}
+          busy={busy || !merge.isFetched}
+          disabled={merge.isFetched && mergeSeq === undefined}
+          subject={`${selected}:${mergeSeq}`}
+          confirmTitle={`Split ${nameOf(selected)} from ${reference}?`}
+          consequence="It becomes its own incident again. The console cannot merge the two calls afterwards."
+          confirmLabel={`Split ${nameOf(selected)}`}
+          onConfirm={() => {
+            if (mergeSeq !== undefined) onSplit(selected, mergeSeq);
+          }}
+        >
+          Split
+        </ConfirmButton>
+      </div>
+      {merge.isFetched ? (
+        <QueryState
+          query={merge}
+          loading=""
+          failed="Unable to check how this call was merged, so it cannot be split yet."
+        >
+          {null}
+        </QueryState>
+      ) : null}
+    </div>
+  );
+}
+
+export function IncidentDrawer({
+  incidentId,
+  role,
+  incidents = [],
+  onClose,
+  onMutated,
+}: IncidentDrawerProps) {
+  const [revealOpen, setRevealOpen] = useState(false);
+  const outcome = useOutcome();
+
+  const { query, follow } = useFollowedQuery(
+    ["incident", incidentId, role],
+    async (options) => (await consoleClient.getIncident({ incidentId }, options)).detail ?? null,
+  );
+
+  const detail = query.data;
+  const inc = detail?.incident;
+  const open = inc !== undefined && inc.state !== "closed" && inc.state !== "merged";
+  const loadedVersion = inc?.version;
+  const liveVersion = incidents.find((i) => i.id === incidentId)?.version;
+
+  // The board is live and this detail is not. A closed or merged incident leaves the
+  // board, and a long queue is cut short, so an open one that is not on it is in doubt.
+  useEffect(() => {
+    if (loadedVersion === undefined) return;
+    const inDoubt = liveVersion === undefined ? open : liveVersion > loadedVersion;
+    if (!inDoubt) return;
+    void follow();
+    const timer = setInterval(() => void follow(), RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [loadedVersion, liveVersion, open, follow]);
+
+  const done = (message: string) => {
+    outcome.succeed(message);
+    void query.refetch();
+    onMutated();
+  };
 
   const ackMut = useMutation({
     mutationFn: async (seq: bigint) => {
-      if (!incidentId) return;
       await consoleClient.acknowledgeEscalation({ incidentId, seq });
     },
-    onSuccess: () => {
-      setActionMsg("Escalation acknowledged.");
-      void query.refetch();
-      onMutated();
-    },
-    onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Escalation acknowledgement failed.");
-    },
+    onSuccess: () => done("Escalation acknowledged."),
+    onError: (err) => outcome.fail(err, "Acknowledge escalation"),
   });
 
   const closeMut = useMutation({
     mutationFn: async () => {
-      if (!incidentId) return;
       await consoleClient.closeIncident({ incidentId, reason: "coordinator_closed" });
     },
-    onSuccess: () => {
-      setActionMsg("Incident closed. Assigned responders are released.");
-      void query.refetch();
-      onMutated();
-    },
-    onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Close rejected.");
-    },
+    onSuccess: () => done("Incident closed."),
+    onError: (err) => outcome.fail(err, "Close incident"),
   });
 
   const splitMut = useMutation({
-    mutationFn: async () => {
-      if (!incidentId) return;
-      const rawSeq = expectedMergeSeq.trim();
-      if (rawSeq && !/^[1-9]\d*$/.test(rawSeq)) {
-        throw new Error("Expected merge sequence must be a positive integer (>= 1).");
-      }
-      const parsedSeq = rawSeq ? BigInt(rawSeq) : 0n;
-      await consoleClient.splitIncident({
-        survivorId: incidentId,
-        memberId: memberId.trim(),
-        expectedMergeSeq: parsedSeq,
-      });
+    mutationFn: async (vars: { memberId: string; expectedMergeSeq: bigint }) => {
+      await consoleClient.splitIncident({ survivorId: incidentId, ...vars });
     },
-    onSuccess: () => {
-      setMemberId("");
-      setExpectedMergeSeq("");
-      setActionMsg("Merged member split into standalone incident.");
-      void query.refetch();
-      onMutated();
-    },
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : "Split rejected.";
-      setActionMsg(`${msg} Confirm the member is still merged to this incident before retrying.`);
-    },
+    onSuccess: () => done("Merged call split into its own incident."),
+    onError: (err) => outcome.fail(err, "Split merged call"),
   });
 
-  const detail = query.data;
-  const inc = detail?.incident;
-  const meta = severityMeta(inc?.severity ?? "");
-
-  let latestEscSeq = 0n;
-  const escSummaries: string[] = [];
-  for (const ev of detail?.events ?? []) {
-    if (ev.type === "incident.escalated") {
-      if (ev.seq > latestEscSeq) latestEscSeq = ev.seq;
-      const summary = parseEscalationSummary(ev.payloadJson);
-      if (!escSummaries.includes(summary)) escSummaries.push(summary);
-    }
-  }
+  const escalations = (detail?.events ?? []).filter((ev) => ev.type === "incident.escalated");
+  const latestEscSeq = escalations.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
+  const escSummaries = [...new Set(escalations.map((ev) => escalationSummary(ev.payloadJson)))];
+  // The number on the button changes while it is on screen.
+  const ackSettled = useSettled(latestEscSeq.toString(), SETTLE_MS);
+  const assigned = detail?.assignments.filter((a) => !a.releasedAt).length ?? 0;
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-label="Incident details"
-      onCancel={(e) => {
-        if (e.target !== e.currentTarget) return;
-        e.preventDefault();
-        onClose();
-      }}
-      className="ml-auto mr-0 my-0 h-dvh max-h-none w-full max-w-xl border-0 border-l border-line-strong bg-panel p-0 text-ink shadow-2xl backdrop:bg-brand/30"
+    <Dialog
+      layout="drawer"
+      title={
+        <>
+          <span className="sr-only">Incident details </span>
+          <span className="font-mono tabular-nums">{inc?.reference ?? "Loading…"}</span>
+          {inc ? <SeverityBadge severity={inc.severity} /> : null}
+        </>
+      }
+      description={
+        inc
+          ? `${labelFor(inc.state)} · ${labelFor(inc.channel)} · v${inc.version}`
+          : "Fetching incident trail"
+      }
+      closeLabel="Close incident details"
+      onClose={onClose}
     >
-      {incidentId ? (
-        <div className="flex h-full min-w-0 flex-col">
-          <div className="console-card flex items-start justify-between gap-3 border-b border-line">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-base font-bold text-ink tabular-nums">
-                  {inc?.reference ?? "Loading…"}
-                </span>
-                {inc ? (
-                  <span
-                    className={`rounded-full border px-2 py-1 text-sm font-bold ${meta.className}`}
-                  >
-                    {meta.label}
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-1 text-base text-muted">
-                {inc
-                  ? `${inc.state} · ${inc.channel} · v${inc.version.toString()}`
-                  : "Fetching incident trail"}
-              </p>
+      <QueryState
+        query={query}
+        loading="Loading incident detail…"
+        failed="Unable to load incident details."
+      >
+        {detail && inc ? (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {canControlDispatch(role) && latestEscSeq > 0n ? (
+                <Button
+                  variant="primary"
+                  icon={Check}
+                  busy={ackMut.isPending || !ackSettled}
+                  onClick={() => ackMut.mutate(latestEscSeq)}
+                >
+                  Acknowledge through #{latestEscSeq.toString()}
+                </Button>
+              ) : null}
+              {canRevealPhone(role) ? (
+                <Button icon={Lock} onClick={() => setRevealOpen(true)}>
+                  Reveal caller phone
+                </Button>
+              ) : null}
+              {canControlDispatch(role) && open ? (
+                <ConfirmButton
+                  variant="danger"
+                  busy={closeMut.isPending}
+                  confirmTitle={`Close incident ${inc.reference}?`}
+                  consequence={
+                    <>
+                      <p>
+                        Pending responder alerts are stood down.{" "}
+                        {assigned > 0
+                          ? `Assigned responders are released (${assigned} shown here).`
+                          : "Any responder who has accepted is released."}
+                      </p>
+                      <p>A closed incident cannot be reopened.</p>
+                    </>
+                  }
+                  confirmLabel="Close incident"
+                  onConfirm={() => closeMut.mutate()}
+                >
+                  Close incident
+                </ConfirmButton>
+              ) : null}
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close incident details"
-              className="console-icon-btn rounded-md text-muted hover:bg-canvas hover:text-ink"
-            >
-              <X className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </div>
 
-          <div className="console-card flex-1 space-y-5 overflow-y-auto">
-            {query.isLoading ? (
-              <p className="text-base text-muted">Loading incident detail…</p>
-            ) : query.isError ? (
-              <p role="alert" className="text-base text-t-red">
-                Unable to load incident details.
-              </p>
-            ) : inc ? (
-              <>
-                <div className="flex flex-wrap gap-2">
-                  {canRevealPhone(role) ? (
-                    <button
-                      type="button"
-                      onClick={() => setRevealOpen(true)}
-                      className="inline-flex items-center gap-2 rounded-lg border border-t-red/40 bg-red-tint px-3 py-2 text-base font-bold text-t-red hover:border-t-red"
-                    >
-                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                      Reveal caller phone
-                    </button>
-                  ) : null}
-                  {canControlDispatch(role) &&
-                  inc &&
-                  inc.state !== "closed" &&
-                  inc.state !== "merged" ? (
-                    <button
-                      type="button"
-                      onClick={() => closeMut.mutate()}
-                      disabled={closeMut.isPending}
-                      className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-panel px-3 py-2 text-base font-bold text-ink hover:bg-lime-tint disabled:opacity-50"
-                    >
-                      Close incident
-                    </button>
-                  ) : null}
-                  {canControlDispatch(role) && latestEscSeq > 0n ? (
-                    <button
-                      type="button"
-                      onClick={() => ackMut.mutate(latestEscSeq)}
-                      disabled={ackMut.isPending}
-                      className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-base font-bold text-lime disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Acknowledge through #{latestEscSeq.toString()}
-                    </button>
-                  ) : null}
-                </div>
+            <OutcomeNotice controls={outcome} docked />
 
-                {escSummaries.length > 0 ? (
-                  <p className="rounded-lg border border-t-yellow/30 bg-amber-tint px-3 py-2 text-base text-t-yellow">
-                    <strong className="font-bold">Recorded escalation reasons:</strong>{" "}
-                    {escSummaries.join(", ")}
-                  </p>
-                ) : null}
-
-                {actionMsg ? (
-                  <p
-                    role="status"
-                    className="rounded-lg border border-line bg-canvas px-3 py-2 text-base text-ink"
-                  >
-                    {actionMsg}
-                  </p>
-                ) : null}
-
-                <dl className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-canvas/60 p-3 text-base min-[24.375rem]:grid-cols-2">
-                  <div>
-                    <dt className="text-muted">Category</dt>
-                    <dd className="font-semibold text-ink">{inc.category || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Age band</dt>
-                    <dd className="font-semibold text-ink">{inc.ageBand || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Ward</dt>
-                    <dd className="font-semibold text-ink">{inc.ward || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Landmark</dt>
-                    <dd className="font-semibold text-ink">{inc.landmark || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Location quality</dt>
-                    <dd className="font-semibold text-ink">{inc.locationQuality || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Absorbed duplicates</dt>
-                    <dd className="font-semibold text-ink tabular-nums">{inc.absorbedCount}</dd>
-                  </div>
-                </dl>
-
-                <section>
-                  <h3 className="mb-2 text-sm font-bold uppercase text-muted">
-                    Timestamps (T1–T7, EAT)
-                  </h3>
-                  <div className="grid grid-cols-1 gap-2 text-base tabular-nums min-[24.375rem]:grid-cols-2">
-                    {[
-                      { label: "T1 Opened", ts: inc.t1 },
-                      { label: "T2 Dispatched", ts: inc.t2 },
-                      { label: "T3 First alert", ts: inc.t3 },
-                      { label: "T4 Accepted", ts: inc.t4 },
-                      { label: "T5 On scene", ts: inc.t5 },
-                      { label: "T6 Departed", ts: inc.t6 },
-                      { label: "T7 At facility", ts: inc.t7 },
-                    ].map((item) => (
-                      <div key={item.label} className="rounded border border-line px-3 py-2">
-                        <span className="block text-sm font-semibold text-muted">{item.label}</span>
-                        <span className="font-semibold text-ink">{formatEAT(item.ts)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-
-                {detail.alerts.length > 0 ? (
-                  <section>
-                    <h3 className="mb-2 text-sm font-bold uppercase text-muted">
-                      Responder alerts ({detail.alerts.length})
-                    </h3>
-                    <div className="overflow-x-auto rounded-lg border border-line">
-                      <table className="w-full min-w-[20rem] text-left text-base">
-                        <thead className="bg-canvas text-muted">
-                          <tr>
-                            <th className="px-3 py-2 font-semibold">Role</th>
-                            <th className="px-3 py-2 font-semibold">Ring/Wave</th>
-                            <th className="px-3 py-2 font-semibold">Outcome</th>
-                            <th className="px-3 py-2 font-semibold">Reason</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line tabular-nums">
-                          {detail.alerts.map((a) => (
-                            <tr key={a.id}>
-                              <td className="px-3 py-2 font-medium">{a.role}</td>
-                              <td className="px-3 py-2">
-                                {a.ring}/{a.wave}
-                              </td>
-                              <td className="px-3 py-2">{a.outcome}</td>
-                              <td className="px-3 py-2 text-muted">{a.declineReason || "—"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                ) : null}
-
-                {detail.assignments.length > 0 ? (
-                  <section>
-                    <h3 className="mb-2 text-sm font-bold uppercase text-muted">
-                      Assignments ({detail.assignments.length})
-                    </h3>
-                    <div className="space-y-2 text-base tabular-nums">
-                      {detail.assignments.map((as) => (
-                        <div
-                          key={`${as.role}-${as.responderId}`}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2"
-                        >
-                          <span className="font-semibold text-ink uppercase">
-                            {as.role} ·{" "}
-                            <span className="font-mono">{as.responderId.slice(0, 8)}</span>
-                          </span>
-                          <span className="text-muted">
-                            Accepted {formatEAT(as.acceptedAt)}
-                            {as.releasedAt ? ` · Released ${formatEAT(as.releasedAt)}` : ""}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                {detail.forwards.length > 0 ? (
-                  <section>
-                    <h3 className="mb-2 text-sm font-bold uppercase text-muted">
-                      Facility forwards ({detail.forwards.length})
-                    </h3>
-                    <div className="space-y-2 text-base tabular-nums">
-                      {detail.forwards.map((fw) => (
-                        <div
-                          key={`${fw.facilityId}-${fw.gazetteerVersion}`}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-line px-3 py-2"
-                        >
-                          <span className="font-mono font-semibold text-ink">{fw.facilityId}</span>
-                          <span className="text-muted">
-                            {fw.acknowledgedAt
-                              ? `Acked ${formatEAT(fw.acknowledgedAt)}`
-                              : fw.timedOutAt
-                                ? `Timed out ${formatEAT(fw.timedOutAt)}`
-                                : `Sent ${formatEAT(fw.sentAt)}`}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                {canControlDispatch(role) && inc.absorbedCount > 0 ? (
-                  <section className="rounded-lg border border-line bg-canvas p-3">
-                    <h3 className="text-base font-bold text-ink">Split wrongly merged call</h3>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        value={memberId}
-                        onChange={(e) => setMemberId(e.target.value)}
-                        placeholder="Member incident UUID"
-                        aria-label="Member incident UUID"
-                        className="min-w-0 w-full flex-1 rounded-md border border-line-strong bg-panel px-3 py-2 text-base font-mono sm:min-w-[11rem]"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        value={expectedMergeSeq}
-                        onChange={(e) => setExpectedMergeSeq(e.target.value)}
-                        placeholder="Merge seq (opt)"
-                        aria-label="Expected merge sequence (optional)"
-                        className="w-full rounded-md border border-line-strong bg-panel px-3 py-2 text-base font-mono tabular-nums sm:w-36"
-                      />
-                      <button
-                        type="button"
-                        disabled={!memberId.trim() || splitMut.isPending}
-                        onClick={() => splitMut.mutate()}
-                        className="inline-flex items-center gap-2 rounded-md border border-line-strong bg-panel px-3 py-2 text-base font-semibold hover:bg-lime-tint disabled:opacity-50"
-                      >
-                        <Split className="h-3.5 w-3.5" aria-hidden="true" />
-                        Split
-                      </button>
-                    </div>
-                  </section>
-                ) : null}
-
-                <section>
-                  <h3 className="mb-2 text-sm font-bold uppercase text-muted">
-                    Append-only event timeline ({detail.events.length})
-                  </h3>
-                  <ol className="space-y-2 text-base">
-                    {detail.events.map((ev) => (
-                      <li
-                        key={ev.seq.toString()}
-                        className="rounded-md border border-line px-3 py-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
-                          <span className="font-mono font-bold text-ink">
-                            #{ev.seq.toString()} {ev.type}
-                          </span>
-                          <span className="text-muted">{formatEAT(ev.recordedAt)}</span>
-                        </div>
-                        <div className="mt-1 text-sm font-medium text-muted">
-                          Actor: {ev.actorKind} {ev.logicVersion ? `· ${ev.logicVersion}` : ""}
-                          {ev.type === "incident.escalated"
-                            ? ` · ${parseEscalationSummary(ev.payloadJson)}`
-                            : ""}
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                </section>
-              </>
+            {escSummaries.length > 0 ? (
+              <Notice tone="warning">
+                <strong className="font-bold">Recorded escalation reasons:</strong>{" "}
+                {escSummaries.join(", ")}
+              </Notice>
             ) : null}
-          </div>
-        </div>
-      ) : null}
 
-      {incidentId && inc ? (
+            <Facts
+              items={[
+                ["Category", inc.category && labelFor(inc.category)],
+                ["Age band", inc.ageBand && labelFor(inc.ageBand)],
+                ["Ward", inc.ward],
+                ["Landmark", inc.landmark],
+                ["Location quality", inc.locationQuality && labelFor(inc.locationQuality)],
+                ["Absorbed duplicates", String(inc.absorbedCount)],
+                ["Incident ID", inc.id],
+              ]}
+            />
+
+            <Section title="Timestamps (T1–T7, EAT)">
+              <Facts
+                items={[
+                  ["T1 Opened", formatEAT(inc.t1)],
+                  ["T2 Dispatched", formatEAT(inc.t2)],
+                  ["T3 First alert", formatEAT(inc.t3)],
+                  ["T4 Accepted", formatEAT(inc.t4)],
+                  ["T5 On scene", formatEAT(inc.t5)],
+                  ["T6 Departed", formatEAT(inc.t6)],
+                  ["T7 At facility", formatEAT(inc.t7)],
+                ]}
+              />
+            </Section>
+
+            {detail.alerts.length > 0 ? (
+              <Section title={`Responder alerts (${detail.alerts.length})`}>
+                <DataTable
+                  caption="Responder alerts"
+                  stack="narrow"
+                  columns={ALERT_COLUMNS}
+                  rows={detail.alerts}
+                  rowKey={(a) => a.id}
+                />
+              </Section>
+            ) : null}
+
+            {detail.assignments.length > 0 ? (
+              <Section title={`Assignments (${detail.assignments.length})`}>
+                <ul className="divide-y divide-line tabular-nums">
+                  {detail.assignments.map((a) => (
+                    <li key={`${a.role}-${a.responderId}`} className="py-2">
+                      <span className="font-semibold text-ink">
+                        {labelFor(a.role)} ·{" "}
+                        <span className="font-mono">{shortId(a.responderId)}</span>
+                      </span>
+                      <span className="block text-muted">
+                        Accepted {formatEAT(a.acceptedAt)}
+                        {a.releasedAt ? ` · Released ${formatEAT(a.releasedAt)}` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            ) : null}
+
+            {detail.forwards.length > 0 ? (
+              <Section title={`Facility forwards (${detail.forwards.length})`}>
+                <ul className="divide-y divide-line tabular-nums">
+                  {detail.forwards.map((fw) => (
+                    <li key={`${fw.facilityId}-${fw.gazetteerVersion}`} className="py-2">
+                      <span className="font-mono font-semibold text-ink">{fw.facilityId}</span>
+                      <span className="block text-muted">
+                        {fw.acknowledgedAt
+                          ? `Acknowledged ${formatEAT(fw.acknowledgedAt)}`
+                          : fw.timedOutAt
+                            ? `Timed out ${formatEAT(fw.timedOutAt)}`
+                            : `Sent ${formatEAT(fw.sentAt)}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            ) : null}
+
+            {canControlDispatch(role) && mergedMembers(detail).size > 0 ? (
+              <Section title="Split wrongly merged call">
+                <SplitForm
+                  reference={inc.reference}
+                  detail={detail}
+                  incidents={incidents}
+                  busy={splitMut.isPending}
+                  onSplit={(memberId, expectedMergeSeq) =>
+                    splitMut.mutate({ memberId, expectedMergeSeq })
+                  }
+                />
+              </Section>
+            ) : null}
+
+            <Section title={`Append-only event timeline (${detail.events.length})`}>
+              <ol className="divide-y divide-line">
+                {detail.events.map((ev) => (
+                  <li key={ev.seq.toString()} className="py-2">
+                    <span className="font-mono font-bold text-ink [overflow-wrap:anywhere]">
+                      #{ev.seq.toString()} {ev.type}
+                    </span>
+                    <span className="block text-muted tabular-nums">
+                      {formatEAT(ev.recordedAt)} · {labelFor(ev.actorKind)}
+                      {ev.logicVersion ? ` · ${ev.logicVersion}` : ""}
+                      {ev.type === "incident.escalated"
+                        ? ` · ${escalationSummary(ev.payloadJson)}`
+                        : ""}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </Section>
+          </>
+        ) : null}
+      </QueryState>
+
+      {revealOpen && inc ? (
         <RevealDialog
-          key={inc.id}
-          open={revealOpen}
           incidentId={inc.id}
           reference={inc.reference}
           onClose={() => setRevealOpen(false)}
         />
       ) : null}
-    </dialog>
+    </Dialog>
   );
 }

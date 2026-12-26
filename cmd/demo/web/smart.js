@@ -106,7 +106,7 @@ export class SmartPhone {
     this.lock = h("p", { class: "phone-lock", hidden: true });
     this.clockEl = h("span", { class: "num", text: "" });
     this.bannerEl = h("button", { type: "button", class: "sp-banner", hidden: true });
-    this.body = h("div", { class: "sp-body" });
+    this.body = h("div", { class: "sp-body", tabindex: "0", role: "group", "aria-label": "Phone screen" });
     this.live = h("p", { class: "visually-hidden", "aria-live": "polite" });
     this.root = h("article", { class: "smart" },
       h("div", { class: "sp-screen" },

@@ -8,6 +8,8 @@
   src: url("/fonts/hanken-grotesk-latin.woff2") format("woff2");
 }
 
+/* Light palette and scales. src/ui/tokens.test.ts checks every text and control
+   pair in this file against WCAG 2.2 AA in both themes. */
 @theme {
   --font-sans: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -32,16 +34,27 @@
   --font-weight-bold: 700;
   --font-weight-extrabold: 700;
 
+  /* Brand constants: the same in both themes. */
   --color-brand: #100d10;
   --color-lime: #c9f44b;
+
+  --color-primary: #100d10;
+  --color-primary-hover: #2a262b;
+  --color-on-primary: #c9f44b;
+  --color-focus: #466d00;
   --color-lime-text: #466d00;
   --color-lime-tint: #f4fbe0;
+
   --color-ink: #100d10;
   --color-muted: #57534d;
   --color-canvas: #f6f5f1;
   --color-panel: #ffffff;
+  --color-field: #ffffff;
+  /* line and line-strong only group content. A control's own edge uses control,
+     which holds 3:1 (WCAG 2.2 SC 1.4.11). */
   --color-line: #e3e0d9;
   --color-line-strong: #c9c5bc;
+  --color-control: #807a71;
 
   --color-t-red: #b42318;
   --color-t-yellow: #8a5300;
@@ -52,24 +65,20 @@
   --color-amber-tint: #fdf4e3;
   --color-green-tint: #eef8f2;
   --color-blue-tint: #eef4fc;
+
+  --color-map: #f8faf9;
+  --color-map-ward: #e3efe6;
 }
 
 :root {
+  color-scheme: light;
+
   --font-body: 1rem;
-  --font-supporting: 0.875rem;
-  --font-title: clamp(1.125rem, 1.05rem + 0.35vw, 1.25rem);
-  --font-metric: clamp(1.5rem, 1.35rem + 0.55vw, 1.75rem);
-  --font-display: clamp(1.25rem, 1.15rem + 0.4vw, 1.5rem);
   --leading-body: 1.5;
   --weight-body: 400;
   --weight-label: 600;
-  --weight-heading: 700;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
-  --space-5: 1.25rem;
-  --space-6: 1.5rem;
   --gutter-x: clamp(0.75rem, 0.55rem + 1vw, 1.25rem);
   --gutter-y: clamp(0.75rem, 0.6rem + 0.6vw, 1.25rem);
   --card-pad: clamp(0.75rem, 0.65rem + 0.5vw, 1.25rem);
@@ -77,11 +86,59 @@
   --focus-ring: 0.1875rem;
 }
 
+/* Dark palette for night shifts in a dimmed control room. lib/theme.ts resolves
+   the staff member's choice, or the system preference, to data-theme. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-primary: #c9f44b;
+  --color-primary-hover: #dcfa85;
+  --color-on-primary: #100d10;
+  --color-focus: #c9f44b;
+  --color-lime-text: #c9f44b;
+  --color-lime-tint: #2a3312;
+
+  --color-ink: #f4f2ee;
+  --color-muted: #b9b3aa;
+  --color-canvas: #121013;
+  --color-panel: #1c191d;
+  --color-field: #121013;
+  --color-line: #363138;
+  --color-line-strong: #4d474f;
+  --color-control: #8f8892;
+
+  --color-t-red: #ff9d92;
+  --color-t-yellow: #f3c26b;
+  --color-t-green: #74d8a6;
+  --color-t-pending: #9cc5ff;
+  --color-t-declined: #ffab86;
+  --color-red-tint: #3b1714;
+  --color-amber-tint: #35270c;
+  --color-green-tint: #10301f;
+  --color-blue-tint: #15263f;
+
+  --color-map: #161418;
+  --color-map-ward: #24332a;
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  :root[data-theme="dark"] {
+    --color-muted: var(--color-ink);
+    --color-line: var(--color-control);
+    --color-line-strong: var(--color-ink);
+    --color-control: var(--color-ink);
+  }
+}
+
 @layer base {
   html {
     font-size: 100%;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    /* Keeps a focused control clear of the sticky alert bar and the outcome dock
+       (WCAG 2.2 SC 2.4.11). */
+    scroll-padding-block: 6rem;
   }
 
   html,
@@ -107,6 +164,22 @@
   textarea {
     font-family: inherit;
     line-height: var(--leading-body);
+  }
+
+  ::placeholder {
+    color: var(--color-muted);
+    opacity: 1;
+  }
+
+  ::selection {
+    background: var(--color-lime);
+    color: var(--color-brand);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
   }
 
   input[type="checkbox"],
@@ -151,8 +224,14 @@ button,
 
 /* Unlayered so keyboard focus stays visible over Tailwind utilities. */
 :focus-visible {
-  outline: var(--focus-ring) solid var(--color-lime-text);
+  outline: var(--focus-ring) solid var(--color-focus);
   outline-offset: 0.125rem;
+}
+
+/* Focus is moved to these containers and texts so that a screen reader continues from
+   there. They are not controls, so they take no ring. */
+:is(main, [role="group"], p)[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 .tabular-nums {
@@ -160,12 +239,12 @@ button,
 }
 
 .console-gutter {
-  padding-inline: var(--gutter-x);
+  padding-inline: max(var(--gutter-x), env(safe-area-inset-left))
+    max(var(--gutter-x), env(safe-area-inset-right));
 }
 
 .console-main {
-  padding-inline: var(--gutter-x);
-  padding-block: var(--gutter-y);
+  padding-block: var(--gutter-y) calc(var(--gutter-y) + env(safe-area-inset-bottom));
   min-width: 0;
 }
 
@@ -197,21 +276,188 @@ button,
   background: var(--color-panel);
   color: var(--color-ink);
   padding: var(--space-3) var(--space-4);
-  border: 2px solid var(--color-lime-text);
+  border: 2px solid var(--color-focus);
   border-radius: 0.5rem;
   font-size: var(--font-body);
   font-weight: var(--weight-label);
 }
 
-dialog::backdrop {
-  background: rgb(16 13 16 / 0.45);
+/* Stale data and suspension stay on screen while the queue scrolls, unless the
+   viewport is short (a phone on its side, or 400% zoom), where they would cover it. */
+@media (min-height: 36rem) {
+  .alert-bar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
 }
 
+/* The result of an action stays in view wherever on a long page it was taken. */
+.outcome-dock {
+  position: sticky;
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+  z-index: 20;
+}
+
+/* One row of sections on a phone; the active one is scrolled into view. */
+.nav-strip {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.nav-strip::-webkit-scrollbar {
+  display: none;
+}
+
+@media (min-width: 64rem) {
+  .nav-strip {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+/* Data tables. When the container, not the viewport, is too narrow for the columns,
+   each row becomes a labelled card so nothing scrolls sideways out of sight. */
+.data-table {
+  container-type: inline-size;
+}
+
+.data-table-scroll {
+  overflow-x: auto;
+}
+
+.data-table table {
+  width: 100%;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table thead {
+  background: var(--color-canvas);
+  color: var(--color-muted);
+}
+
+.data-table :is(th, td) {
+  padding: 0.625rem 0.75rem;
+  vertical-align: middle;
+}
+
+.data-table thead th {
+  font-weight: 600;
+}
+
+.data-table tbody > tr {
+  border-top: 1px solid var(--color-line);
+}
+
+.data-table tbody > tr:not(.data-table-detail):hover {
+  background: color-mix(in srgb, var(--color-lime-tint) 45%, transparent);
+}
+
+/* Two widths, because a three-column log fits where a six-column queue does not. */
+@container (max-width: 30rem) {
+  .data-table-narrow {
+    @apply stacked-rows;
+  }
+}
+
+@container (max-width: 52rem) {
+  .data-table-wide {
+    @apply stacked-rows;
+  }
+}
+
+@utility stacked-rows {
+  & thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  & tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem;
+  }
+
+  & tbody :is(th, td) {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+
+  & tbody :is(th, td):not([data-label]) {
+    align-self: center;
+  }
+
+  & tbody [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--color-muted);
+    font-size: var(--font-body);
+    font-weight: 600;
+  }
+
+  /* The column headers are still exposed, so the visual label is not read twice. */
+  @supports (content: "a" / "b") {
+    & tbody [data-label]::before {
+      content: attr(data-label) / "";
+    }
+  }
+
+  & tbody [data-wide] {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The library ships 29px map controls. */
+.tile-map .maplibregl-ctrl-group button {
+  width: var(--touch-target);
+  height: var(--touch-target);
+}
+
+dialog::backdrop {
+  background: rgb(16 13 16 / 0.55);
+}
+
+/* Only movement is removed. Colour changes stay, because they carry state. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms;
-    transition-duration: 0.01ms;
+    animation: none;
+    scroll-behavior: auto;
+  }
+}
+
+/* Reports are printed and filed. A revealed phone number never reaches paper. */
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: light;
+    --color-ink: #000000;
+    --color-muted: #333333;
+    --color-canvas: #ffffff;
+    --color-panel: #ffffff;
+  }
+
+  .no-print,
+  dialog,
+  nav,
+  form,
+  button:not(.link-button) {
+    display: none;
+  }
+
+  section {
+    break-inside: avoid;
   }
 }

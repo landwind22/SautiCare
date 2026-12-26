@@ -1,6 +1,6 @@
 # How to run the coordinator console locally
 
-**Type:** How-to (Diátaxis) · **Code:** `cmd/console-api/`, `web/console/` · **Decisions:** [ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md), [ADR-0050](../adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md)
+**Type:** How-to (Diátaxis) · **Code:** `cmd/console-api/`, `web/console/` · **Decisions:** [ADR-0049](../adr/ADR-0049-console-api-connect-v2-oidc-bff-and-m5-workflows.md), [ADR-0050](../adr/ADR-0050-coordinator-console-typescript-7-1-react-19-web-app.md), [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md)
 
 Local development uses `SAUTI_ENV=dev` and `SAUTI_CONSOLE_DEV_AUTH=true`. Production OIDC is a separate deployment step. Do not stop unrelated host processes to free a port.
 
@@ -42,6 +42,14 @@ CONSOLE_E2E_URL=http://127.0.0.1:7861 pnpm --dir web/console test:e2e
 ```
 
 The suite creates unique synthetic DSR and breach codes on each run, so leftover rows from an earlier pass do not collide.
+
+To check the screens without a database or an API, run the UI suite. It builds the console and serves it with synthetic fixtures:
+
+```bash
+pnpm --dir web/console test:ui
+```
+
+On a workstation without Playwright's own browser, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an installed Chrome for either suite.
 
 ## 5. What this does not do
 
