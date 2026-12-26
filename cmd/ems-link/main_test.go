@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,16 +45,18 @@ func TestDemoExchangesEveryStep(t *testing.T) {
 	if err := run(ctx, []string{"demo"}, &out, quiet); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"incident.created", "status=closed", "ambulance.requested", "handover.record", "incident.acknowledged", "status=dispatched", "handover.confirmed"} {
-		if n := strings.Count(out.String(), want); n != 1 {
-			t.Errorf("%q appears %d times, want once:\n%s", want, n, out.String())
+	for want, times := range map[string]int{"incident.created": 1, "status=closed": 1, "ambulance.requested": 2, "ambulance.request_withdrawn": 1,
+		"handover.record": 1, "incident.erasure_requested": 2, // one to each partner
+		"incident.acknowledged": 1, "status=dispatched unit=": 1, "handover.confirmed": 1} {
+		if n := strings.Count(out.String(), want); n != times {
+			t.Errorf("%q appears %d times, want %d:\n%s", want, n, times, out.String())
 		}
 	}
 }
 
 func TestSandboxStaysOnThisComputer(t *testing.T) {
 	ctx := inLab(t)
-	for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "localhost:0", "nonsense"} {
+	for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "localhost:0", "127.0.0.2:0", "nonsense"} {
 		if err := run(ctx, []string{"sandbox", "-addr", addr, "-dir", t.TempDir()}, io.Discard, quiet); err == nil {
 			t.Errorf("the sandbox listened on %q", addr)
 		}
@@ -63,7 +66,14 @@ func TestSandboxStaysOnThisComputer(t *testing.T) {
 // The command that the sandbox prints must work with the files that it writes.
 func TestSandboxServesAPartnerWithTheWrittenCertificates(t *testing.T) {
 	ctx, cancel := context.WithCancel(inLab(t))
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "it's a dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "ems-912-key.pem")
+	if err := os.WriteFile(key, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r, w := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
@@ -74,6 +84,12 @@ func TestSandboxServesAPartnerWithTheWrittenCertificates(t *testing.T) {
 	n, err := r.Read(buf)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("curl"); err == nil {
+		cmd := string(buf[strings.Index(string(buf[:n]), "curl "):n])
+		if out, err := exec.CommandContext(ctx, "sh", "-c", strings.TrimSpace(cmd)+" -sS -m 5").CombinedOutput(); err != nil || !strings.Contains(string(out), "incident.created") {
+			t.Errorf("the printed command failed: %v %s", err, out)
+		}
 	}
 	text := strings.Fields(string(buf[:n]))
 	url := text[len(text)-1]

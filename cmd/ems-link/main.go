@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 	"uuid"
@@ -89,8 +91,8 @@ type lab struct {
 
 func start(ctx context.Context, places location.File, addr string, log *slog.Logger) (*lab, error) {
 	host, _, err := net.SplitHostPort(addr)
-	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-		return nil, errors.New("ems-link: the address must be a loopback IP and a port, for example 127.0.0.1:7870")
+	if err != nil || (host != "127.0.0.1" && host != "::1") {
+		return nil, errors.New("ems-link: the address must be 127.0.0.1 or [::1] with a port, for example 127.0.0.1:7870")
 	}
 	l := &lab{journal: &emslink.Journal{}, served: make(chan error, 1)}
 	if l.ca, err = emshttp.NewTestCA(); err != nil {
@@ -101,8 +103,8 @@ func start(ctx context.Context, places location.File, addr string, log *slog.Log
 			return nil, err
 		}
 	}
-	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: places, Log: log, Partners: map[string]emshttp.Partner{
-		emshttp.Pin(l.desk.TLS.Leaf): emshttp.EMS912(), emshttp.Pin(l.facility.TLS.Leaf): emshttp.Facility("facility-module", places.Facilities[0].ID)}}
+	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: places, Log: log, Partners: map[string]emslink.Partner{
+		emshttp.Pin(l.desk.TLS.Leaf): emslink.EMS912(), emshttp.Pin(l.facility.TLS.Leaf): emslink.Facility("facility-module", places.Facilities[0].ID)}}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -125,8 +127,8 @@ func envelope(t emslink.Type, ref incident.Reference, at time.Time) emslink.Mess
 }
 
 // sample is what Sauti sends about one synthetic incident that began at begin.
-// The ambulance request and the handover record are made here, because no
-// event in Sauti leads to them yet.
+// Only the incident messages come from events. The others are made here,
+// because nothing in Sauti leads to them yet.
 func sample(places location.File, begin time.Time) ([]emslink.Message, error) {
 	events, err := emslink.SampleEvents(places, incident.SevRed, begin)
 	if err != nil {
@@ -141,7 +143,43 @@ func sample(places location.File, begin time.Time) ([]emslink.Message, error) {
 	request.AmbulanceRequest = &emslink.AmbulanceRequest{RequestID: uuid.NewV7(), ReasonCode: emslink.PendingReasons[0], Location: rec.Location}
 	handover := envelope(emslink.HandoverRecorded, ref, begin.Add(16*time.Minute))
 	handover.Handover = &emslink.Handover{FacilityID: places.Facilities[0].ID, Severity: rec.Severity, Category: rec.Category, AgeBand: rec.AgeBand}
-	return append(msgs, request, handover), nil
+	second := envelope(emslink.AmbulanceRequested, ref, begin.Add(13*time.Minute))
+	second.AmbulanceRequest = &emslink.AmbulanceRequest{RequestID: uuid.NewV7(), ReasonCode: emslink.PendingReasons[1], Location: rec.Location}
+	withdrawn := envelope(emslink.AmbulanceWithdrawn, ref, begin.Add(14*time.Minute))
+	withdrawn.Withdrawal = &emslink.Withdrawal{RequestID: second.AmbulanceRequest.RequestID}
+	erasure := envelope(emslink.ErasureRequested, ref, begin.Add(41*time.Minute))
+	erasure.Erasure = &emslink.Erasure{Reason: emslink.ErasureReasons[0]}
+	msgs = append(msgs, request, second, withdrawn, handover, erasure)
+	slices.SortStableFunc(msgs, func(a, b emslink.Message) int { return a.OccurredAt.Compare(b.OccurredAt) })
+	return msgs, nil
+}
+
+// firstRequest is the ID of the first ambulance request in msgs.
+func firstRequest(msgs []emslink.Message) uuid.UUID {
+	i := slices.IndexFunc(msgs, func(m emslink.Message) bool { return m.AmbulanceRequest != nil })
+	return msgs[i].AmbulanceRequest.RequestID
+}
+
+// writeOwn puts data in a file that only this user can read. It replaces a
+// file that is there, because the old one may be readable by others.
+func writeOwn(dir, name string, data []byte) error {
+	f, err := os.CreateTemp(dir, name+".*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), filepath.Join(dir, name))
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}
+
+// quoted makes a path one word for the shell.
+func quoted(parts ...string) string {
+	return "'" + strings.ReplaceAll(filepath.Join(parts...), "'", `'\''`) + "'"
 }
 
 func sandbox(ctx context.Context, places location.File, addr, dir string, out io.Writer, log *slog.Logger) error {
@@ -162,11 +200,12 @@ func sandbox(ctx context.Context, places location.File, addr, dir string, out io
 	}
 	for name, data := range map[string][]byte{"ca.pem": l.ca.PEM(), "ems-912.pem": l.desk.CertPEM, "ems-912-key.pem": l.desk.KeyPEM,
 		"facility.pem": l.facility.CertPEM, "facility-key.pem": l.facility.KeyPEM} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		if err := writeOwn(dir, name, data); err != nil {
 			return err
 		}
 	}
-	_, _ = fmt.Fprintf(out, "Synthetic data only. The test certificates in %s are valid for one day.\n\ncurl --cacert %[1]s/ca.pem --cert %[1]s/ems-912.pem --key %[1]s/ems-912-key.pem %s\n", dir, l.url)
+	_, _ = fmt.Fprintf(out, "Synthetic data only. The test certificates in %s are valid for one day.\n\ncurl --cacert %s --cert %s --key %s %s\n",
+		dir, quoted(dir, "ca.pem"), quoted(dir, "ems-912.pem"), quoted(dir, "ems-912-key.pem"), l.url)
 	select {
 	case <-ctx.Done():
 		return nil
@@ -189,7 +228,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	if err := l.journal.Publish(msgs...); err != nil {
 		return err
 	}
-	ref, asked := msgs[0].Reference, msgs[len(msgs)-2].AmbulanceRequest.RequestID
+	ref, asked := msgs[0].Reference, firstRequest(msgs)
 	seen := envelope(emslink.IncidentAcknowledged, ref, begin.Add(time.Minute))
 	seen.Acknowledgement = &emslink.Acknowledgement{PartnerIncidentID: "TEST-0001"}
 	eta := begin.Add(35 * time.Minute)
@@ -217,7 +256,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	for _, side := range []struct {
 		arrow string
 		reads emslink.Scope
-	}{{"Sauti -> 912     ", emshttp.EMS912().Reads}, {"Sauti -> facility", emshttp.Facility("", places.Facilities[0].ID).Reads}} {
+	}{{"Sauti -> 912     ", emslink.EMS912().Reads}, {"Sauti -> facility", emslink.Facility("", places.Facilities[0].ID).Reads}} {
 		page, err := l.journal.After(ctx, side.reads, "", 100)
 		if err != nil {
 			return err

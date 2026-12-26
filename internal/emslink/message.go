@@ -7,6 +7,8 @@
 package emslink
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -383,11 +385,24 @@ func Encode(m Message) ([]byte, error) {
 // Decode reads one message. It refuses a field that the contract does not
 // name, so a name, a number or a note cannot arrive in one.
 func Decode(data []byte) (Message, error) {
+	// The decoder would turn a null into an absent field.
+	for d := jsontext.NewDecoder(bytes.NewReader(data)); ; {
+		tok, err := d.ReadToken()
+		if err != nil {
+			break // the end, or an error that Unmarshal reports below
+		}
+		if tok.Kind() == jsontext.KindNull {
+			return Message{}, invalid("null is not used; leave the field out")
+		}
+	}
 	var m Message
 	if err := json.Unmarshal(data, &m, json.RejectUnknownMembers(true)); err != nil {
 		var sem *json.SemanticError
-		if errors.As(err, &sem) && sem.JSONPointer != "" {
-			return Message{}, invalid("%s is unknown or has the wrong type", strings.TrimPrefix(string(sem.JSONPointer), "/"))
+		switch {
+		case errors.Is(err, json.ErrUnknownName):
+			return Message{}, invalid("it has a field that is not in the contract") // its name could be personal data
+		case errors.As(err, &sem) && sem.JSONPointer != "":
+			return Message{}, invalid("%s has the wrong type", strings.TrimPrefix(string(sem.JSONPointer), "/"))
 		}
 		return Message{}, invalid("not one well-formed JSON object")
 	}

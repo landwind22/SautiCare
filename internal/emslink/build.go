@@ -16,14 +16,16 @@ import (
 // Builder turns an incident's events into the messages that 912 receives.
 type Builder struct {
 	// Share lists the severities that are shared.
-	Share  []incident.Severity
+	Share []incident.Severity
+	// Places is the gazetteer version that was in force for the incident. With
+	// another version, the same event would give other place names.
 	Places location.File
 	// Reference finds the public reference of the incident that a call merged into.
 	Reference func(uuid.UUID) (incident.Reference, bool)
 }
 
 // Messages derives the messages from the incident's whole history. The same
-// events always give the same messages with the same IDs, so an outage is
+// events and places give the same messages with the same IDs, so an outage is
 // repaired by deriving and sending them again; nothing about delivery has to
 // be stored first. An incident is shared from T2, once its severity is on the
 // list, and stays shared.

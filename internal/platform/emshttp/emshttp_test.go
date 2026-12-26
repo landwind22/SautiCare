@@ -57,7 +57,7 @@ func newRig(t *testing.T) *rig {
 	r.desk, r.clinic = must[TestCert](t)(r.ca.Issue("desk")), must[TestCert](t)(r.ca.Issue("clinic"))
 	r.other = must[TestCert](t)(r.ca.Issue("other"))
 	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: places, Log: slog.New(slog.DiscardHandler),
-		Partners: map[string]Partner{Pin(r.desk.TLS.Leaf): EMS912(), Pin(r.clinic.TLS.Leaf): Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): Facility("other", places.Facilities[1].ID)}}
+		Partners: map[string]emslink.Partner{Pin(r.desk.TLS.Leaf): emslink.EMS912(), Pin(r.clinic.TLS.Leaf): emslink.Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): emslink.Facility("other", places.Facilities[1].ID)}}
 	r.srv = httptest.NewUnstartedServer(r.api.Handler())
 	r.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	r.srv.TLS = TLSConfig(must[TestCert](t)(r.ca.Issue("sauti")).TLS, r.ca.Pool())
@@ -68,6 +68,10 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) conf(certs ...tls.Certificate) *tls.Config {
 	return &tls.Config{RootCAs: r.ca.Pool(), Certificates: certs, MinVersion: tls.VersionTLS12}
+}
+
+func testClient(conf *tls.Config) *http.Client {
+	return egress.NewClientWithTransport([]string{"127.0.0.1"}, 5*time.Second, &http.Transport{TLSClientConfig: conf})
 }
 
 type answer struct {
@@ -86,7 +90,7 @@ func (r *rig) do(cert TestCert, method, path, contentType, body string) answer {
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	c := &http.Client{Transport: &http.Transport{TLSClientConfig: r.conf(cert.TLS)}}
+	c := testClient(r.conf(cert.TLS))
 	defer c.CloseIdleConnections()
 	res := must[*http.Response](r.t)(c.Do(req))
 	defer func() { _ = res.Body.Close() }()
@@ -118,7 +122,7 @@ func (r *rig) encoded(typ emslink.Type) string {
 func TestOnlyAListedCertificateGetsIn(t *testing.T) {
 	r := newRig(t)
 	dial := func(conf *tls.Config) error {
-		c := &http.Client{Transport: &http.Transport{TLSClientConfig: conf}}
+		c := testClient(conf)
 		defer c.CloseIdleConnections()
 		res, err := c.Get(r.srv.URL + "/ems/v1/messages")
 		if err == nil {

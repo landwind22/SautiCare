@@ -36,7 +36,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | Field | In the draft | Waits for |
 |---|---|---|
 | Reference, severity, category, age band, status, T1 to T7 | yes | agreement on the names, and a table that maps Sauti's five categories to the partner's incident types |
-| Ward, landmark, 500 m zone | yes | the same place list on both sides; `GET /ems/v1/reference-data` gives Sauti's |
+| Ward, landmark, 500 m zone | yes | the same places on both sides; `GET /ems/v1/reference-data` gives Sauti's wards and facilities, and the landmarks and the grid still need a way to be shared |
 | Position of the landmark | yes | agreement that a public place's position may be sent |
 | Position of the caller | no | Sauti does not collect it |
 | Roles that have arrived | yes | agreement |
@@ -49,7 +49,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 ## Rules for both sides
 
 - **Sending again.** After no answer, or an answer in the 5xx range, send the same message with the same `message_id`. The first answer is 201 and a repeat is 200. The same ID with other content is 409.
-- **Order.** Messages arrive oldest first. Ignore an incident record whose `revision` is lower than the one you hold. Order ambulance messages by `occurred_at`.
+- **Order.** The feed gives messages in the order in which Sauti published them. A read position belongs to one feed. After `invalid_cursor`, read again from the beginning. Ignore an incident record whose `revision` is lower than the one you hold. Order ambulance messages by `occurred_at`.
 - **Merged calls.** Two calls about one emergency become one incident. The record that ends has the status `merged` and names the other in `merged_into`. A coordinator can split them again, and the status then goes back to `dispatching`.
 - **Identifiers.** Agree the format of incident IDs and unit names before use. One that reads as a Ugandan telephone number is refused, even if it is not one.
 - **Facilities.** A facility system sees and confirms only the handovers addressed to the facilities that it serves. If the patient goes to another facility, Sauti sends that one its own record.
@@ -63,7 +63,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 3. The DPO approves the records for what 912 and a facility send.
 4. Both servers are in Uganda, and the hosts are on the egress allowlist.
 5. Each side has issued certificates, and names a contact for day and night.
-6. Sauti adds a reader of the operational store, a rate limit, monitoring, and a view for coordinators.
+6. Sauti adds a reader of the operational store that uses the gazetteer version in force for each incident, a rate limit, monitoring, and a view for coordinators.
 7. Both sides test together with synthetic data, including a lost connection.
 
 `cmd/ems-link` refuses production until this work is done.

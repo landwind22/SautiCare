@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"uuid"
 )
@@ -15,20 +16,7 @@ type Page struct {
 	Next     string    `json:"next"`
 }
 
-// Scope is what one partner may see: some message types and, for handover
-// records, only those addressed to the facilities that it serves.
-type Scope struct {
-	Types      []Type
-	Facilities []string
-}
-
-// sees reports whether m is for this partner. An erasure is judged by the
-// incident that it is about, not here.
-func (s Scope) sees(m Message) bool {
-	return slices.Contains(s.Types, m.Type) && (m.Handover == nil || slices.Contains(s.Facilities, m.Handover.FacilityID))
-}
-
-// Feed gives the messages in a scope, oldest first. An empty cursor starts at
+// Feed gives the messages in a scope, in order of publication. An empty cursor starts at
 // the beginning, and a cursor may be used again.
 type Feed interface {
 	After(ctx context.Context, scope Scope, cursor string, limit int) (Page, error)
@@ -82,6 +70,7 @@ func Deliver(ctx context.Context, feed Feed, scope Scope, to Sender, cursor stri
 // what 912 sends needs a new kind of record, which the DPO must approve first.
 type Journal struct {
 	mu       sync.Mutex
+	name     string // is part of each cursor, so that one from another journal is refused
 	out      []Message
 	received map[uuid.UUID]receipt
 	order    []uuid.UUID
@@ -108,14 +97,23 @@ func (j *Journal) Publish(ms ...Message) error {
 	return nil
 }
 
-// After implements Feed. The cursor is a position in the journal.
+// prefix starts this journal's cursors. The caller holds the lock.
+func (j *Journal) prefix() string {
+	if j.name == "" {
+		j.name = uuid.NewV4().String()[:8]
+	}
+	return j.name + "-"
+}
+
+// After implements Feed. The cursor is a position in this journal.
 func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int) (Page, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	pos := 0
 	if cursor != "" {
-		n, err := strconv.Atoi(cursor)
-		if err != nil || n < 0 || n > len(j.out) || strconv.Itoa(n) != cursor {
+		at, ours := strings.CutPrefix(cursor, j.prefix())
+		n, err := strconv.Atoi(at)
+		if !ours || err != nil || n < 0 || n > len(j.out) || strconv.Itoa(n) != at {
 			return Page{}, ErrCursor
 		}
 		pos = n
@@ -126,7 +124,7 @@ func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int
 			page.Messages = append(page.Messages, j.out[pos])
 		}
 	}
-	page.Next = strconv.Itoa(pos)
+	page.Next = j.prefix() + strconv.Itoa(pos)
 	return page, nil
 }
 

@@ -72,7 +72,12 @@ func TestARefusedMessageIsReportedAndDoesNotHoldUpTheRest(t *testing.T) {
 
 func TestTheFeedRefusesACursorItDidNotGive(t *testing.T) {
 	j, _ := filled(t)
-	for _, c := range []string{"-1", "999", "abc", "+1", "01"} {
+	other, _ := filled(t)
+	page, err := other.After(t.Context(), incidentScope, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"-1", "999", "abc", "+1", "01", "1", page.Next} {
 		if _, err := j.After(t.Context(), incidentScope, c, 10); !errors.Is(err, ErrCursor) {
 			t.Errorf("cursor %q: err = %v", c, err)
 		}

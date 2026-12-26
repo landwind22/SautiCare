@@ -28,28 +28,6 @@ const (
 	maxLimit     = 200
 )
 
-// Partner is one system that holds a client certificate. It reads what is in
-// its scope and sends only the listed types.
-type Partner struct {
-	ID    string
-	Reads emslink.Scope
-	Sends []emslink.Type
-}
-
-// EMS912 is the 912 call and dispatch centre's part of the contract.
-func EMS912() Partner {
-	return Partner{ID: "ems-912",
-		Reads: emslink.Scope{Types: []emslink.Type{emslink.IncidentCreated, emslink.IncidentUpdated, emslink.AmbulanceRequested, emslink.AmbulanceWithdrawn, emslink.ErasureRequested}},
-		Sends: []emslink.Type{emslink.IncidentAcknowledged, emslink.AmbulanceReported}}
-}
-
-// Facility is the contract for a system that serves the listed facilities. It
-// sees and confirms only their handovers. Each system needs an ID of its own.
-func Facility(id string, facilities ...string) Partner {
-	return Partner{ID: id, Reads: emslink.Scope{Types: []emslink.Type{emslink.HandoverRecorded, emslink.ErasureRequested}, Facilities: facilities},
-		Sends: []emslink.Type{emslink.HandoverConfirmed}}
-}
-
 // Pin identifies a certificate by the SHA-256 of its public key. Taking a pin
 // off the list ends that partner's access at once.
 func Pin(c *x509.Certificate) string {
@@ -59,7 +37,7 @@ func Pin(c *x509.Certificate) string {
 
 // Server is Sauti's side of the contract.
 type Server struct {
-	Partners map[string]Partner // by Pin
+	Partners map[string]emslink.Partner // by Pin
 	Feed     emslink.Feed
 	Inbox    emslink.Inbox
 	Places   location.File
@@ -80,7 +58,7 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, Partner)) http.HandlerFunc {
+func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, emslink.Partner)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -97,7 +75,7 @@ func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, Partn
 	}
 }
 
-func (s *Server) read(w http.ResponseWriter, r *http.Request, p Partner) {
+func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
 	limit := defaultLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -109,7 +87,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, p Partner) {
 	}
 	page, err := s.Feed.After(r.Context(), p.Reads, r.URL.Query().Get("after"), limit)
 	if errors.Is(err, emslink.ErrCursor) {
-		problem(w, http.StatusBadRequest, "invalid_cursor", "after must be a next value from an earlier answer")
+		problem(w, http.StatusBadRequest, "invalid_cursor", "after is not a next value of this feed; read again from the beginning, without after")
 		return
 	}
 	if err != nil {
@@ -124,7 +102,7 @@ type result struct {
 	Result    string `json:"result"`
 }
 
-func (s *Server) receive(w http.ResponseWriter, r *http.Request, p Partner) {
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		problem(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
 		return
@@ -181,7 +159,7 @@ type referenceData struct {
 
 // reference lists wards and facilities, so that both systems name a place the
 // same way. It leaves out telephone numbers, also those of institutions.
-func (s *Server) reference(w http.ResponseWriter, _ *http.Request, _ Partner) {
+func (s *Server) reference(w http.ResponseWriter, _ *http.Request, _ emslink.Partner) {
 	out := referenceData{Version: s.Places.Version, Status: s.Places.Status, Wards: []place{}, Facilities: []place{}}
 	for _, x := range s.Places.Wards {
 		out.Wards = append(out.Wards, place{ID: x.ID, Name: x.Name.EN, DHIS2OrgUnitID: x.DHIS2OrgUnitID, DispatchCentreID: x.DispatchHubID})
@@ -192,7 +170,7 @@ func (s *Server) reference(w http.ResponseWriter, _ *http.Request, _ Partner) {
 	write(w, http.StatusOK, "application/json", out)
 }
 
-func (s *Server) fail(w http.ResponseWriter, r *http.Request, p Partner, err error) {
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, p emslink.Partner, err error) {
 	s.Log.ErrorContext(r.Context(), "ems link request failed", "partner", p.ID, "err", err)
 	w.Header().Set("Retry-After", "5")
 	problem(w, http.StatusServiceUnavailable, "unavailable", "try again; a message that was already recorded is not recorded twice")

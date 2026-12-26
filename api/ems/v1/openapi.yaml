@@ -9,6 +9,7 @@ info:
 
     - Sauti asks for an ambulance. 912 decides.
     - No message carries a telephone number, a person's name or free text. A field that is not in this contract is refused.
+      Leave out a field that has no value. `null` is refused.
     - A partner without an interface of its own needs only an HTTPS client: it reads with `GET /messages` and answers
       with `POST /messages`. A partner that has an interface can also receive the same messages there (see `webhooks`).
     - A message may arrive more than once. `message_id` stays the same, so the receiver records it once.
@@ -28,9 +29,10 @@ paths:
     get:
       tags: [messages]
       operationId: readMessages
-      summary: Read the messages for this partner, oldest first
+      summary: Read the messages for this partner, in the order in which Sauti published them
       description: |
         Keep `next` and send it as `after` in the next request. An empty list means that there is nothing new.
+        After a 400 with the code `invalid_cursor`, read again from the beginning, without `after`.
         Ask again every few seconds. 912 receives the incident, ambulance request and erasure messages.
         A facility system receives the handover records addressed to the facilities that it serves, and erasures of those.
       parameters:
@@ -241,6 +243,13 @@ components:
         merged_into:
           $ref: "#/components/schemas/Reference"
           description: Present only with the status `merged`. Continue with that incident.
+      if:
+        properties:
+          status: {const: merged}
+      then:
+        required: [merged_into]
+      else:
+        not: {required: [merged_into]}
     Severity: {enum: [red, yellow, green]}
     Category: {enum: [trauma, obstetric, acute_medical, poisoning, other]}
     AgeBand: {enum: [newborn, under_5, age_5_17, age_18_59, age_60_plus, unknown]}
@@ -340,6 +349,14 @@ components:
         request_id: {type: string, format: uuid}
         unit: {$ref: "#/components/schemas/Code"}
         expected_arrival_at: {type: string, format: date-time}
+      if:
+        properties:
+          status: {const: declined}
+      then:
+        required: [request_id]
+        not: {required: [unit]}
+      else:
+        required: [unit]
     Confirmation:
       type: object
       required: [facility_id]
