@@ -48,6 +48,7 @@ type Server struct {
 	Metrics *Metrics // optional
 
 	partners atomic.Pointer[map[string]emslink.Partner] // by Pin
+	changing sync.Mutex
 	once     sync.Once
 	guard    *guard
 }
@@ -65,6 +66,8 @@ func (s *Server) SetPartners(byPin map[string]emslink.Partner) {
 	for _, p := range list {
 		ids = append(ids, p.ID)
 	}
+	s.changing.Lock() // or two changes at once could leave the two lists apart
+	defer s.changing.Unlock()
 	s.guarded().expect(ids)
 	s.partners.Store(&list)
 }

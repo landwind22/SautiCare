@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,4 +153,27 @@ func TestTheSilenceOfAPartnerIsSeenAtEachScrape(t *testing.T) {
 		t.Error("a partner that is off the list was let in")
 	}
 	g.leave(b.ID, true)
+}
+
+// The access list and the silence tracker must name the same partners, also
+// when two changes come at once.
+func TestTwoChangesOfThePartnerListDoNotMix(t *testing.T) {
+	s := &Server{}
+	lists := []map[string]emslink.Partner{{"a": {ID: "a"}}, {"b": {ID: "b"}, "c": {ID: "c"}}}
+	for range 300 {
+		var wg sync.WaitGroup
+		for _, l := range lists {
+			wg.Go(func() { s.SetPartners(l) })
+		}
+		wg.Wait()
+		allowed := *s.partners.Load()
+		if len(allowed) != len(s.guard.state) {
+			t.Fatalf("%d partners may call and %d are watched", len(allowed), len(s.guard.state))
+		}
+		for _, p := range allowed {
+			if s.guard.state[p.ID] == nil {
+				t.Fatalf("%s may call and is not watched", p.ID)
+			}
+		}
+	}
 }
