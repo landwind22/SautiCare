@@ -525,26 +525,39 @@ func (b *bff) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte, bool) {
+var (
+	errNoSession = errors.New("consoleapi: no valid session")
+	// errSessionStore means that the session could not be checked. Access is
+	// refused, but the caller may still be signed in, so it must not read as 401.
+	errSessionStore = errors.New("consoleapi: session store unavailable")
+)
+
+func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte, error) {
 	c, err := r.Cookie(b.cookieName)
 	if err != nil || c.Value == "" {
-		return oidc.Principal{}, nil, false
+		return oidc.Principal{}, nil, errNoSession
 	}
 	hash := oidc.SessionHash(c.Value)
 	sess, ok, err := b.cfg.SessionStore.ConsoleLookupSession(r.Context(), hash, touch, b.cfg.SessionIdleTimeout)
-	if err != nil || !ok {
-		return oidc.Principal{}, nil, false
+	if err != nil {
+		if r.Context().Err() == nil {
+			b.cfg.Logger.Error("console session lookup failed", "err", err)
+		}
+		return oidc.Principal{}, nil, errSessionStore
+	}
+	if !ok {
+		return oidc.Principal{}, nil, errNoSession
 	}
 	role := oidc.Role(sess.Role)
 	if !role.Valid() {
-		return oidc.Principal{}, nil, false
+		return oidc.Principal{}, nil, errNoSession
 	}
 	if b.cfg.DPoP != nil {
 		if sess.DPoPJKT == "" {
-			return oidc.Principal{}, nil, false
+			return oidc.Principal{}, nil, errNoSession
 		}
 		if _, err := b.cfg.DPoP.VerifyProof(r.Header.Get("DPoP"), r, sess.DPoPJKT, ""); err != nil {
-			return oidc.Principal{}, nil, false
+			return oidc.Principal{}, nil, errNoSession
 		}
 	}
 	return oidc.Principal{
@@ -559,12 +572,16 @@ func (b *bff) authenticate(r *http.Request, touch bool) (oidc.Principal, []byte,
 		AMR:           sess.AMR,
 		ExpiresAt:     sess.ExpiresAt,
 		IdleExpiresAt: sess.IdleExpiresAt,
-	}, hash, true
+	}, hash, nil
 }
 
 func (b *bff) handleSession(w http.ResponseWriter, r *http.Request) {
-	p, _, ok := b.authenticate(r, false)
-	if !ok {
+	p, _, err := b.authenticate(r, false)
+	if errors.Is(err, errSessionStore) {
+		http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"authenticated": false,
 			"dev_auth":      b.cfg.DevAuth != nil,
@@ -577,8 +594,12 @@ func (b *bff) handleSession(w http.ResponseWriter, r *http.Request) {
 
 func (b *bff) requireAuth(touch bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, hash, ok := b.authenticate(r, touch)
-		if !ok {
+		p, hash, err := b.authenticate(r, touch)
+		if errors.Is(err, errSessionStore) {
+			http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil {
 			if b.metrics != nil {
 				b.metrics.authFailures.Add(1)
 			}

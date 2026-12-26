@@ -1176,6 +1176,51 @@ func TestStepUpAuthTrustedProxiesAndBackchannelLogout(t *testing.T) {
 	}
 }
 
+// lookupErrStore fails every session lookup, as when op_session is unreachable.
+type lookupErrStore struct{ *fakeStore }
+
+func (lookupErrStore) ConsoleLookupSession(context.Context, []byte, bool, time.Duration) (opstore.ConsoleSession, bool, error) {
+	return opstore.ConsoleSession{}, false, errors.New("opstore: lookup console session: connection refused")
+}
+
+// A store that cannot answer refuses access, but it is not a sign-out: 401
+// makes every open console drop its session.
+func TestSessionStoreFailureIsNotASignOut(t *testing.T) {
+	h, err := NewHandler(ServerConfig{Store: lookupErrStore{newFakeStore()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	cookie := &http.Cookie{Name: "sauti_session", Value: "test-tok"}
+
+	for _, path := range []string{"/auth/session", "/api/v1/ops/snapshot"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("GET %s = %d, want 503", path, resp.StatusCode)
+		}
+		if strings.Contains(string(body), "authenticated") || strings.Contains(string(body), "refused") {
+			t.Errorf("GET %s body must state neither a session nor the cause: %q", path, body)
+		}
+	}
+
+	client := sautiv1connect.NewConsoleServiceClient(connect.NewClient(
+		connecthttp.NewTransport(&http.Client{Transport: cookieRT{cookie: cookie}}, srv.URL, connecthttp.WithProtoJSON()),
+	))
+	_, err = client.GetBoardSnapshot(context.Background(), &v1.GetBoardSnapshotRequest{})
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnavailable {
+		t.Errorf("GetBoardSnapshot error = %v, want CodeUnavailable", err)
+	}
+}
+
 func TestSessionReportsOIDCAvailability(t *testing.T) {
 	da, err := oidc.NewDevAuthenticator("test")
 	if err != nil {
