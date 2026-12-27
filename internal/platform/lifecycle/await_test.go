@@ -108,6 +108,6 @@ func TestASecondSignalDoesNotCutTheShutdownOff(t *testing.T) {
 		}
 		<-ctx.Done()
 		stop() // as Await does
+		time.Sleep(50 * time.Millisecond) // the default action of a second SIGTERM would end this test
 	}
-	time.Sleep(50 * time.Millisecond) // the default action of SIGTERM would have ended this test
 }
