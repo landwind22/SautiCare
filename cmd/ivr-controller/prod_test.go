@@ -55,7 +55,29 @@ func TestCheckProductionVoice(t *testing.T) {
 		t.Fatalf("an empty recording: %v", err)
 	}
 	record("lg/danger.wav", "audio")
-	if err := checkProductionVoice(free, recorded, dir); err != nil {
+	// Asterisk's own second of silence, between the groups of a reference.
+	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "core sounds") {
+		t.Fatalf("no silence: %v", err)
+	}
+	for _, under := range []string{"silence", "en/silence"} {
+		silence := filepath.Join(dir, under)
+		if err := os.MkdirAll(silence, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(silence, "1.sln16"), []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkProductionVoice(free, recorded, dir); err != nil {
+			t.Fatalf("silence in %s: %v", under, err)
+		}
+		if err := os.RemoveAll(silence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "silence"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "silence", "1.wav"), []byte("audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkProductionVoice("0800 123 457", recorded, dir); err == nil || !strings.Contains(err.Error(), "front-door.yaml") {

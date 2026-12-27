@@ -87,7 +87,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 * Good: people can see how often a voice alert reaches a person (the query is in [voice-alerts-failing.md](../runbooks/voice-alerts-failing.md)).
 * Bad: a coordinator call is longer: at most four more recordings and two pauses. Key 1 cuts it at any time.
 * Bad: a number with nothing to connect hears a longer message, in two languages.
-* Neutral: `silence/1` comes with Asterisk's core sounds, not with Sauti's recordings. The Asterisk host must have them, or a call that says a reference may end there.
+* Neutral: `silence/1` comes with Asterisk's core sounds, not with Sauti's recordings. A call that says a reference may end there without them, so production does not start if the file is missing.
 
 Not tested here: a call on a real telephone line, and the recordings themselves.
 

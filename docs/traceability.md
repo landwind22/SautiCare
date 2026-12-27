@@ -325,7 +325,8 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | A call in Luganda is in Luganda to the end | `tests/e2e/m1_ivr_test.go::TestALugandaCallIsLugandaToTheEnd` |
 | A landmark menu has no gaps | `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers` |
 | A responder with an expired certificate hears on an alert call why they are refused (F-31) | none: it needs approved words and a recording |
-| `silence/1` plays on the real Asterisk host, and the calls work on a real telephone line | none: it needs the host, the trunk and the recordings (P0) |
+| Production does not start without `silence/1` from Asterisk's core sounds | `cmd/ivr-controller/prod_test.go::TestCheckProductionVoice` |
+| The calls work on a real telephone line | none: it needs the host, the trunk and the recordings (P0) |
 
 ## A slip reaches nobody, and a text says only what is true (ADR-0070)
 
