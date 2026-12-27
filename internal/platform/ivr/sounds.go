@@ -55,10 +55,10 @@ func Sounds(pr intake.Prompt) []string {
 	return out
 }
 
-// groupPause is one second of silence between the groups of a spoken number
+// GroupPause is one second of silence between the groups of a spoken number
 // (F-39). It is one of Asterisk's own core sounds, not a recording of Sauti's,
 // so the prompt catalogue does not list it.
-const groupPause = "silence/1"
+const GroupPause = "silence/1"
 
 // spokenNumber says a number digit by digit. A space in it is a pause.
 func spokenNumber(grouped string) []string {
@@ -68,7 +68,7 @@ func spokenNumber(grouped string) []string {
 		case r >= '0' && r <= '9':
 			out = append(out, "sauti/digits/"+string(r))
 		case r == ' ':
-			out = append(out, groupPause)
+			out = append(out, GroupPause)
 		}
 	}
 	return out

@@ -15,7 +15,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_HTTP_ADDR` | intake-gw / console-api | callback listener / console API and optional SPA. outbox-relay still reads it, with a warning, when `SAUTI_ADMIN_ADDR` is not set ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `:8080` / `127.0.0.1:8081` |
 | `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker / outbox-relay / console-api | health and metrics listener; each default is a different port, so that the processes can share a host | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` / `127.0.0.1:9103` / `127.0.0.1:9104` |
 | `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI. Plain `http` only on loopback; another host needs `https` | `http://127.0.0.1:8088` |
-| `SAUTI_SOUNDS_DIR` | ivr-controller | Asterisk's sounds directory. Production does not start unless it holds a file for every prompt of the catalogue | `/var/lib/asterisk/sounds` |
+| `SAUTI_SOUNDS_DIR` | ivr-controller | Asterisk's sounds directory. Production does not start unless it holds a file for every prompt of the catalogue, and `silence/1` from Asterisk's core sounds | `/var/lib/asterisk/sounds` |
 | `SAUTI_ARI_USER` | ivr-controller | ARI user | `sauti` |
 | `SAUTI_ARI_PASSWORD` | ivr-controller | ARI password (secret: OpenBao in production) | required |
 | `SAUTI_ARI_APP` | ivr-controller | Stasis application the dialplan hands calls to; after a restart or a reconnect, calls left in it with no worker are handed to a coordinator | `sauti-ivr` |

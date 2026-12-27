@@ -1201,7 +1201,7 @@ func TestTheClosingMessageSaysTheReferenceInGroups(t *testing.T) {
 			t.Errorf("%s says %v\nwant %v", kind, got, want)
 		}
 	}
-	if slices.Contains(requiredSounds(t), groupPause) {
+	if slices.Contains(requiredSounds(t), GroupPause) {
 		t.Error("the catalogue asks for a recording of silence")
 	}
 }
