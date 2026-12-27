@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -276,6 +279,7 @@ func TestATimerFiringWhileTheTermWaitsForItsLoopsDoesNothing(t *testing.T) {
 			done <- outboundTerm(events, &outboundStatus{connected: up}, ivr.Outbound{Alerts: calls}, slowLoop)(lctx)
 		}()
 		<-answered
+		synctest.Wait()         // both events are handled, in the alert calls' own lane
 		lost()                  // the database lock is lost
 		time.Sleep(time.Second) // the no-input timer fires while the loop is still stopping
 		n, hangups := a.played(), a.hungUp()
@@ -306,4 +310,91 @@ func TestTheFrontDoorNeedsAWayToCallOut(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ADR-0068: the voice line says when it is deaf, when nobody can be rung, and
+// when a hand-over is stored nowhere yet.
+func TestTheVoiceLineExportsWhetherItWorks(t *testing.T) {
+	reg := metrics.NewRegistry()
+	var in, out atomic.Bool
+	st := &outboundStatus{}
+	exportVoice(reg, in.Load, st, ivr.New(nil, nil, slog.New(slog.DiscardHandler), ivr.Options{}))
+	expect := func(when string, events, outbound float64) {
+		t.Helper()
+		for name, want := range map[string]float64{"sauti_ivr_events_connected": events, "sauti_ivr_outbound_ready": outbound,
+			"sauti_ivr_calls_open": 0, "sauti_ivr_handovers_unrecorded": 0} {
+			if got, ok := reg.Value(name); !ok || got != want {
+				t.Errorf("%s: %s = %v, want %v", when, name, got, want)
+			}
+		}
+	}
+	expect("not connected, no outbound calls configured", 0, 0)
+	st.connected = out.Load
+	in.Store(true)
+	st.leading.Store(true)
+	expect("leading, outbound stream down", 1, 0)
+	out.Store(true)
+	expect("leading and connected", 1, 1)
+	st.leading.Store(false)
+	expect("standing by", 1, 0)
+}
+
+// syncBuffer is a log that may be read while it is written.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type versions struct {
+	answers []string
+	asked   int
+}
+
+func (v *versions) Version(context.Context) (string, error) {
+	a := v.answers[min(v.asked, len(v.answers)-1)]
+	v.asked++
+	if a == "" {
+		return "", errors.New("asterisk: no answer")
+	}
+	return a, nil
+}
+
+// ADR-0068: an Asterisk with known flaws is reported, never refused.
+func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		var logs syncBuffer
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		v := &versions{answers: []string{"", "22.9.0", "22.10.1"}}
+		go func() {
+			defer close(done)
+			watchVersion(ctx, v, reg.Gauge("old", "x"), slog.New(slog.NewTextHandler(&logs, nil)))
+		}()
+		for _, step := range []struct {
+			after time.Duration
+			want  float64
+			lines int
+		}{{0, 0, 0}, {versionRetry, 1, 1}, {versionEvery, 0, 1}} {
+			time.Sleep(step.after)
+			synctest.Wait()
+			if got, _ := reg.Value("old"); got != step.want || strings.Count(logs.String(), "22.9.0") != step.lines {
+				t.Fatalf("after %v: gauge %v, log %s", step.after, got, logs.String())
+			}
+		}
+		cancel()
+		<-done
+	})
 }

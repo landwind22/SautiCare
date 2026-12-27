@@ -846,6 +846,23 @@ func (q *Queries) MarkOutboxDelivered(ctx context.Context, ids []pgtype.UUID) (i
 	return marked, err
 }
 
+const mostReportsFromOneNumber = `-- name: MostReportsFromOneNumber :one
+SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
+    SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
+     WHERE s.started_at >= clock_timestamp() - $1::interval AND s.phone_mac IS NOT NULL
+     GROUP BY s.phone_mac) n
+`
+
+// The most emergencies that one phone number has opened within the window. A
+// count only: intake-gw exports it, so that a person hears of a number that
+// keeps reporting. It is never blocked (nobody is turned away).
+func (q *Queries) MostReportsFromOneNumber(ctx context.Context, within pgtype.Interval) (int32, error) {
+	row := q.db.QueryRow(ctx, mostReportsFromOneNumber, within)
+	var reports int32
+	err := row.Scan(&reports)
+	return reports, err
+}
+
 const openIncident = `-- name: OpenIncident :one
 SELECT o.incident_id::uuid AS incident_id, o.reference::text AS reference, o.event_id::uuid AS event_id,
        o.t1::timestamptz AS t1, o.created::boolean AS created

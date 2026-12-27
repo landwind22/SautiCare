@@ -3,12 +3,14 @@
 package opstore_test
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"testing"
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
@@ -169,5 +171,83 @@ func TestEverySuspensionIsToldToACoordinator(t *testing.T) {
 		if changed, err := r.console.ResumeDispatch(ctx, "reviewed", staff); err != nil || !changed {
 			t.Fatalf("resume %d: %v %v", n+1, changed, err)
 		}
+	}
+}
+
+// ADR-0068: a number that keeps reporting is counted, by the emergencies it
+// opened, not by how often it dialled, and withheld numbers are nobody's.
+func TestTheBusiestNumberIsCounted(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	owner := r.c.Owner(t, pg.StoreOperational)
+	if _, err := owner.Exec(ctx, "UPDATE op.sessions SET started_at = clock_timestamp() - interval '2 hours'"); err != nil {
+		t.Fatal(err)
+	}
+	count := func(want int) {
+		t.Helper()
+		if n, err := r.intake.MostReportsFromOneNumber(ctx, time.Hour); err != nil || n != want {
+			t.Fatalf("the busiest number opened %d (%v), want %d", n, err, want)
+		}
+	}
+	count(0)
+	number := func(seed byte) crypto.MAC { return crypto.MAC{KeyID: "dev:k:2", Sum: bytes.Repeat([]byte{seed}, 32)} }
+	open := func(mac crypto.MAC) incident.Opened {
+		t.Helper()
+		p := openParams(t)
+		p.PhoneMAC = mac
+		if len(mac.Sum) == 0 {
+			p.Phone = crypto.Sealed{}
+		}
+		o, err := r.intake.OpenIncident(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	first := open(number(1))
+	open(number(1))
+	open(number(2))
+	for range 4 {
+		open(crypto.MAC{})
+	}
+	for _, call := range []string{"redial-1", "redial-2", "redial-3"} {
+		if _, err := r.intake.ResumeSession(ctx, incident.ResumeParams{IncidentID: first.IncidentID, Channel: incident.ChannelIVR, SessionID: uuid.NewV7(),
+			ProviderSessionID: call, IdemKey: "ivr:" + call + ":start", Phone: crypto.Sealed{KeyID: "dev:k:2", Ciphertext: []byte{1}}, PhoneMAC: number(1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count(2)
+}
+
+// F-23, ADR-0068: calls of one category wait for each other's decision, because
+// one of them may join the other; a call of another category never does. One
+// lock for every call made each write to disk a queue for the whole country.
+func TestOnlyCallsOfOneCategoryWaitForEachOther(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7347010, hashtext('trauma'))"); err != nil { // a slow decision
+		t.Fatal(err)
+	}
+	same, other := triaged(t, r.intake, "trauma"), triaged(t, r.intake, "breathing")
+	done := make(chan error, 1)
+	go func() { _, err := dispatchOrMerge(r.intake, same, "trauma", 700); done <- err }()
+	if out, err := dispatchOrMerge(r.intake, other, "breathing", 700); err != nil || out.Merged {
+		t.Fatalf("a call of another category: %+v %v", out, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("a call of the same category did not wait (%v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

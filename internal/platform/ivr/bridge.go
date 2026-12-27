@@ -60,6 +60,8 @@ type BridgeARI interface {
 	CreateBridge(ctx context.Context, bridgeID string) error
 	AddToBridge(ctx context.Context, bridgeID, channelID string) error
 	DestroyBridge(ctx context.Context, bridgeID string) error
+	ListChannels(ctx context.Context) ([]ari.Channel, error)
+	ListBridges(ctx context.Context) (map[string][]string, error)
 }
 
 // BridgeKeys computes the lookup hashes of a number (crypto.Identifiers).
@@ -73,6 +75,7 @@ type BridgeConfig struct {
 	Store    BridgeStore
 	Keys     BridgeKeys
 	Opener   Opener
+	App      string        // the outbound Stasis application (default sauti-alerts)
 	Dial     string        // endpoint template with {number}
 	CallerID string        // the number the other party sees: Sauti's (placeholder until P0)
 	Ring     time.Duration // how long the other party's phone rings (default 30 s)
@@ -144,6 +147,9 @@ func NewBridge(c BridgeConfig) (*Bridge, error) {
 		return nil, errors.New("ivr: the bridge needs ARI, a store, keys, an opener, a dial template with {number} and Sauti's number")
 	}
 	c.Ring, c.Language, c.Log, c.OpTimeout = defaults(c.Ring, c.Language, c.Log, c.OpTimeout)
+	if c.App == "" {
+		c.App = "sauti-alerts"
+	}
 	if c.NoAnswerAfter <= 0 {
 		c.NoAnswerAfter = c.Ring + 5*time.Second
 	}
@@ -497,7 +503,7 @@ func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeT
 		b.toCoordinator(ctx, st)
 		return
 	}
-	st.id, st.bridgeID, st.incident = id, "bridge-"+id.String(), t.IncidentID
+	st.id, st.bridgeID, st.incident = id, bridgePrefix+id.String(), t.IncidentID
 	b.byID[id] = st
 	endpoint, err := b.endpoint(octx, st.by, t)
 	if err == nil {
@@ -685,10 +691,85 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 	octx, cancel := b.op(context.WithoutCancel(ctx))
 	defer cancel()
 	b.cut(octx, st)
-	if err := b.c.ARI.Continue(octx, st.inbound, FallbackContext, "s", 1); err != nil {
+	err := b.c.ARI.Continue(octx, st.inbound, FallbackContext, "s", 1)
+	switch {
+	case errors.Is(err, ari.ErrNotInStasis):
+		// It has ended, or somebody has already taken it: never hang up a
+		// caller who was put through.
+		b.c.Log.Warn("bridge call already left the application; not hung up", "channel", st.inbound)
+		delete(b.calls, st.inbound)
+	case err != nil:
 		b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up", "err", err)
 		b.hangup(ctx, st.inbound)
 	}
+}
+
+// bridgePrefix begins the ID of each mixing bridge; the bridge call's ID ends it.
+const bridgePrefix = "bridge-"
+
+// AdoptLost runs Adopt once after the event stream (re)connects, and again
+// until Asterisk answers. It is one of the outbound leader's loops, which
+// start again with the stream.
+func (b *Bridge) AdoptLost(ctx context.Context) error {
+	for wait := adoptGrace; ; wait = readoptAfter {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		err := b.Adopt(ctx)
+		if err == nil {
+			return nil
+		}
+		b.c.Log.Error("bridge calls not adopted; trying again", "err", err)
+	}
+}
+
+// Adopt takes over the bridge calls that an earlier leader left behind.
+// Asterisk keeps a call in the application when the process serving it ends,
+// so a caller still being asked something, or waiting for an answer, would
+// hear silence: a coordinator takes them (hard constraint 14). Two people who
+// are already talking are left to talk; their call is logged and torn down as
+// usual when one of them hangs up.
+func (b *Bridge) Adopt(ctx context.Context) error {
+	octx, cancel := b.op(ctx)
+	defer cancel()
+	chans, err := b.c.ARI.ListChannels(octx)
+	if err != nil {
+		return err
+	}
+	bridges, err := b.c.ARI.ListBridges(octx)
+	if err != nil {
+		return err // who is talking is unknown: cut nobody off
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, ch := range chans {
+		if ch.App != b.c.App || ch.Arg != "bridge" || b.calls[ch.ID] != nil {
+			continue
+		}
+		st := &bridgeCall{inbound: ch.ID}
+		b.calls[ch.ID] = st
+		for bridgeID, members := range bridges {
+			id, err := uuid.Parse(strings.TrimPrefix(bridgeID, bridgePrefix))
+			if err != nil || !slices.Contains(members, ch.ID) {
+				continue
+			}
+			st.id, st.bridgeID = id, bridgeID
+			if i := slices.IndexFunc(members, func(m string) bool { return m != ch.ID }); i >= 0 {
+				st.leg, st.answered = members[i], true
+			}
+		}
+		if st.answered {
+			b.byID[st.id], b.calls[st.leg] = st, st
+			b.c.Log.Info("bridge call taken over; both parties are talking", "bridge_call", st.id)
+			continue
+		}
+		b.c.Log.Warn("bridge call found with nobody serving it; to a coordinator", "channel", ch.ID)
+		b.teardown(ctx, st, dispatch.BridgeFailed)
+		b.toCoordinator(ctx, st)
+	}
+	return nil
 }
 
 // teardown logs the result and destroys the bridge, each in a time of its

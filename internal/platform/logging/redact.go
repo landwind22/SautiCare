@@ -23,8 +23,24 @@ const (
 
 // numberRun matches a run of digits optionally separated by spaces or
 // hyphens, with an optional leading '+'. Runs are redacted only when they
-// contain at least minDigits digits.
-var numberRun = regexp.MustCompile(`\+?\d[\d \-]*\d`)
+// contain at least minDigits digits. Its first form is one of Sauti's own row
+// IDs (a version 7 UUID), whose digits and hyphens can look like such a run
+// and which a log reader needs whole.
+var numberRun = regexp.MustCompile(rowID + `|\+?\d[\d \-]*\d`)
+
+const rowID = `\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`
+
+var isRowID = regexp.MustCompile(`^` + rowID + `$`)
+
+// callID is an Asterisk unique ID: an optional system name, the time in
+// seconds and a counter, as in sauti-1798380000.42. Under a call or channel key
+// it is kept, so that one call's lines can be found; nine or more digits
+// anywhere else, and any other value under these keys, are still masked. A
+// phone number never has the full stop.
+var (
+	callKeys = map[string]bool{"call": true, "channel": true}
+	callID   = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z_]{0,31}-)?1[0-9]{9}\.[0-9]{1,8}$`)
+)
 
 var deniedKeys = map[string]bool{
 	"phone": true, "msisdn": true, "phonenumber": true, "phone_number": true,
@@ -66,6 +82,9 @@ func Setup(w io.Writer) *slog.Logger {
 func RedactString(s string) string {
 	s = emailAddr.ReplaceAllString(s, redactedEmail)
 	return numberRun.ReplaceAllStringFunc(s, func(m string) string {
+		if isRowID.MatchString(m) {
+			return m
+		}
 		n := 0
 		for i := range len(m) {
 			if m[i] >= '0' && m[i] <= '9' {
@@ -85,6 +104,9 @@ func replaceAttr(groups []string, a slog.Attr) slog.Attr {
 	}
 	if correlationKeys[a.Key] && hexID.MatchString(a.Value.String()) {
 		return a // a masked ID cannot be searched for
+	}
+	if callKeys[a.Key] && a.Value.Kind() == slog.KindString && callID.MatchString(a.Value.String()) {
+		return a
 	}
 	if deniedKeys[strings.ToLower(a.Key)] {
 		return slog.String(a.Key, redactedValue)

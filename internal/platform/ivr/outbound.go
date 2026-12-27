@@ -41,8 +41,75 @@ type outboundHandler interface {
 	Handle(ctx context.Context, e Event)
 }
 
-// Handle routes one event; an answered call of no known kind is hung up.
+// Handle runs one event to its end; an answered call of no known kind is hung
+// up.
 func (o Outbound) Handle(ctx context.Context, e Event) {
+	for _, h := range o.route(e) {
+		h.Handle(ctx, e)
+	}
+}
+
+// laneDepth is how many events one kind of call may have waiting before the
+// event stream itself waits for it.
+const laneDepth = 1024
+
+// Lanes returns a Handle that gives each kind of call its own queue, so that a
+// slow database or Asterisk request for one kind (up to its own deadline)
+// never holds back another: a coordinator's key is heard while a bridge call is
+// being looked up. One kind's events stay in order. wait ends the lanes once
+// the stream has: it returns when the event each is on is done.
+func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
+	return lanesOf(ctx, o.route)
+}
+
+func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
+	lanes := map[outboundHandler]chan Event{}
+	var running sync.WaitGroup
+	return func(e Event) {
+			for _, h := range route(e) {
+				lane := lanes[h]
+				if lane == nil {
+					lane = make(chan Event, laneDepth)
+					lanes[h] = lane
+					running.Go(func() {
+						for e := range lane {
+							if ctx.Err() == nil { // the next leader owns the calls from then on
+								h.Handle(ctx, e)
+							}
+						}
+					})
+				}
+				lane <- e
+			}
+		}, func() {
+			for _, lane := range lanes {
+				close(lane)
+			}
+			running.Wait()
+		}
+}
+
+// unknown ends an answered call of no known kind.
+type unknown struct{ ari AlertARI }
+
+func (u unknown) Handle(ctx context.Context, e Event) {
+	if u.ari == nil {
+		return
+	}
+	// A call put through with no bridge in this process (no caller ID or
+	// dial template configured): a coordinator answers (rule 14).
+	if c, ok := u.ari.(interface {
+		Continue(ctx context.Context, channelID, dialContext, extension string, priority int) error
+	}); ok && len(e.Args) > 0 && e.Args[0] == "bridge" {
+		if err := c.Continue(ctx, e.ChannelID, FallbackContext, "s", 1); err == nil {
+			return
+		}
+	}
+	_ = u.ari.Hangup(ctx, e.ChannelID) // not a call Sauti placed: end it
+}
+
+// route lists the kinds of call that an event concerns.
+func (o Outbound) route(e Event) []outboundHandler {
 	byKind := map[string]outboundHandler{}
 	if o.Alerts != nil {
 		byKind["alert"] = o.Alerts
@@ -62,31 +129,14 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	if e.Type == EventStasisStart {
 		if len(e.Args) > 0 {
 			if h, ok := byKind[e.Args[0]]; ok {
-				h.Handle(ctx, e)
-				return
+				return []outboundHandler{h}
 			}
 		}
-		if o.ARI == nil {
-			return
-		}
-		// A call put through with no bridge in this process (no caller ID or
-		// dial template configured): a coordinator answers (rule 14).
-		if c, ok := o.ARI.(interface {
-			Continue(ctx context.Context, channelID, dialContext, extension string, priority int) error
-		}); ok && len(e.Args) > 0 && e.Args[0] == "bridge" {
-			if err := c.Continue(ctx, e.ChannelID, FallbackContext, "s", 1); err == nil {
-				return
-			}
-		}
-		_ = o.ARI.Hangup(ctx, e.ChannelID) // not a call Sauti placed: end it
-		return
+		return []outboundHandler{unknown{o.ARI}}
 	}
 	// Every other event goes to each kind once (the bridge serves two kinds).
-	for _, h := range []outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Desk, o.Bridge} {
-		if h != nil && !reflect.ValueOf(h).IsNil() {
-			h.Handle(ctx, e)
-		}
-	}
+	return slices.DeleteFunc([]outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Desk, o.Bridge},
+		func(h outboundHandler) bool { return reflect.ValueOf(h).IsNil() })
 }
 
 // ForwardStore is the store as forwarding calls see it (op_ivr).

@@ -154,6 +154,15 @@ FROM op.incidents i
 WHERE i.state NOT IN ('closed', 'merged') AND 'needs_location_callback' = ANY (i.flags)
 ORDER BY op.coordinator_rank(i.severity, i.danger), i.t1;
 
+-- name: MostReportsFromOneNumber :one
+-- The most emergencies that one phone number has opened within the window. A
+-- count only: intake-gw exports it, so that a person hears of a number that
+-- keeps reporting. It is never blocked (nobody is turned away).
+SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
+    SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
+     WHERE s.started_at >= clock_timestamp() - sqlc.arg(within)::interval AND s.phone_mac IS NOT NULL
+     GROUP BY s.phone_mac) n;
+
 -- name: ClockWindow :one
 -- Which window of the given length (seconds) the database's clock is in: an
 -- idempotency key that carries it repeats only within the window.

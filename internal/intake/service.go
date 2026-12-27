@@ -197,6 +197,11 @@ type session struct {
 	// trigger still locates a typed landmark: the text itself is sealed, and
 	// intake cannot read it back.
 	landmark string
+	// resumed marks a voice call that continues a report another session
+	// began. The number a voice call shows can be forged, so such a call may
+	// add answers but not take the report away from its caller: it neither
+	// closes it nor changes the number to call back (ADR-0068).
+	resumed bool
 }
 
 func (s session) key(screen int, suffix string) string {
@@ -209,24 +214,27 @@ func (s session) key(screen int, suffix string) string {
 
 // open finds or creates the incident for a session's first callback: a
 // redial from the same number within the resume window continues the
-// caller's unfinished incident (Guide §4), otherwise a new incident opens.
-func (s *Service) open(ctx context.Context, ch incident.Channel, providerSession, serviceCode, network string, phone pii.Phone, idem string) (incident.Opened, error) {
+// caller's unfinished incident (Guide §4), which resumed reports, otherwise a
+// new incident opens.
+func (s *Service) open(ctx context.Context, ch incident.Channel, providerSession, serviceCode, network string, phone pii.Phone, idem string) (o incident.Opened, resumed bool, err error) {
 	if !phone.IsZero() {
 		macs, err := s.d.Keys.PhoneLookupMACs(ctx, phone)
 		if err != nil {
-			return incident.Opened{}, err
+			return incident.Opened{}, false, err
 		}
 		id, ok, err := s.d.Reader.FindResumable(ctx, macs, s.d.ResumeWindow)
 		if err != nil {
-			return incident.Opened{}, err
+			return incident.Opened{}, false, err
 		}
 		if ok {
-			return s.d.Incidents.ResumeSession(ctx, incident.ResumeSession{IncidentID: id, Channel: ch,
+			o, err = s.d.Incidents.ResumeSession(ctx, incident.ResumeSession{IncidentID: id, Channel: ch,
 				ProviderSessionID: providerSession, NetworkCode: network, Phone: phone, IdemKey: idem})
+			return o, true, err
 		}
 	}
-	return s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: ch, ProviderSessionID: providerSession,
+	o, err = s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: ch, ProviderSessionID: providerSession,
 		ServiceCode: serviceCode, NetworkCode: network, Phone: phone, IdemKey: idem})
+	return o, false, err
 }
 
 // HandleUSSD answers one callback: replay a stored step, or interpret the
@@ -259,7 +267,7 @@ func (s *Service) HandleUSSD(ctx context.Context, r USSDRequest) (Screen, error)
 	var incidentID uuid.UUID
 	var pr Prompt
 	if !hasPrev {
-		opened, err := s.open(ctx, ch, r.SessionID, r.ServiceCode, r.NetworkCode, r.Phone, sess.idem+":start")
+		opened, _, err := s.open(ctx, ch, r.SessionID, r.ServiceCode, r.NetworkCode, r.Phone, sess.idem+":start")
 		if err != nil {
 			return Screen{}, err
 		}
@@ -342,6 +350,9 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 	if err := s.apply(ctx, p, *sess, out); err != nil {
 		return Prompt{}, err
 	}
+	if sess.resumed && out.OutOfArea {
+		return s.d.Machine.prompt(p, KindOutOfArea, sess.hasPhone), nil // the answer itself was not kept
+	}
 	if out.FreeText != "" {
 		if sess.landmark, err = s.matchTyped(ctx, p.Ward, out.FreeText); err != nil {
 			return Prompt{}, err
@@ -413,7 +424,10 @@ func newEvent(id uuid.UUID, typ incident.EventType, actor string, payload any, i
 // sealed identifier first (idempotent on its own key), then one batch of the
 // screen.answered event with, at screen 5, the classification (and on a
 // rule error its flag and escalation) and, for "Somewhere else", the
-// out-of-area flag and closure. T2 follows in catchUp.
+// out-of-area flag and closure. T2 follows in catchUp. "Somewhere else" on a
+// voice call that resumed the report records the flag only: the ward is asked
+// again when the caller goes on, and the sweeper tells a coordinator, as of
+// any other report left unfinished after a danger sign.
 func (s *Service) apply(ctx context.Context, p incident.Projection, sess session, out Outcome) error {
 	a := *out.Answer
 	id := p.ID
@@ -445,21 +459,31 @@ func (s *Service) apply(ctx context.Context, p incident.Projection, sess session
 		batch = append(batch, cls...)
 	}
 	if out.OutOfArea {
+		if sess.resumed {
+			batch = nil // the ward stays unanswered
+		}
 		flag, err := newEvent(id, incident.EvFlagged, incident.ActorSystem, map[string]string{"flag": FlagOutOfArea}, incidentKey(id, FlagOutOfArea), "")
 		if err != nil {
 			return err
 		}
+		batch = append(batch, flag)
 		// Flag on, after a danger yes or a red classification: escalate and
 		// stay open, as a closed incident is never rung (ADR-0034).
-		end, err := newEvent(id, incident.EvClosed, incident.ActorSystem, map[string]string{"reason": FlagOutOfArea}, incidentKey(id, "close"), "")
-		if s.d.OutOfAreaEscalateAfterDanger && (p.Danger == "yes" || p.Severity == incident.SevRed) {
-			end, err = newEvent(id, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonOutOfAreaAfterDanger},
+		switch {
+		case s.d.OutOfAreaEscalateAfterDanger && (p.Danger == "yes" || p.Severity == incident.SevRed):
+			esc, err := newEvent(id, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonOutOfAreaAfterDanger},
 				incident.EscalationKey(incident.ReasonOutOfAreaAfterDanger, ""), "")
+			if err != nil {
+				return err
+			}
+			batch = append(batch, esc)
+		case !sess.resumed:
+			end, err := newEvent(id, incident.EvClosed, incident.ActorSystem, map[string]string{"reason": FlagOutOfArea}, incidentKey(id, "close"), "")
+			if err != nil {
+				return err
+			}
+			batch = append(batch, end)
 		}
-		if err != nil {
-			return err
-		}
-		batch = append(batch, flag, end)
 	}
 	_, err = s.d.Incidents.AppendBatch(ctx, batch)
 	return err

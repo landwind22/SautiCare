@@ -163,6 +163,7 @@ func run(log *slog.Logger) error {
 	// A handed-over call's caller ID is masked by the fallback dialplan
 	// (SAUTI_CALLER_ID in extensions.conf), never by an ARI request (rule 5).
 	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, pool)
 	dial, line, callerID := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL"), os.Getenv("SAUTI_ARI_CALLER_ID")
 	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
 	ctrl := ivr.New(client, built.Service, log, callOptions(reg, store, ids, log, dial, callerID))
@@ -174,6 +175,7 @@ func run(log *slog.Logger) error {
 	ready := readiness(pool.Ping, client)
 	outbound := &outboundStatus{}
 	ready["outbound_events"] = outboundReady(outbound)
+	exportVoice(reg, client.EventsConnected, outbound, ctrl)
 	admin.Handle("/readyz", health.Handler(nil, ready))
 	// Speech health is optional assist. A down sidecar must not mark the
 	// voice line unready: keypad Tool 1 remains required (ADR-0053).
@@ -197,6 +199,7 @@ func run(log *slog.Logger) error {
 	go func() { errc <- adminSrv.ListenAndServe() }()
 	ctrlDone := make(chan struct{})
 	go func() { defer close(ctrlDone); errc <- ctrl.Run(ctx, client) }()
+	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports."), log)
 
 	// Outbound calls (M2 Part B; scenarios 7–9, 11): an alert still pending
 	// after voice_fallback_after rings the responder; forwarded health centres
@@ -220,6 +223,7 @@ func run(log *slog.Logger) error {
 		out := ivr.Outbound{ARI: alertClient}
 		var loops []func(context.Context) error
 		if dial != "" {
+			alertApp := env.Default("SAUTI_ARI_ALERT_APP", "sauti-alerts")
 			calls, err := ivr.NewAlertCalls(ivr.AlertCallsConfig{ARI: alertClient, Store: store, Opener: crypto.NewEnvelope(keys, rand.Reader),
 				Dial: dial, CallerID: callerID, After: cfg.Dispatch.VoiceFallbackAfter.Duration, Copy: cfg.Responder,
 				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log})
@@ -237,9 +241,10 @@ func run(log *slog.Logger) error {
 			// reach each other through Sauti's number; nothing is recorded.
 			if callerID != "" {
 				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store, Keys: ids,
-					Opener: crypto.NewEnvelope(keys, rand.Reader), Dial: dial, CallerID: callerID, Log: log}); err != nil {
+					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Log: log}); err != nil {
 					return err
 				}
+				loops = append(loops, out.Bridge.AdoptLost)
 			} else {
 				log.Warn("SAUTI_ARI_CALLER_ID is not set: no masked bridge (the other party would see no Sauti number)")
 			}
@@ -325,7 +330,9 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
 		OnEscalationLost: func() { lost.Add(1) },
 		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
-		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice.")}
+		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
+		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that reached the automatic questions."),
+		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
 		o.Offers = ivr.Offers(store, ids, log)
 	}
@@ -355,6 +362,53 @@ var outboundPoll = 500 * time.Millisecond
 type outboundStatus struct {
 	leading   atomic.Bool
 	connected func() bool
+}
+
+// exportVoice exports what a person must hear about when the voice line stops:
+// the event stream that brings calls in, the leader that rings responders and
+// coordinators, and hand-overs that are stored nowhere yet.
+func exportVoice(reg *metrics.Registry, connected func() bool, out *outboundStatus, ctrl *ivr.Controller) {
+	bit := func(on bool) float64 { return map[bool]float64{true: 1}[on] }
+	reg.GaugeFunc("sauti_ivr_events_connected", "1 while this instance receives Asterisk's events, without which no call is served.",
+		func() float64 { return bit(connected()) })
+	reg.GaugeFunc("sauti_ivr_outbound_ready", "1 while this instance leads outbound calls and receives their events.",
+		func() float64 { return bit(out.leading.Load() && out.connected()) })
+	reg.GaugeFunc("sauti_ivr_calls_open", "Calls being served.", func() float64 { return float64(ctrl.OpenCalls()) })
+	reg.GaugeFunc("sauti_ivr_handovers_unrecorded", "Hand-over escalations not yet stored; a restart would lose them.",
+		func() float64 { return float64(ctrl.UnrecordedHandOvers()) })
+}
+
+// How often Asterisk's version is read, and how soon again when it did not
+// answer.
+const (
+	versionEvery = time.Hour
+	versionRetry = time.Minute
+)
+
+// watchVersion warns while Asterisk is not a release that Sauti supports. It
+// never stops the voice line: an old Asterisk that answers calls is better
+// than none.
+func watchVersion(ctx context.Context, a interface {
+	Version(ctx context.Context) (string, error)
+}, unsupported *metrics.Gauge, log *slog.Logger) {
+	for {
+		wait := versionEvery
+		v, err := a.Version(ctx)
+		switch {
+		case err != nil:
+			wait = versionRetry
+		case ari.Supported(v):
+			unsupported.Set(0)
+		default:
+			unsupported.Set(1)
+			log.Warn("Asterisk is not a release that Sauti supports", "version", v, "minimum", ari.MinimumVersion)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 // errOutboundEvents fails readiness on the outbound leader while its event
@@ -401,7 +455,11 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 		}()
 		var sub sync.WaitGroup
 		defer sub.Wait()
-		sub.Go(func() { _ = events(lctx, func(e ari.Event) { out.Handle(lctx, e) }) })
+		sub.Go(func() {
+			handle, finish := out.Lanes(lctx)
+			defer finish()
+			_ = events(lctx, handle)
+		})
 		t := time.NewTicker(outboundPoll)
 		defer t.Stop()
 		for {

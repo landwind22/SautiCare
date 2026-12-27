@@ -242,3 +242,65 @@ func TestHandOverEscalatesTheSurvivorOfAMergedCall(t *testing.T) {
 		t.Fatalf("escalations on %v, want one on the survivor %s", on, a.incidentID())
 	}
 }
+
+// ADR-0068: the number a voice call shows can be forged. A call that resumes a
+// report another session began can add answers, but "somewhere else" does not
+// close the report, and it cannot send the call-back to another number.
+func TestAResumedCallCannotTakeTheReportAway(t *testing.T) {
+	r := newRig(t, nil, nil)
+	c := r.dial(t, "S1", "0772123456")
+	c.send("")
+	for _, in := range []string{"1", "1", "1", "3", "1"} { // danger yes
+		c.send(in)
+	}
+	forged := r.callIVR(t, "forged", "+256772123456")
+	if forged.last.Kind != KindWard {
+		t.Fatalf("the call was asked %s", forged.last.Kind)
+	}
+	if end := forged.press("5"); !end.End || end.Kind != KindOutOfArea {
+		t.Fatalf("somewhere else: %+v", end)
+	}
+	p := forged.projection()
+	if p.ID != c.incidentID() || p.State.Terminal() || p.Ward != "" || !slices.Contains(p.Flags, FlagOutOfArea) {
+		t.Fatalf("after the forged call: %+v", p)
+	}
+	if got := AbandonmentEscalation(Idle{ID: p.ID, Danger: p.Danger, Ward: p.Ward, Severity: p.Severity}); got != incident.ReasonAbandonedDangerYes {
+		t.Fatalf("a report left there escalates as %q", got)
+	}
+	// The caller goes on from their own phone, where they were.
+	for _, in := range []string{"1", "1"} {
+		c.send(in)
+	}
+	if p = c.projection(); p.T[2] == nil || p.Ward == "" {
+		t.Fatalf("the caller could not go on: %+v", p)
+	}
+	if again := r.callIVR(t, "forged-2", "+256772123456"); again.last.Kind != KindComplete || again.projection().LastScreen != 8 {
+		t.Fatalf("a resumed call was asked %s", again.last.Kind)
+	}
+	for id, v := range r.inc.idents {
+		t.Errorf("identifier %s holds %q: the call-back number changed", id, v)
+	}
+}
+
+// A caller who began by voice chooses where to be called, and closes a report
+// from outside the area, as on USSD.
+func TestACallThatBeganTheReportDecidesAsOnUSSD(t *testing.T) {
+	r := newRig(t, nil, nil)
+	v := r.callIVR(t, "c1", "+256772123456")
+	for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+		v.press(in)
+	}
+	if v.last.Kind != KindCallback {
+		t.Fatalf("asked %s", v.last.Kind)
+	}
+	if done := v.press("0772999888"); !done.End || len(r.inc.idents) != 1 {
+		t.Fatalf("closing %+v, identifiers %v", done, r.inc.idents)
+	}
+	out := r.callIVR(t, "c2", "+256772123457")
+	for _, in := range []string{"1", "2", "1", "3", "2", "5"} {
+		out.press(in)
+	}
+	if p := out.projection(); p.State != incident.StateClosed {
+		t.Fatalf("an own report from outside the area is %s", p.State)
+	}
+}

@@ -138,6 +138,50 @@ groups:
           summary: Sauti cannot tell who dials the code, or open their menu; responders may be unable to accept on it.
           runbook: docs/runbooks/intake-gateway-errors.md
 
+      # On a quiet night a broken intake sees only a caller or two, too few for
+      # the rule above.
+      - alert: SautiUSSDVoiceFallbackLowVolume
+        expr: |
+          sum(increase(sauti_ussd_voice_fallback_total[30m])) >= 2
+          and
+          sum(increase(sauti_ussd_voice_fallback_total[30m])) > 0.5 * sum(increase(sauti_ussd_callbacks_total[30m]))
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Most USSD callbacks in the last half hour fell back to the voice line; intake may be failing every caller.
+          runbook: docs/runbooks/intake-gateway-errors.md
+
+      - alert: SautiUSSDCallbacksRefused
+        expr: sum(increase(sauti_ussd_rejected_total[30m])) >= 2
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: intake-gw refused USSD callbacks before intake; if they are the network's, callers get no answer at all.
+          runbook: docs/runbooks/intake-gateway-errors.md
+
+      # Never blocks a caller: it asks a person to look.
+      - alert: SautiManyReportsFromOneNumber
+        expr: max(sauti_reports_from_one_number) >= 5
+        for: 1m
+        labels:
+          severity: warn
+        annotations:
+          summary: One phone number has opened five or more emergencies within an hour; every one is still served.
+          runbook: docs/runbooks/surge.md
+
+  - name: sauti-store
+    rules:
+      - alert: SautiDatabaseConnectionsHigh
+        expr: max(sauti_db_connections_in_use / sauti_db_connections_max) >= 0.9
+        for: 2m
+        labels:
+          severity: warn
+        annotations:
+          summary: A Sauti process is using at least 90 percent of its database connections; requests will soon wait.
+          runbook: docs/runbooks/surge.md
+
   - name: sauti-dispatch-freshness
     rules:
       - alert: SautiDispatchPassStale
@@ -157,6 +201,44 @@ groups:
         annotations:
           summary: A dispatch wake is more than 2 minutes overdue.
           runbook: docs/runbooks/dispatch-worker-down.md
+
+      # A suspension is a decision, but nobody may forget it: it pages for as long
+      # as it lasts.
+      - alert: SautiDispatchSuspended
+        expr: max(sauti_dispatch_suspended) >= 1
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Dispatch is suspended; no responder is alerted, and every report goes to the coordinators.
+          runbook: docs/runbooks/suspension-and-resumption.md
+
+      - alert: SautiDispatchPassFailing
+        expr: sum(increase(sauti_dispatch_pass_failures_total[10m])) >= 3
+        for: 1m
+        labels:
+          severity: warn
+        annotations:
+          summary: Dispatch passes keep failing for some incidents; coordinators are taking them.
+          runbook: docs/runbooks/dispatch-worker-down.md
+
+      # One emergency sends a handful of messages, so three failures that
+      # outnumber the successes are enough to tell a person.
+      - alert: SautiSMSFailing
+        expr: |
+          (
+            sum(increase(sauti_sms_refused_total[10m])) + sum(increase(sauti_sms_unknown_total[10m]))
+          ) >= 3
+          and
+          (
+            sum(increase(sauti_sms_refused_total[10m])) + sum(increase(sauti_sms_unknown_total[10m]))
+          ) > sum(increase(sauti_sms_sent_total[10m]))
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Most SMS messages are failing; responders, callers and health centres are not being told.
+          runbook: docs/runbooks/sms-gateway-down.md
 
   - name: sauti-audit-pipeline
     rules:
@@ -179,12 +261,12 @@ groups:
           runbook: docs/runbooks/outbox-relay-lag.md
 
       - alert: SautiOutboxPoison
-        expr: sum(increase(sauti_outbox_poison_total[15m])) >= 1
+        expr: max(sauti_outbox_halted) >= 1
         for: 1m
         labels:
           severity: page
         annotations:
-          summary: outbox-relay recorded a poison row that violates the audit payload contract.
+          summary: A poison row that violates the audit payload contract holds the audit relay; it is tried again every minute.
           runbook: docs/runbooks/outbox-poison-row.md
 
       - alert: SautiAuditChainDiverged
@@ -198,6 +280,49 @@ groups:
 
   - name: sauti-ivr
     rules:
+      - alert: SautiVoiceLineDown
+        expr: max(sauti_ivr_events_connected) < 1 or absent(sauti_ivr_events_connected)
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: No ivr-controller receives Asterisk's events; voice callers reach only the coordinators' fallback line.
+          runbook: docs/runbooks/ivr-controller-down.md
+
+      # A new leader takes over within seconds. Two minutes means nobody can be
+      # rung, coordinators included.
+      - alert: SautiOutboundCallsDown
+        expr: max(sauti_ivr_outbound_ready) < 1 or absent(sauti_ivr_outbound_ready)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: No ivr-controller can place calls; coordinators, responders and health centres are not being rung.
+          runbook: docs/runbooks/voice-alerts-failing.md
+
+      - alert: SautiVoiceHandoverHigh
+        expr: |
+          sum(increase(sauti_ivr_handed_over_total[10m])) >= 3
+          and
+          sum(increase(sauti_ivr_handed_over_total[10m])) > 0.5 * sum(increase(sauti_ivr_calls_total[10m]))
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Sauti is putting most voice calls through to the coordinators because it cannot serve them.
+          runbook: docs/runbooks/ivr-controller-down.md
+
+      # Before the loss below: at shutdown a loss is logged, but the process ends
+      # before it can be scraped.
+      - alert: SautiIVRHandoverUnrecorded
+        expr: max(sauti_ivr_handovers_unrecorded) > 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: A voice hand-over is not yet stored, so its incident is not ringing; restarting ivr-controller now would lose it.
+          runbook: docs/runbooks/ivr-controller-down.md
+
       - alert: SautiVoiceLookupFailing
         expr: sum(increase(sauti_ivr_lookup_failures_total[10m])) >= 3
         for: 1m
@@ -214,4 +339,13 @@ groups:
           severity: page
         annotations:
           summary: A voice hand-over escalation was still refused after retries and needs operator recovery.
+          runbook: docs/runbooks/ivr-controller-down.md
+
+      - alert: SautiAsteriskUnsupported
+        expr: max(sauti_ivr_asterisk_unsupported) >= 1
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: Asterisk is not a release that Sauti supports; it may have known security flaws.
           runbook: docs/runbooks/ivr-controller-down.md

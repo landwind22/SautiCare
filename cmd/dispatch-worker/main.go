@@ -95,12 +95,15 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 	store := opstore.New(pool)
-	msg, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
+	channel, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
 		return smsChannel(ctx, cfg, store, senv)
 	}, log)
 	if err != nil {
 		return err
 	}
+	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, pool)
+	msg := newSMSResults(channel, reg, log)
 	built, err := wiring.BuildDispatch(ctx, wiring.DispatchOptions{Config: cfg, Store: store, Deliverer: msg, Notifier: msg,
 		Suspension: store, Production: senv == "production"})
 	if err != nil {
@@ -111,7 +114,6 @@ func run(log *slog.Logger) error {
 	// dispatch is, so an alert reaches a person; intake-gw's watchdog
 	// escalates untouched incidents independently of this process.
 	var leading atomic.Bool
-	reg := metrics.NewRegistry()
 	passFailures := reg.Counter("sauti_dispatch_pass_failures_total", "Dispatch passes that failed and were escalated.")
 	lastPassAge := reg.Gauge("sauti_dispatch_last_pass_age_seconds", "Seconds since the leader's last successful pass (0 on a standby).")
 	gauges := newDispatchGauges(reg)

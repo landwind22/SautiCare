@@ -117,3 +117,35 @@ func TestCorrelationIDsAreNotMasked(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// ADR-0068: a call and a row ID are read whole, so that a coordinator's ticket,
+// Asterisk's own log and Sauti's can be matched. A phone number is masked
+// wherever it stands, also as part of a channel name.
+func TestCallsAndRowIDsStayReadable(t *testing.T) {
+	const row = "01938274-1234-7000-8123-456789012345"
+	var buf bytes.Buffer
+	log := newLogger(&buf)
+	for _, id := range []string{"1798380000.42", "sauti-1798380000.42", "sauti_a-1798380000.7"} {
+		buf.Reset()
+		log.Info("x", "call", id, "channel", id)
+		if got := buf.String(); strings.Count(got, `"`+id+`"`) != 2 {
+			t.Errorf("%s was masked: %s", id, got)
+		}
+	}
+	buf.Reset()
+	log.Error("bridge call "+row, "incident", row, "err", errors.New("incident "+row+": gone"))
+	if got := buf.String(); strings.Count(got, row) != 3 {
+		t.Errorf("a row ID was masked: %s", got)
+	}
+	buf.Reset()
+	for _, v := range []string{"256772123456", "0772123456", "PJSIP/256772123456-00000001", "+256772123456", "0772 123 456",
+		"1772123456", "sauti-256772123456.1", "1798380000.42 0772123456", row + " 0772123456"} {
+		log.Info("x", "call", v, "channel", v)
+	}
+	log.Info("x", "from", "1798380000.42", "incident", "0772123456-1234-7000-8123")
+	for _, digits := range []string{"772123456", "772 123 456", "1798380000"} {
+		if strings.Contains(buf.String(), digits) {
+			t.Errorf("%s reached the log:\n%s", digits, buf.String())
+		}
+	}
+}

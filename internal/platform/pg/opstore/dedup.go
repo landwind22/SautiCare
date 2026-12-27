@@ -16,8 +16,10 @@ import (
 	"sautihealth.com/sauti/internal/platform/pg/opstore/opdb"
 )
 
-// dedupLockKey serialises dedup decisions: two calls completing at the same
-// moment cannot both become survivors (or both merge into each other).
+// dedupLockKey, with the call's category, serialises dedup decisions: two calls
+// completing at the same moment cannot both become survivors (or both merge
+// into each other). Only calls of one category can join, so no other call
+// waits (F-23, ADR-0068). The lock is held through the commit.
 const dedupLockKey = 7347010
 
 // t1Layout is RFC 3339 with at most microseconds (the database precision and
@@ -79,7 +81,7 @@ func (s *Store) DispatchOrMerge(ctx context.Context, r intake.DispatchRequest) (
 			_ = tx.Rollback(rctx)
 		}
 	}()
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(dedupLockKey)); err != nil {
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, hashtext($2))", int32(dedupLockKey), r.Category); err != nil {
 		return out, fmt.Errorf("opstore: dedup lock: %w", err)
 	}
 	ts := &Store{pool: s.pool, q: opdb.New(tx)}

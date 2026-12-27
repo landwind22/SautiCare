@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // Store names one of the five separate data stores.
@@ -71,4 +73,14 @@ func Connect(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool
 		return nil, fmt.Errorf("pg: connect: %w", err)
 	}
 	return pool, nil
+}
+
+// ExportPool exports how many of the pool's connections are in use. When they
+// all are, every callback and every pass waits for one, and nothing else shows
+// it until deadlines start to pass.
+func ExportPool(reg *metrics.Registry, pool *pgxpool.Pool) {
+	reg.GaugeFunc("sauti_db_connections_in_use", "Operational store connections in use.",
+		func() float64 { return float64(pool.Stat().AcquiredConns()) })
+	reg.GaugeFunc("sauti_db_connections_max", "Operational store connections this process may use.",
+		func() float64 { return float64(pool.Stat().MaxConns()) })
 }

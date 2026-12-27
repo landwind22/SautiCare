@@ -203,6 +203,16 @@ func (s *Store) OldestUnacknowledgedEscalation(ctx context.Context) (float64, in
 	return r.Seconds, int(r.Incidents), nil
 }
 
+// MostReportsFromOneNumber is the most emergencies that one phone number has
+// opened within the last within.
+func (s *Store) MostReportsFromOneNumber(ctx context.Context, within time.Duration) (int, error) {
+	n, err := s.q.MostReportsFromOneNumber(ctx, pgtype.Interval{Microseconds: within.Microseconds(), Valid: true})
+	if err != nil {
+		return 0, fmt.Errorf("opstore: most reports from one number: %w", err)
+	}
+	return int(n), nil
+}
+
 // AcknowledgeCoordinatorCall records a coordinator's acknowledgement of the
 // incident's escalations up to seq.
 func (s *Store) AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error {

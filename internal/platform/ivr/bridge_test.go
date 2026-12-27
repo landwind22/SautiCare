@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,11 +42,40 @@ type bridgeARI struct {
 	continued []string
 	stopped   []string // playbacks stopped (a prompt cut by a key)
 	failPlay  string   // a sound whose playback Asterisk refuses
+	channels  []ari.Channel
+	failLists int // how many requests for the live bridges fail first
+	gone      map[string]bool
+}
+
+// moved lists the calls handed to a dialplan context so far.
+func (a *bridgeARI) moved() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.continued)
+}
+
+func (a *bridgeARI) ListChannels(context.Context) ([]ari.Channel, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.channels), nil
+}
+
+func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.failLists > 0 {
+		a.failLists--
+		return nil, errors.New("ari: no answer")
+	}
+	return maps.Clone(a.bridged), nil
 }
 
 func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.gone[ch] {
+		return ari.ErrNotInStasis
+	}
 	a.continued = append(a.continued, ch+"→"+dialContext)
 	return nil
 }

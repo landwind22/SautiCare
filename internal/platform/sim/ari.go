@@ -17,11 +17,12 @@ import (
 
 // FakeARI is an Asterisk REST Interface stand-in for tests: it serves the
 // REST calls Sauti makes (answer, play, stop a playback, continue in the
-// dialplan, hang up, read a channel: 404 once it has ended), records them,
-// and pushes events (StasisStart,
-// ChannelDtmfReceived, PlaybackStarted, PlaybackFinished, StasisEnd) over the
-// /ari/events WebSocket. It answers 401 to wrong credentials and 404 to any
-// endpoint Sauti must never use (recording, snooping, bridges).
+// dialplan, hang up, read a channel: 404 once it has ended; mixing bridges;
+// the lists of channels and bridges; the version), records them, and pushes
+// events (StasisStart, ChannelDtmfReceived, PlaybackStarted, PlaybackFinished,
+// StasisEnd) over the /ari/events WebSocket. It answers 401 to wrong
+// credentials and 404 to any endpoint Sauti must never use (recording,
+// snooping).
 //
 // Playbacks follow Asterisk: each channel plays one prompt at a time and
 // queues the rest. A prompt sends PlaybackStarted when it starts and
@@ -263,6 +264,25 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "bridges":
+		type bridge struct {
+			ID       string   `json:"id"`
+			Channels []string `json:"channels"`
+		}
+		f.mu.Lock()
+		list := []bridge{}
+		for id, channels := range f.bridges {
+			if !f.destroyed[id] {
+				list = append(list, bridge{id, slices.DeleteFunc(slices.Clone(channels), func(ch string) bool { return f.hungUp[ch] })})
+			}
+		}
+		f.mu.Unlock()
+		slices.SortFunc(list, func(a, b bridge) int { return strings.Compare(a.ID, b.ID) })
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(list)
+	case r.Method == http.MethodGet && r.URL.Path == "/ari/asterisk/info":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"system":{"version":"22.10.1","entity_id":"02:42:ac:11:00:02"}}`))
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[1] == "bridges":
 		f.mu.Lock()
 		f.bridges[parts[2]] = []string{}
@@ -325,6 +345,10 @@ func (f *FakeARI) emitLocked(ev map[string]any) {
 // CallIn is a call that entered the application with arguments (the
 // dialplan's Stasis(app,args...)), from callerNumber.
 func (f *FakeARI) CallIn(channelID, callerNumber string, args ...string) {
+	f.setLive(channelID, true)
+	f.mu.Lock()
+	f.apps[channelID] = strings.Join(append([]string{"sauti-alerts"}, args...), ",")
+	f.mu.Unlock()
 	f.Emit(map[string]any{"type": "StasisStart", "args": args,
 		"channel": map[string]any{"id": channelID, "state": "Ring", "caller": map[string]string{"number": callerNumber}}})
 }
@@ -334,7 +358,7 @@ func (f *FakeARI) CallIn(channelID, callerNumber string, args ...string) {
 func (f *FakeARI) StartCall(channelID, callerNumber string) {
 	f.setLive(channelID, true)
 	f.mu.Lock()
-	f.apps[channelID] = "sauti-ivr"
+	f.apps[channelID] = "sauti-ivr,sauti-bridge"
 	f.mu.Unlock()
 	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge"},
 		"channel": map[string]any{"id": channelID, "state": "Ring", "caller": map[string]string{"number": callerNumber}}})

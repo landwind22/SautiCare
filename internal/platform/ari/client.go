@@ -105,7 +105,18 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values) erro
 	return err
 }
 
+// maxBody bounds an answer about one thing; maxListBody one about every
+// channel or bridge (about 400 bytes a channel: some 20,000 of them).
+const (
+	maxBody     = 64 << 10
+	maxListBody = 8 << 20
+)
+
 func (c *Client) doBody(ctx context.Context, method, path string, q url.Values) ([]byte, error) {
+	return c.doBodyUpTo(ctx, method, path, q, maxBody)
+}
+
+func (c *Client) doBodyUpTo(ctx context.Context, method, path string, q url.Values, limit int64) ([]byte, error) {
 	u := *c.base
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	u.RawQuery = q.Encode()
@@ -119,9 +130,12 @@ func (c *Client) doBody(ctx context.Context, method, path string, q url.Values) 
 		return nil, fmt.Errorf("ari: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("ari: %s %s: %w", method, path, err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("ari: %s %s: the answer is longer than %d bytes", method, path, limit)
 	}
 	if resp.StatusCode/100 != 2 {
 		return nil, &statusError{method: method, path: path, code: resp.StatusCode}
@@ -342,15 +356,16 @@ func (c *Client) ChannelExists(ctx context.Context, channelID string) (bool, err
 }
 
 // Channel is a live channel and the Stasis application it is parked in (""
-// when it is not in one).
+// when it is not in one). Arg is the first argument that the dialplan gave
+// the application ("" for none).
 type Channel struct {
-	ID, App string
+	ID, App, Arg string
 }
 
-// ListChannels lists the live channels (GET /ari/channels). App is read
-// from the channel's dialplan location: the first argument of Stasis().
+// ListChannels lists the live channels (GET /ari/channels). App and Arg are
+// read from the channel's dialplan location: the arguments of Stasis().
 func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
-	body, err := c.doBody(ctx, http.MethodGet, "/ari/channels", nil)
+	body, err := c.doBodyUpTo(ctx, http.MethodGet, "/ari/channels", nil, maxListBody)
 	if err != nil {
 		return nil, err
 	}
@@ -371,11 +386,51 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 		}
 		ch := Channel{ID: r.ID}
 		if strings.EqualFold(r.Dialplan.AppName, "Stasis") {
-			ch.App, _, _ = strings.Cut(r.Dialplan.AppData, ",")
+			var args string
+			ch.App, args, _ = strings.Cut(r.Dialplan.AppData, ",")
+			ch.Arg, _, _ = strings.Cut(args, ",")
 		}
 		out = append(out, ch)
 	}
 	return out, nil
+}
+
+// ListBridges lists the live bridges and the channels in each (GET
+// /ari/bridges).
+func (c *Client) ListBridges(ctx context.Context) (map[string][]string, error) {
+	body, err := c.doBodyUpTo(ctx, http.MethodGet, "/ari/bridges", nil, maxListBody)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		ID       string   `json:"id"`
+		Channels []string `json:"channels"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("ari: list bridges: %w", err)
+	}
+	out := make(map[string][]string, len(raw))
+	for _, r := range raw {
+		out[r.ID] = r.Channels
+	}
+	return out, nil
+}
+
+// Version is the Asterisk version that answers (GET /ari/asterisk/info).
+func (c *Client) Version(ctx context.Context) (string, error) {
+	body, err := c.doBody(ctx, http.MethodGet, "/ari/asterisk/info", url.Values{"only": {"system"}})
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		System struct {
+			Version string `json:"version"`
+		} `json:"system"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil || info.System.Version == "" {
+		return "", errors.New("ari: Asterisk gave no version")
+	}
+	return info.System.Version, nil
 }
 
 // Hangup ends the channel.

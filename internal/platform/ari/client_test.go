@@ -285,7 +285,7 @@ func TestClientListsChannelsWithTheirApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr"}}) {
+	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr", Arg: "sauti-bridge"}}) {
 		t.Fatalf("channels %+v", got)
 	}
 }
@@ -407,5 +407,74 @@ func TestOriginateAsNamesTheChannel(t *testing.T) {
 	}
 	if err := c.OriginateAs(t.Context(), "a/b", "PJSIP/1@t", "", nil, time.Second); err == nil {
 		t.Error("an ID that would change the path was sent")
+	}
+}
+
+// Every live channel is listed, however many there are: about 400 bytes each,
+// so some 160 calls used to overrun the limit, and no call lost in a restart
+// was ever found again.
+func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
+	const calls = 2000
+	pad := strings.Repeat("x", 400)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ari/channels":
+			_, _ = w.Write([]byte("["))
+			for i := range calls {
+				if i > 0 {
+					_, _ = w.Write([]byte(","))
+				}
+				_, _ = fmt.Fprintf(w, `{"id":"c-%d","name":%q,"dialplan":{"app_name":"Stasis","app_data":"sauti-alerts,bridge"}}`, i, pad)
+			}
+			_, _ = w.Write([]byte("]"))
+		default:
+			_, _ = w.Write([]byte(`{"id":"` + strings.Repeat("y", 70<<10) + `"}`))
+		}
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, User: "u", Password: t.Name(), App: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ListChannels(t.Context())
+	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge"}) {
+		t.Fatalf("%d channels, %v", len(got), err)
+	}
+	// An answer about one thing keeps its small bound, and says so.
+	if _, err := c.Version(t.Context()); err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Fatalf("an oversize answer: %v", err)
+	}
+}
+
+func TestClientListsBridgesAndTheVersion(t *testing.T) {
+	f, c := newPair(t)
+	ctx := t.Context()
+	if err := c.CreateBridge(ctx, "bridge-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"a", "b"} {
+		if err := c.AddToBridge(ctx, "bridge-1", ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.ListBridges(ctx)
+	if err != nil || !reflect.DeepEqual(got, map[string][]string{"bridge-1": {"a", "b"}}) {
+		t.Fatalf("bridges %v %v", got, err)
+	}
+	if v, err := c.Version(ctx); err != nil || v != "22.10.1" {
+		t.Fatalf("version %q %v", v, err)
+	}
+	_ = f
+}
+
+func TestSupportedAsteriskReleases(t *testing.T) {
+	for v, want := range map[string]bool{
+		MinimumVersion: true, "22.10.2": true, "22.11.0": true, "22.100.0": true,
+		"22.10.0": false, "22.9.9": false, "22.2.10": false, "20.21.0": false, "23.5.0": false,
+		"22.11.0-rc1": false, "certified-22.8-cert3": false, "GIT-22-abc": false, "": false,
+	} {
+		if got := Supported(v); got != want {
+			t.Errorf("Supported(%q) = %v, want %v", v, got, want)
+		}
 	}
 }
