@@ -67,7 +67,7 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || !left.Waiting { // for a new leader (ADR-0068)
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || !left.Waiting || left.Answered { // for a new leader (ADR-0068)
 		t.Fatalf("the bridge call left behind: %+v %v", left, err)
 	}
 	if left, err := r.ivr.BridgeCallLeft(ctx, uuid.NewV7()); err != nil || left != (dispatch.BridgeCallLeft{}) {
@@ -79,7 +79,7 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	if err := r.ivr.BridgeCallAnswered(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || left.Waiting {
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || left.Waiting || !left.Answered {
 		t.Fatalf("an answered bridge call left behind: %+v %v", left, err)
 	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeConnected); err != nil {
@@ -87,6 +87,12 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeFailed); err != nil {
 		t.Fatal(err) // a second end is a no-op
+	}
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = 'closed' WHERE id = $1", r.incident); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left != (dispatch.BridgeCallLeft{Answered: true}) {
+		t.Fatalf("a bridge call of a closed incident: %+v %v", left, err)
 	}
 	var result string
 	var secs float64

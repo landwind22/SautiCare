@@ -731,11 +731,12 @@ func (b *Bridge) unanswered(ctx context.Context, st *bridgeCall, id uuid.UUID) {
 	b.toCoordinator(ctx, st)
 }
 
-// escalate records, once per call, that its caller reached nobody.
+// escalate records, once per call, that its caller reached nobody. The next
+// leader may have to try again, and it knows a placed call by its ID.
 func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) error {
-	scope := st.inbound
-	if scope == "" {
-		scope = st.id.String() // the caller has gone
+	scope := st.id.String()
+	if st.id == (uuid.UUID{}) {
+		scope = st.inbound // no call was placed
 	}
 	_, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (struct{}, error) {
 		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, "bridge:"+scope, 0)
@@ -965,7 +966,11 @@ func (b *Bridge) recordLeft(ctx context.Context, st *bridgeCall) error {
 			return err
 		}
 	}
-	b.teardown(ctx, st, dispatch.BridgeFailed)
+	result := dispatch.BridgeFailed
+	if left.Answered {
+		result = dispatch.BridgeConnected
+	}
+	b.teardown(ctx, st, result)
 	return nil
 }
 
