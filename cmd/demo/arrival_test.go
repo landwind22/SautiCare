@@ -138,7 +138,7 @@ func TestANoPressesTheSearchWithinTheProtocol(t *testing.T) {
 	if !p.wake || !p.harder || p.told || len(p.escalate) != 0 || len(p.sms) != 2 {
 		t.Fatalf("alerts still out: %+v", p)
 	}
-	if got := texts(p.sms, "+256772000202"); len(got) != 1 || !strings.Contains(got[0], "the caller is still waiting and nobody has taken this. Dial *384*2# to accept.") {
+	if got := texts(p.sms, "+256772000202"); len(got) != 1 || !strings.Contains(got[0], "the caller is still waiting and nobody has taken this. Dial *384*1# to accept.") {
 		t.Fatalf("VHT 2's reminder: %q", got)
 	}
 	if got := texts(p.sms, "+256772000205"); len(got) != 1 {

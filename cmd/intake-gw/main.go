@@ -14,8 +14,7 @@
 //	SAUTI_ADMIN_ADDR          health and metrics (default 127.0.0.1:9100)
 //	SAUTI_AT_PATH_TOKEN       secret callback path token (>= 24 characters)
 //	SAUTI_AT_DELIVERY_TOKEN   secret path token of the SMS delivery-report callback (>= 24 characters; unset: not served)
-//	SAUTI_USSD_SERVICE_CODES  comma-separated accepted service codes (Tool 1)
-//	SAUTI_USSD_RESPONDER_CODES comma-separated service codes of the responder menu
+//	SAUTI_USSD_SERVICE_CODES  comma-separated accepted service codes; each serves callers and responders (ADR-0067)
 //	SAUTI_DEVKEYS_DIR         development key directory (refused in production)
 //	SAUTI_CONFIG_DIR          configuration directory (config/)
 //	SAUTI_RULES_ROOT          directory holding triage-rules/ (default .)
@@ -30,7 +29,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 	"time"
 
@@ -63,7 +61,7 @@ const sweepEvery = 15 * time.Second
 const gaugeReadTimeout = 10 * time.Second
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("intake-gw stopped", "err", err)
 		os.Exit(1)
@@ -74,6 +72,10 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Dropping this quietly would leave responders dialling a dead code.
+	if os.Getenv("SAUTI_USSD_RESPONDER_CODES") != "" {
+		return errors.New("intake-gw: SAUTI_USSD_RESPONDER_CODES is gone: every code in SAUTI_USSD_SERVICE_CODES serves responders too (ADR-0067)")
+	}
 	senv, err := env.Environment()
 	if err != nil {
 		return err
@@ -126,8 +128,8 @@ func run(log *slog.Logger) error {
 	svc := built.Service
 	// The error screen comes before the caller's language is known.
 	errorText := cfg.Screens.InternalError["en"]
-	// The responder menu (M2 Part B) answers on its own service code.
-	responderCodes := env.List("SAUTI_USSD_RESPONDER_CODES")
+	// Everyone dials the same code (ADR-0067): a registered responder gets
+	// their menu, everyone else the emergency questions.
 	menu, err := respond.New(respond.Config{Store: store, Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
 		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: built.Gazetteer, AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended,
 		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2,
@@ -135,19 +137,15 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	codes, err := responderCodeSet(env.List("SAUTI_USSD_SERVICE_CODES"), responderCodes)
-	if err != nil {
-		return err
-	}
-	router := ussdRouter{tool1: svc, responders: menu, codes: codes}
 	reg := metrics.NewRegistry()
 	ussd, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{
-		Provider: "at", PathToken: token, ServiceCodes: append(env.List("SAUTI_USSD_SERVICE_CODES"), responderCodes...),
+		Provider: "at", PathToken: token, ServiceCodes: env.List("SAUTI_USSD_SERVICE_CODES"),
 		ErrorText: errorText,
 		Requests:  reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received, including transport rejections."),
 		Fallbacks: reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
 		Duration:  reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
-	}, router, log)
+	}, wiring.FrontDoor{Report: svc, Responder: menu, Log: log,
+		Failures: reg.Counter("sauti_ussd_menu_failures_total", "USSD callbacks whose number could not be looked up, or whose responder got no menu.")}, log)
 	if err != nil {
 		return err
 	}
@@ -310,32 +308,4 @@ func (d deliveryReports) RecordDeliveryReport(ctx context.Context, r africastalk
 		return africastalking.ErrUnknownMessage
 	}
 	return err
-}
-
-// ussdRouter sends callbacks on a responder service code to the responder
-// menu and every other accepted code to Tool 1.
-type ussdRouter struct {
-	tool1, responders africastalking.USSDPort
-	codes             map[string]bool
-}
-
-func (r ussdRouter) HandleUSSD(ctx context.Context, req intake.USSDRequest) (intake.Screen, error) {
-	if r.codes[req.ServiceCode] {
-		return r.responders.HandleUSSD(ctx, req)
-	}
-	return r.tool1.HandleUSSD(ctx, req)
-}
-
-// responderCodeSet is the set of responder-menu service codes. A code that is
-// also a Tool 1 code is refused: the router would send those callers to the
-// responder menu, and nobody could report an incident on it.
-func responderCodeSet(tool1, responders []string) (map[string]bool, error) {
-	set := map[string]bool{}
-	for _, c := range responders {
-		if slices.Contains(tool1, c) {
-			return nil, fmt.Errorf("USSD service code %s is in both SAUTI_USSD_SERVICE_CODES and SAUTI_USSD_RESPONDER_CODES", c)
-		}
-		set[c] = true
-	}
-	return set, nil
 }

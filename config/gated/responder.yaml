@@ -1,4 +1,4 @@
-# Responder menu (USSD pull on the responder service code; voice from M2
+# Responder menu (USSD pull on Sauti's one code, ADR-0067; voice from M2
 # Part B Task 10) and decline reasons.
 #
 # Decline reasons are decision 6 (Build Prompt §10.5): after "2 Decline", a
@@ -26,14 +26,16 @@ decline_reasons:
     - {code: unsafe, label: {en: "Unsafe place or time", lg: "PENDING-TRANSLATION"}}
     - {code: other, label: {en: "Other", lg: "PENDING-TRANSLATION"}}
 menu:
-  not_registered: {en: "PENDING-RESPONDER This number is not registered as a Sauti responder.", lg: "PENDING-TRANSLATION"}
   alert: {en: "PENDING-RESPONDER Sauti {ref}: {colour} {category}", lg: "PENDING-TRANSLATION {ref} {colour} {category}"}
   accept: {en: "Accept", lg: "PENDING-TRANSLATION"}
   decline: {en: "Decline", lg: "PENDING-TRANSLATION"}
   availability: {en: "Availability", lg: "PENDING-TRANSLATION"}
+  # "XXX" is a placeholder too: the longer marker overflows one USSD screen.
+  report: {en: "New emergency", lg: "XXX"}
   no_alert: {en: "PENDING-RESPONDER Sauti: no active alert.", lg: "PENDING-TRANSLATION"}
-  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. Caller: Sauti bridge line.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
-  assigned: {en: "PENDING-RESPONDER {ref}: {landmark}, {ward}. Bridge.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
+  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. To reach the caller, ring 0800-XXX-XXX and press 1.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
+  # Once the marker goes, there is room to repeat how to reach the caller here.
+  assigned: {en: "PENDING-RESPONDER {ref}: {landmark}, {ward}.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
   already_taken: {en: "PENDING-RESPONDER Already taken, thank you.", lg: "PENDING-TRANSLATION"}
   already_assigned: {en: "PENDING-RESPONDER You are already on another incident.", lg: "PENDING-TRANSLATION"}
   no_longer_needed: {en: "PENDING-RESPONDER No longer needed. Thank you.", lg: "PENDING-TRANSLATION"}

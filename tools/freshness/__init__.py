@@ -2,7 +2,8 @@
 
 `python3 -m tools.freshness --check` fails when living documentation drifts
 from the code:
-  * a backticked repository path in docs/ or README.md does not exist;
+  * a backticked repository path in docs/ or README.md does not exist, or a
+    Markdown link there points to a file that does not;
   * an ADR is not indexed in docs/adr/README.md or lacks a mandatory MADR
     section;
   * a runbook lacks a template section or its "Last reviewed:" line;
@@ -22,6 +23,9 @@ from tools.freshness.pointers import resolve
 TOP_DIRS = ("internal", "cmd", "db", "docs", "config", "governance", "threat-model",
             "tools", "scripts", "tests", "build", ".github")
 PATH_TOKEN = re.compile(r"`((?:" + "|".join(re.escape(d) for d in TOP_DIRS) + r")/[^`\s]+)`")
+# A Markdown link to a file: no scheme (https:, mailto:), not only an anchor.
+FILE_LINK = re.compile(r"\]\((?![a-z][a-z+.-]*:|#)([^)\s#]+)[^)]*\)")
+FENCED = re.compile(r"^```.*?^```", re.M | re.S)
 # Any backticked token containing "::" is a pointer candidate; resolve()
 # validates its full syntax, so a malformed one is reported, not skipped.
 POINTER_TOKEN = re.compile(r"`([^`\s]*::[^`\s]*)`")
@@ -52,6 +56,9 @@ def check(root: Path) -> list[str]:
                 rest = re.sub(r'"[^"]*"', '""', line).split(";")[1:]
                 if not all(MERMAID_NEXT.match(r) for r in rest):
                     errors.append(f"{rel}: a semicolon in a label breaks the Mermaid diagram at `{line.strip()}`")
+        for link in FILE_LINK.findall(FENCED.sub("", text)):
+            if not (f.parent / link).exists():
+                errors.append(f"{rel}: link to `{link}` does not exist")
         for token in PATH_TOKEN.findall(text):
             path = token.split("::")[0].rstrip(".,;:)")
             path = re.sub(r":\d+(-\d+)?$", "", path)

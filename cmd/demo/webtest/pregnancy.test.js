@@ -2,10 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SCENARIOS, runScenario } from "../web/scenarios.js";
 
-// The pregnancy scenario against a fake of the demo: Tool 1, the responder
-// menu (*384*2#), the "My incident" menu (*384*3#), the smartphone's
+// The pregnancy scenario against a fake of the demo: the one code
+// (*384*1#: Tool 1, or a responder's menu), the "My incident" menu (*384*3#), the smartphone's
 // progress API and the shares on the board, far enough for the scenario.
-const codes = { caller: "*384*1#", responder: "*384*2#", incident: "*384*3#" };
+const codes = { sauti: "*384*1#", incident: "*384*3#" };
 const labelOf = { "vht-1": "VHT 1", "transporter-1": "Transporter 1" };
 const STEP = { arrived: "I have arrived", departed: "Patient picked up, leaving now", at_facility: "Arrived at the facility" };
 const FACILITIES = ["Test Health Centre 1", "Test Clinic 3", "Test Health Centre 2"]; // nearest Test School 1 first
@@ -45,10 +45,10 @@ function fake(smart) {
     if (body.code) {
       const s = "s" + ++n;
       sessions.set(s, { phone, code: body.code, inputs: [] });
-      if (body.code === codes.caller) return screen(s, "Sauti emergency help\n1 English", false);
       const label = labelOf[phone];
+      if (body.code === codes.sauti && !label) return screen(s, "Sauti emergency help\n1 English", false);
       const a = inc?.alerts.find((x) => x.responder === label);
-      if (body.code === codes.responder) {
+      if (body.code === codes.sauti) {
         return screen(s, a?.outcome === "pending" ? `PENDING-RESPONDER Sauti ${inc.reference}: RED\n1 Accept\n2 Decline\n3 Availability` : "Sauti: no active alert.", false);
       }
       if (a?.outcome !== "accepted") return screen(s, "PENDING-RESPONDER Sauti: you have no open incident.", true);
@@ -61,13 +61,13 @@ function fake(smart) {
     const s = sessions.get(body.session);
     s.inputs.push(body.input);
     const label = labelOf[s.phone];
-    if (s.code === codes.caller) {
+    if (s.code === codes.sauti && !label) {
       if (s.inputs.length < 8) return screen(body.session, "PENDING-TOOL1 screen " + (s.inputs.length + 1), false);
       inc = { id: "i0", reference: "853 402 4460", severity: "red", state: "dispatching", t: { T1: new Date(0).toISOString() }, events: [], escalations: [],
         alerts: [{ id: "a1", responder: "VHT 1", role: "vht", outcome: "pending" }, { id: "a2", responder: "Transporter 1", role: "transporter", outcome: "pending" }] };
       return screen(body.session, `HELP IS COMING\nIncident ${inc.reference}\nPENDING-TOOL1 first aid line`, true);
     }
-    if (s.code === codes.responder) {
+    if (s.code === codes.sauti) {
       inc.alerts.find((x) => x.responder === label).outcome = "accepted";
       if (inc.alerts.every((x) => x.outcome === "accepted")) inc.state = "assigned";
       return screen(body.session, `PENDING-RESPONDER Accepted ${inc.reference}. Go to Test School 1, Test Ward 1.`, true);

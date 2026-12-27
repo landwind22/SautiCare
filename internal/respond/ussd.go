@@ -1,11 +1,12 @@
 // Package respond is the responder's own menu (Build Prompt §10.4, §10.5):
-// on the responder USSD service code (pull; USSD push is disabled, O2) and,
-// from Task 10, by voice. A registered responder, recognised by the keyed
-// hash of their number, answers their most recent alert (1 Accept, 2 Decline
-// — with decision 6's closed list of reasons once the amendment allows it)
-// and switches availability on for 8 hours or off. Every answer goes through
-// the dispatch functions of the operational store, so a USSD accept races a
-// voice accept safely: the first acceptance per role wins.
+// on Sauti's one USSD code (pull; USSD push is disabled, O2) and, from Task
+// 10, by voice. A registered responder, recognised by the keyed hash of their
+// number, answers their most recent alert (1 Accept, 2 Decline — with
+// decision 6's closed list of reasons once the amendment allows it), switches
+// availability on for 8 hours or off, or reports an emergency like anyone
+// else (4, ErrReport). Every answer goes through the dispatch functions of
+// the operational store, so a USSD accept races a voice accept safely: the
+// first acceptance per role wins.
 package respond
 
 import (
@@ -111,27 +112,34 @@ const (
 	atTool2
 )
 
-// HandleUSSD answers one callback. USSD is stateless: the screen is
-// recomputed from the accumulated text, an invalid choice re-prompting in
-// place, so a retried callback gets the same answer.
-func (s *Service) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake.Screen, error) {
+// ErrReport is Menu's answer when the responder chose to report an
+// emergency: the session goes to Tool 1 from here on.
+var ErrReport = errors.New("respond: the responder is reporting an emergency")
+
+// Recognise finds the registered responder calling from phone. A withheld
+// number is nobody's.
+func (s *Service) Recognise(ctx context.Context, phone pii.Phone) (uuid.UUID, bool, error) {
+	if phone.IsZero() {
+		return uuid.UUID{}, false, nil
+	}
+	macs, err := s.c.Keys.PhoneLookupMACs(ctx, phone)
+	if err != nil {
+		return uuid.UUID{}, false, err
+	}
+	return s.c.Store.ResponderByPhone(ctx, macs)
+}
+
+// Menu answers one callback of the responder id. USSD is stateless: the
+// screen is recomputed from the accumulated text, an invalid choice
+// re-prompting in place, so a retried callback gets the same answer.
+func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) (intake.Screen, error) {
+	keys := tokens(r.Text)
+	if len(keys) > 0 && keys[0] == "4" { // needs no alert: a report does not wait for that read
+		return intake.Screen{}, ErrReport
+	}
 	lang := s.c.Language
 	end := func(name string, v map[string]string) (intake.Screen, error) {
 		return intake.Screen{Text: s.fill(s.c.Copy.Text(name, lang), v), End: true}, nil
-	}
-	if r.Phone.IsZero() {
-		return end("not_registered", nil)
-	}
-	macs, err := s.c.Keys.PhoneLookupMACs(ctx, r.Phone)
-	if err != nil {
-		return intake.Screen{}, err
-	}
-	id, ok, err := s.c.Store.ResponderByPhone(ctx, macs)
-	if err != nil {
-		return intake.Screen{}, err
-	}
-	if !ok {
-		return end("not_registered", nil)
 	}
 	// The session's alert, pinned at its first screen: a newer alert cannot
 	// redirect an answer already under way.
@@ -151,7 +159,7 @@ func (s *Service) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake.
 		}
 	}
 	at, invalid := atTop, false
-	for _, in := range tokens(r.Text) {
+	for _, in := range keys {
 		invalid = false
 		switch at {
 		case atTop:
@@ -173,6 +181,8 @@ func (s *Service) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake.
 				at = atField
 			case in == "3":
 				at = atAvailability
+			case in == "4":
+				return intake.Screen{}, ErrReport
 			default:
 				invalid = true
 			}
@@ -377,7 +387,7 @@ func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, r
 	default:
 		b.WriteString(s.c.Copy.Text("no_alert", lang))
 	}
-	fmt.Fprintf(&b, "\n3 %s", s.c.Copy.Text("availability", lang))
+	fmt.Fprintf(&b, "\n3 %s\n4 %s", s.c.Copy.Text("availability", lang), s.c.Copy.Text("report", lang))
 	return b.String()
 }
 

@@ -47,7 +47,7 @@ func section(conf, name string) []string {
 func TestDialplanFallsBackToACoordinator(t *testing.T) {
 	conf := dialplan(t)
 	inbound := section(conf, "sauti-ivr-inbound")
-	stasis := slices.IndexFunc(inbound, func(l string) bool { return strings.Contains(l, "Stasis(sauti-ivr)") })
+	stasis := slices.IndexFunc(inbound, func(l string) bool { return strings.Contains(l, "Stasis(sauti-ivr,"+BridgeContext+")") })
 	if stasis < 0 || stasis+1 >= len(inbound) ||
 		!strings.Contains(inbound[stasis+1], `GotoIf($["${STASISSTATUS}"="FAILED"]?`+FallbackContext+`,s,1)`) {
 		t.Fatalf("no fallback straight after Stasis: %q", inbound)
@@ -114,18 +114,32 @@ func TestFallbackDialplanRetriesThenCloses(t *testing.T) {
 // one that delivers 256… or 0…, so even the fallback runs (F-13).
 func TestInboundContextsMatchPlusPrefixedDIDs(t *testing.T) {
 	conf := dialplan(t)
-	for _, ctx := range []string{"sauti-ivr-inbound", "sauti-bridge-inbound"} {
-		plain, plus := extension(section(conf, ctx), "_X."), extension(section(conf, ctx), "_+X.")
-		if len(plain) == 0 || !slices.Equal(plain, plus) {
-			t.Errorf("%s: _X. %q, _+X. %q", ctx, plain, plus)
+	inbound := section(conf, "sauti-ivr-inbound")
+	plain, plus := extension(inbound, "_X."), extension(inbound, "_+X.")
+	if len(plain) == 0 || !slices.Equal(plain, plus) {
+		t.Errorf("_X. %q, _+X. %q", plain, plus)
+	}
+}
+
+// One toll-free number (ADR-0067): the emergency questions are the only
+// context a number is delivered into.
+func TestOneInboundContext(t *testing.T) {
+	conf := dialplan(t)
+	for _, m := range regexp.MustCompile(`(?m)^\[([^\]]+)\]`).FindAllStringSubmatch(conf, -1) {
+		takesNumbers := slices.ContainsFunc(section(conf, m[1]), func(l string) bool { return strings.HasPrefix(l, "exten => _") })
+		if takesNumbers != (m[1] == "sauti-ivr-inbound") {
+			t.Errorf("[%s] takes a delivered number: %v", m[1], takesNumbers)
 		}
 	}
 }
 
-// The bridge number falls back to a coordinator when its Stasis
-// application is not there, like the toll-free line.
+// The controller puts a call through at BridgeContext,s,1. There, as on the
+// toll-free line, a coordinator answers when the application is down.
 func TestBridgeInboundFallsBackOnStasisFailure(t *testing.T) {
-	inbound := section(dialplan(t), "sauti-bridge-inbound")
+	inbound := section(dialplan(t), BridgeContext)
+	if len(inbound) == 0 || !strings.HasPrefix(inbound[0], "exten => s,1,") {
+		t.Fatalf("no extension s in [%s]: %q", BridgeContext, inbound)
+	}
 	stasis := slices.IndexFunc(inbound, func(l string) bool { return strings.Contains(l, "Stasis(sauti-alerts,bridge)") })
 	if stasis < 0 || stasis+1 >= len(inbound) ||
 		!strings.Contains(inbound[stasis+1], `GotoIf($["${STASISSTATUS}"="FAILED"]?`+FallbackContext+`,s,1)`) {

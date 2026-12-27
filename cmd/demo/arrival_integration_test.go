@@ -82,7 +82,7 @@ func TestDemoTheCallerIsAskedWhetherHelpArrived(t *testing.T) {
 	}
 	accept := func(phone string) {
 		eventually(t, phone+"'s alert", 30*time.Second, func() bool { return got(phone, ref+": RED") })
-		menu := c.dialAndWalk(phone, responderCode)
+		menu := c.dialAndWalk(phone, sautiCode)
 		var sc screen
 		c.do(http.MethodPost, "/api/ussd", map[string]string{"session": menu.Session, "input": "1"}, &sc)
 		if !strings.Contains(sc.Text, "Accepted "+ref) {
@@ -90,7 +90,7 @@ func TestDemoTheCallerIsAskedWhetherHelpArrived(t *testing.T) {
 		}
 	}
 
-	done := c.dialAndWalk("caller-b", callerCode, "1", "1", "2", "3", "2", "2", "1", "1")
+	done := c.dialAndWalk("caller-b", sautiCode, "1", "1", "2", "3", "2", "2", "1", "1")
 	ref = refPattern.FindString(done.Text)
 	if ref == "" {
 		t.Fatalf("closing screen %+v", done)
@@ -104,7 +104,7 @@ func TestDemoTheCallerIsAskedWhetherHelpArrived(t *testing.T) {
 		t.Fatalf("after no: %+v", sc)
 	}
 	eventually(t, "VHT 4's reminder", 10*time.Second, func() bool {
-		return got("vht-4", ref+": the caller is still waiting and nobody has taken this. Dial *384*2# to accept.")
+		return got("vht-4", ref+": the caller is still waiting and nobody has taken this. Dial *384*1# to accept.")
 	})
 	if _, a = state(); !strings.Contains(a.Asks[0].Did, "reminded VHT 4") || !strings.Contains(a.Asks[0].Did, "dispatch retried at once") || a.Asks[0].Via != viaUSSD {
 		t.Fatalf("first answer: %+v", a.Asks[0])

@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0064 what coordinators see of 912) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0067 one code and one number) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -138,7 +138,7 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | A coordinator taking a handed-over call never sees the caller's number, on every path (voice hand-over, bridge hand-over, Stasis failure), even when an ARI request fails | `internal/platform/ivr/dialplan_test.go::TestFallbackMasksTheCallerBeforeAnyDial`; `internal/platform/ivr/controller_test.go::TestHandOverShowsSautiAndTheReference`, `::TestHandOverGoesAheadWhenTheReferenceCannotBeSet`; `internal/platform/ari/client_test.go::TestClientSetsReference` |
 | A call adopted after a restart; a hand-over escalation the store refuses | `internal/platform/ivr/controller_test.go::TestAdoptEscalatesBeforeItHandsOver`, `::TestAdoptEscalatesWhenTheFallbackFails`, `::TestAFailedHandOverEscalationIsRetried`; `internal/intake/ivr_test.go::TestHandOverFindsTheIncidentByCallID`; `internal/platform/pg/opstore/coordinator_integration_test.go::TestIVRCallIncident` |
 | One reason recorded for two roles: each role announced before the acknowledgement covers it | `internal/platform/pg/opstore/coordinator_integration_test.go::TestClaimReturnsEachRoleOfAReason`; `internal/platform/ivr/outbound_test.go::TestAcknowledgementCoversOnlyAnnouncedRoles`, `::TestEveryReasonAndRoleFitsInTheCallArguments`; `cmd/sautictl/escalations_integration_test.go::TestEscalationsListsEachRoleOfAReason` |
-| A DID delivered with a leading `+`; the bridge number with its application down | `internal/platform/ivr/dialplan_test.go::TestInboundContextsMatchPlusPrefixedDIDs`, `::TestBridgeInboundFallsBackOnStasisFailure` |
+| A DID delivered with a leading `+`; the bridge with its application down | `internal/platform/ivr/dialplan_test.go::TestInboundContextsMatchPlusPrefixedDIDs`, `::TestBridgeInboundFallsBackOnStasisFailure` |
 | A bridge caller who reaches nobody; an unknown number; an open report with nobody assigned (no enumeration oracle, T-030) | `internal/platform/ivr/bridge_test.go::TestBridgeCallerNoAnswerGoesToACoordinator`, `::TestBridgeUnknownNumberCanPressZeroForACoordinator`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`, `::TestBridgeUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeOpenIncidentForCallerAndEscalate` |
 | An answered alert call nobody answers | `internal/platform/ivr/alerts_test.go::TestAnUnansweredAlertCallRepeatsThenHangsUp` |
 | An unanswered escalation: tier 2 and the dead-man gauge | `internal/platform/ivr/outbound_test.go::TestBackupLineRingsAfterThreeUnansweredCalls`; `internal/platform/pg/opstore/coordinator_integration_test.go::TestOldestUnacknowledgedEscalationGauge`; `cmd/intake-gw/main_test.go::TestEscalationGaugesExportTheDeadManSignal` |
@@ -281,3 +281,18 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | The same roles as for an incident. Loopback only, and refused in production (T-044) | `internal/platform/consoleapi/consoleapi_test.go::TestWhoMaySee912sAnswers`; `internal/platform/emshttp/answers_test.go::TestAnswersAreReadOnlyFromThisComputer`; `cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction` |
 | A coordinator records that they telephoned 912 | none: it needs a decision about who telephones, and a new code |
 | The words are approved | none: [P-10](reference/open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) |
+
+## One code and one number (ADR-0067)
+
+| Capability / invariant | Proof |
+|---|---|
+| Callers and responders share one USSD code. A caller sees the first question at once, and a responder their menu | `internal/platform/wiring/frontdoor_test.go::TestFrontDoor`; `internal/respond/ussd_test.go::TestRecogniseOnlyRegisteredNumbers`; `cmd/intake-gw/main_test.go::TestTheRetiredResponderCodeIsRefused` |
+| A responder can report an emergency on it, and an answer to a question is never taken as an answer to an alert | `tests/e2e/frontdoor_test.go::TestAResponderReportsOnTheOneCode`; `internal/respond/ussd_test.go::TestResponderCanReportFromTheMenu`; `internal/platform/wiring/frontdoor_test.go::TestFrontDoorShowsNoMenuWhenTheSessionIsUnknown` |
+| On the code, a slow or failed lookup or menu still lets the person report, within the callback's time | `internal/platform/wiring/frontdoor_test.go::TestASlowLookupLeavesTimeForTheQuestions`, `::TestAFailedMenuNeverBlocksAReport` |
+| On the one toll-free number, a failed or slow lookup, silence or a failed prompt leads to the emergency questions | `internal/platform/ivr/frontdoor_test.go::TestTheEmergencyQuestionsComeFirst`, `::TestASlowLookupDoesNotHoldTheQuestionsBack`, `::TestAnUnansweredFrontDoorIsAReport`, `::TestARefusedOfferIsAReport` |
+| A connection is offered only where the bridge can make one, and key 1 reaches it. If it cannot be made, a coordinator answers | `internal/platform/ivr/frontdoor_test.go::TestOffers`, `::TestTheFrontDoorOffers`, `::TestARefusedConnectionGoesToACoordinator`; `internal/platform/ivr/dialplan_test.go::TestOneInboundContext`; `internal/platform/wiring/scenarios_integration_test.go::TestScenario1RedTraumaThroughTheChannels` |
+| A responder who rings back is told of a waiting alert, and an incoming call accepts nothing | `internal/platform/ivr/frontdoor_test.go::TestTheFrontDoorOffers`; `internal/platform/wiring/scenarios_integration_test.go::TestAResponderRingsBackAboutAnAlert` |
+| A caller who rings back unhelped rings the coordinator line, and a call dropped before a choice is counted | `internal/platform/ivr/frontdoor_test.go::TestACallerWhoRingsBackUnhelpedIsEscalated`, `::TestACallDroppedAtTheDoorIsCounted` |
+| ivr-controller offers a connection only where it can call out | `cmd/ivr-controller/main_test.go::TestTheFrontDoorNeedsAWayToCallOut` |
+| Every text names the one code | `internal/config/sms_test.go::TestTextsNameOneCode` |
+| A call on a real telephone line, and a code on a real network | none: it needs the numbers, the trunk and the recordings (P0) |

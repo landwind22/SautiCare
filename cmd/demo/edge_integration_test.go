@@ -52,7 +52,7 @@ func TestDemoEdgeCases(t *testing.T) {
 	// under way before the caller finishes.
 	t.Run("SessionDropAndResume", func(t *testing.T) {
 		c := freshDemo(t, base)
-		first := c.dialAndWalk("caller-a", callerCode)
+		first := c.dialAndWalk("caller-a", sautiCode)
 		b := getBoard(c)
 		if len(b.Incidents) != 1 || !hasEvent(b.Incidents[0], "session.started") {
 			t.Fatalf("after the first screen the board shows %d incidents, want 1 with session.started", len(b.Incidents))
@@ -67,7 +67,7 @@ func TestDemoEdgeCases(t *testing.T) {
 			return in != nil && hasEvent(*in, "incident.dispatch_ready") && len(in.Alerts) > 0
 		})
 
-		again := c.dialAndWalk("caller-a", callerCode)
+		again := c.dialAndWalk("caller-a", sautiCode)
 		if time.Since(dropped) >= cfg.Intake.ResumeWindow.Duration {
 			t.Fatalf("the redial came after the %v resume window", cfg.Intake.ResumeWindow)
 		}
@@ -267,7 +267,7 @@ func TestDemoEdgeCases(t *testing.T) {
 		if n, ok := cfg.Intake.ScreenCharLimits[network]; ok {
 			limit = n
 		}
-		sc := c.dialAndWalk("caller-b", callerCode)
+		sc := c.dialAndWalk("caller-b", sautiCode)
 		keys := append([]string{"2"}, path("1", "1", "1", "2")[1:]...) // Luganda, then the red Ward 1 path
 		for _, in := range keys {
 			fits(t, sc.Text, limit)
@@ -347,7 +347,7 @@ func path(danger, category, ward, landmark string) []string {
 // closing screen, which must say help is coming.
 func report(c client, phone string, keys ...string) string {
 	c.t.Helper()
-	done := c.dialAndWalk(phone, callerCode, keys...)
+	done := c.dialAndWalk(phone, sautiCode, keys...)
 	ref := refPattern.FindString(done.Text)
 	if !done.End || !strings.HasPrefix(done.Text, "HELP IS COMING") || ref == "" {
 		c.t.Fatalf("%s %v: closing screen %+v, want HELP IS COMING and an incident number", phone, keys, done)
@@ -358,7 +358,7 @@ func report(c client, phone string, keys ...string) string {
 // menu dials the responder code; the menu must offer the alert for ref.
 func menu(c client, phone, ref string) screen {
 	c.t.Helper()
-	sc := c.dialAndWalk(phone, responderCode)
+	sc := c.dialAndWalk(phone, sautiCode)
 	if sc.End || !strings.Contains(sc.Text, ref) || !strings.Contains(sc.Text, "1 Accept") {
 		c.t.Fatalf("%s menu %q, want the alert for %s", phone, sc.Text, ref)
 	}

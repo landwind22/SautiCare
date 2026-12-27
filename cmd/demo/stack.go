@@ -28,13 +28,12 @@ import (
 	"sautihealth.com/sauti/internal/responder"
 )
 
-// Service codes: Tool 1 for callers; the responder menu, which the alert SMS
-// names (config/gated/sms.yaml).
 const (
-	callerCode    = "*384*1#"
-	responderCode = "*384*2#"
-	network       = "64110" // MTN Uganda
-	origin        = "sauti-demo"
+	// sautiCode is the one code everyone dials (ADR-0067); the alert SMS
+	// names it too (config/gated/sms.yaml).
+	sautiCode = "*384*1#"
+	network   = "64110" // MTN Uganda
+	origin    = "sauti-demo"
 )
 
 // Synthetic phones, with numbers from the ranges the repository's tests use
@@ -222,7 +221,7 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 		"intake-gw": {"SAUTI_OP_DSN": stores.DSN(pg.StoreOperational, "op_intake"),
 			"SAUTI_HTTP_ADDR": "127.0.0.1:" + ports["intake"], "SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["intake-admin"],
 			"SAUTI_AT_PATH_TOKEN": pathToken, "SAUTI_AT_DELIVERY_TOKEN": deliveryToken,
-			"SAUTI_USSD_SERVICE_CODES": callerCode, "SAUTI_USSD_RESPONDER_CODES": responderCode, "SAUTI_RULES_ROOT": o.rulesRoot},
+			"SAUTI_USSD_SERVICE_CODES": sautiCode, "SAUTI_RULES_ROOT": o.rulesRoot},
 		"dispatch-worker": {"SAUTI_OP_DSN": stores.DSN(pg.StoreOperational, "op_dispatch"),
 			"SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["dispatch-admin"],
 			"SAUTI_AT_API_KEY": apiKey, "SAUTI_AT_USERNAME": "sauti-demo", "SAUTI_AT_SMS_URL": smsURL},
@@ -253,9 +252,7 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 			return st, err
 		}
 	}
-	for _, code := range []string{callerCode, responderCode} {
-		st.routes[code] = intakeRoute{sim.NewUSSD(intakeURL, pathToken, code, network)}
-	}
+	st.routes[sautiCode] = intakeRoute{sim.NewUSSD(intakeURL, pathToken, sautiCode, network)}
 	return st, nil
 }
 

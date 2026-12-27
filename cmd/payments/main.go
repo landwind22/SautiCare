@@ -7,7 +7,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 
 	"sautihealth.com/sauti/internal/payment"
@@ -16,7 +15,7 @@ import (
 )
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(); err != nil {
 		log.Error("payments stopped", "err", err)
 		os.Exit(1)

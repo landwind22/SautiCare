@@ -1,0 +1,256 @@
+package ivr
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/metrics"
+	"sautihealth.com/sauti/internal/responder"
+)
+
+func doorController(s *scripted, offers OffersFunc) (*Controller, *fakeARI, *metrics.Registry) {
+	a, reg := &fakeARI{}, metrics.NewRegistry()
+	return New(a, s, slog.New(slog.DiscardHandler), Options{NoInput: time.Hour, MaxReprompts: 2, Offers: offers,
+		LookupFailures: reg.Counter("failed", ""), DroppedAtDoor: reg.Counter("dropped", "")}), a, reg
+}
+
+// theirs is the incident every offered connection is about.
+var theirs = uuid.NewV7()
+
+func offering(o Offer, err error) OffersFunc {
+	return func(context.Context, string) (Offer, uuid.UUID, error) {
+		if o == OfferConnection {
+			return o, theirs, err
+		}
+		return o, uuid.UUID{}, err
+	}
+}
+
+// arrive is a call on the shipped dialplan (TestOneInboundContext).
+func arrive(from string) Event {
+	return Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: from, Args: []string{BridgeContext}}
+}
+
+// One number for everyone (ADR-0067). A caller with nothing waiting, or whom
+// Sauti cannot look up, hears the emergency questions first.
+func TestTheEmergencyQuestionsComeFirst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		offers OffersFunc
+		args   []string
+		failed float64
+	}{
+		"no bridge here":       {nil, []string{BridgeContext}, 0},
+		"nothing waiting":      {offering(OfferNothing, nil), []string{BridgeContext}, 0},
+		"the lookup fails":     {offering(OfferConnection, errors.New("store down")), []string{BridgeContext}, 1},
+		"an older dialplan":    {offering(OfferConnection, nil), nil, 0},
+		"no such context here": {offering(OfferConnection, nil), []string{"other"}, 0},
+	} {
+		s := &scripted{prompts: prompts()}
+		c, a, reg := doorController(s, tc.offers)
+		send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: callerNum, Args: tc.args})
+		if _, snd := a.lastPlay(); a.playCount() != 1 || snd[0] != "sauti/language" || s.phone.E164() != callerNum {
+			t.Errorf("%s: played %v for %v", name, a.plays, s.phone)
+		}
+		if got, _ := reg.Value("failed"); got != tc.failed {
+			t.Errorf("%s: %v failed lookups counted, want %v", name, got, tc.failed)
+		}
+	}
+}
+
+// A lookup that never answers holds the questions back for a second at most.
+func TestASlowLookupDoesNotHoldTheQuestionsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &scripted{prompts: prompts()}
+		c, a, _ := doorController(s, func(ctx context.Context, _ string) (Offer, uuid.UUID, error) {
+			<-ctx.Done()
+			return OfferNothing, uuid.UUID{}, ctx.Err()
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		c.Handle(ctx, arrive(callerNum))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if _, snd := a.lastPlay(); snd[0] != "sauti/language" {
+			t.Errorf("after a second: %v", snd)
+		}
+		cancel()
+		c.Wait()
+	})
+}
+
+// An offer is heard before any report is opened. 1 takes a connection;
+// anything else is a report, and the key that chose it answers no question.
+// 1 on a waiting alert accepts nothing: a caller ID can be forged.
+func TestTheFrontDoorOffers(t *testing.T) {
+	for _, tc := range []struct {
+		offer    Offer
+		key      string
+		connects bool
+	}{{OfferConnection, "1", true}, {OfferConnection, "2", false}, {OfferConnection, "0", false}, {OfferConnection, "#", false},
+		{OfferAlert, "1", false}, {OfferAlert, "2", false}} {
+		s := &scripted{prompts: prompts()}
+		c, a, _ := doorController(s, offering(tc.offer, nil))
+		send(t, c, arrive(responderNum))
+		if _, snd := a.lastPlay(); !slices.Equal(snd, []string{offerSound[tc.offer]}) || !s.phone.IsZero() {
+			t.Fatalf("offer %v: first heard %v; report opened for %v", tc.offer, snd, s.phone)
+		}
+		started(t, c, a, "ch1")
+		send(t, c, key("ch1", tc.key))
+		_, snd := a.lastPlay()
+		put := slices.Equal(a.continues, []string{"ch1 " + BridgeContext + ",s,1"})
+		if tc.connects != put || tc.connects == (snd[0] == "sauti/language") || tc.connects != s.phone.IsZero() ||
+			len(s.answered()) != 0 || len(s.handedOver()) != 0 || a.count(&a.stops) != 1 {
+			t.Errorf("offer %v, key %s: put through %v, then %v, answers %v, handed over %v", tc.offer, tc.key, a.continues, snd, s.answered(), s.handedOver())
+		}
+	}
+}
+
+// An offer that Asterisk refuses to play is a report too, opened as if no
+// offer had been made.
+func TestARefusedOfferIsAReport(t *testing.T) {
+	s := &scripted{prompts: prompts()}
+	c, a, _ := doorController(s, offering(OfferConnection, nil))
+	a.failPlay = func(sounds []string) bool { return sounds[0] == offerSound[OfferConnection] }
+	send(t, c, arrive(responderNum))
+	if _, snd := a.lastPlay(); a.playCount() != 2 || snd[0] != "sauti/language" || s.phone.IsZero() || len(s.handedOver()) != 0 {
+		t.Fatalf("then %v, handed over %v", snd, s.handedOver())
+	}
+}
+
+// An offer nobody answers, or whose playback fails, is a report too.
+func TestAnUnansweredFrontDoorIsAReport(t *testing.T) {
+	for name, state := range map[string]string{"silence": "done", "not played": playbackFailed} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &scripted{prompts: prompts()}
+			c, a, _ := doorController(s, offering(OfferConnection, nil))
+			ctx, cancel := context.WithCancel(t.Context())
+			c.Handle(ctx, arrive(responderNum))
+			synctest.Wait()
+			pb, _ := a.lastPlay()
+			c.Handle(ctx, Event{Type: EventPlaybackStarted, ChannelID: "ch1", PlaybackID: pb})
+			c.Handle(ctx, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb, PlaybackState: state})
+			if state != playbackFailed {
+				time.Sleep(time.Hour)
+			}
+			synctest.Wait()
+			if _, snd := a.lastPlay(); snd[0] != "sauti/language" || len(s.handedOver()) != 0 {
+				t.Errorf("%s: then %v, handed over %v", name, snd, s.handedOver())
+			}
+			cancel()
+			c.Wait()
+		})
+	}
+}
+
+// A caller who hangs up during an offer opened no report, so the count is the
+// only record that they rang. A call that went on to a report is not counted.
+func TestACallDroppedAtTheDoorIsCounted(t *testing.T) {
+	for key, want := range map[string]float64{"": 1, "1": 0, "2": 0} {
+		s := &scripted{prompts: prompts()}
+		c, a, reg := doorController(s, offering(OfferConnection, nil))
+		send(t, c, arrive(callerNum))
+		if key != "" {
+			started(t, c, a, "ch1")
+			send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: key})
+		}
+		send(t, c, Event{Type: EventStasisEnd, ChannelID: "ch1"})
+		if got, _ := reg.Value("dropped"); got != want || len(s.handedOver()) != 0 {
+			t.Errorf("key %q: %v counted, want %v; handed over %v", key, got, want, s.handedOver())
+		}
+	}
+}
+
+// A connection Asterisk refuses goes to a coordinator, live and on the
+// incident it was about, and is hung up only if that is refused too.
+func TestARefusedConnectionGoesToACoordinator(t *testing.T) {
+	for _, tc := range []struct {
+		refused string // "": every context
+		put     []string
+		hangups int
+	}{{BridgeContext, []string{"ch1 " + FallbackContext + ",s,1"}, 0}, {"", nil, 1}} {
+		s := &scripted{prompts: prompts()}
+		c, a, _ := doorController(s, offering(OfferConnection, nil))
+		send(t, c, arrive(responderNum))
+		started(t, c, a, "ch1")
+		a.failContinue, a.failContext = true, tc.refused
+		send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: "1"})
+		if got := s.handedAbout; !slices.Equal(got, []uuid.UUID{theirs}) || !slices.Equal(a.continues, tc.put) || a.count(&a.hangups) != tc.hangups {
+			t.Errorf("%q refused: handed over %v, put through %v, hung up %v", tc.refused, got, a.continues, a.hangups)
+		}
+	}
+}
+
+// A new report that cannot be opened is handed over as itself: the incident
+// that was on offer has nothing wrong with it.
+func TestAFailedReportDoesNotEscalateTheOffer(t *testing.T) {
+	s := &scripted{prompts: prompts(), failStart: true}
+	c, a, _ := doorController(s, offering(OfferConnection, nil))
+	send(t, c, arrive(callerNum))
+	started(t, c, a, "ch1")
+	send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: "2"})
+	if !slices.Equal(s.handedAbout, []uuid.UUID{{}}) {
+		t.Fatalf("escalated %v", s.handedAbout)
+	}
+}
+
+// The front door offers a connection exactly when the bridge can make one,
+// and names an alert exactly when the menu can answer it. An open report with
+// nobody assigned is neither: that caller is asked the questions, like an
+// unknown number, so the line tells nobody who has reported.
+func TestOffers(t *testing.T) {
+	resp := uuid.NewV7()
+	mine := target("1234567894", responder.RoleVHT)
+	isResponder := map[string]uuid.UUID{responderNum: resp}
+	for name, tc := range map[string]struct {
+		store *bridgeStore
+		from  string
+		want  Offer
+	}{
+		"a responder on an incident": {&bridgeStore{responders: isResponder, byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {mine}},
+			alertWaits: true}, responderNum, OfferConnection},
+		"a caller whose helper is coming": {&bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {mine}}}, callerNum, OfferConnection},
+		"a responder with an alert":       {&bridgeStore{responders: isResponder, alertWaits: true}, responderNum, OfferAlert},
+		"a responder with nothing":        {&bridgeStore{responders: isResponder}, responderNum, OfferNothing},
+		"a report with nobody assigned":   {&bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}}, callerNum, OfferNothing},
+		"an unknown number":               {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
+		"a withheld number":               {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
+	} {
+		got, about, err := Offers(tc.store, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
+		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
+			t.Errorf("%s: %v about %v, %v; want %v", name, got, about, err, tc.want)
+		}
+	}
+	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
+		t.Error("a failed lookup is not reported")
+	}
+}
+
+// A caller who rings back because nobody has accepted their report is asked
+// the questions, and their report rings the coordinator line, once per window
+// with the bridge's own. One who rings back to finish a report does not.
+func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
+	for _, waits := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			id := uuid.NewV7()
+			st := &bridgeStore{open: map[string]uuid.UUID{callerNum: id}, reportWaits: waits}
+			if got, _, err := Offers(st, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
+				t.Fatalf("offered %v %v", got, err)
+			}
+			synctest.Wait()
+			var want []string
+			if waits {
+				want = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
+			}
+			if !slices.Equal(st.escalated, want) {
+				t.Errorf("waits %v: escalated %v, want %v", waits, st.escalated, want)
+			}
+		})
+	}
+}

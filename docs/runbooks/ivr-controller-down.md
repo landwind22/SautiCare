@@ -4,8 +4,8 @@
 |---|---|
 | Owner | On-call engineer |
 | Severity | SEV-1 (a basic-phone intake channel is down; callers reach a coordinator instead) |
-| Alert / trigger | `SautiIVRHandoverLost`; synthetic IVR call fails (M7); ivr-controller `/readyz` failing (`operational_db` or `ari_events`); no `ivr-controller running` after a restart; `ivr call handed to the coordinator fallback`, `ivr answer failed`, `ivr intake failed`, `ivr play failed` or `ivr prompt failed to play` log lines; `voice_handed_over` escalations; tier 3: the page `SautiEscalationUnacknowledged` (intake-gw), and `SautiEscalationSignalStale` on its own when that signal is stale |
-| Last reviewed: | 2026-12-23 |
+| Alert / trigger | `SautiIVRHandoverLost`; `SautiVoiceLookupFailing`; synthetic IVR call fails (M7); ivr-controller `/readyz` failing (`operational_db` or `ari_events`); no `ivr-controller running` after a restart; `ivr call handed to the coordinator fallback`, `ivr answer failed`, `ivr intake failed`, `ivr play failed` or `ivr prompt failed to play` log lines; `voice_handed_over` escalations; tier 3: the page `SautiEscalationUnacknowledged` (intake-gw), and `SautiEscalationSignalStale` on its own when that signal is stale |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -13,6 +13,7 @@
 The toll-free line is answered by Asterisk, which hands each call to the `sauti-ivr` Stasis application that ivr-controller serves over ARI. A call is never simply hung up because Sauti cannot serve it (hard constraint 14):
 - If the Stasis application is not registered (ivr-controller down, ARI event stream disconnected), `Stasis()` fails at once and the dialplan sends the call to the `sauti-ivr-fallback` context (`telephony/asterisk/extensions.conf`): the bilingual recording `sauti/fallback`, then a dial to the on-call coordinators (`${SAUTI_COORDINATOR_DIAL}`, provisioned in P0).
 - If ivr-controller is up but cannot serve a call, it hands that call to the same context with ARI `continue`: Asterisk refuses to answer it, intake fails or does not answer within its 3 s deadline, a question cannot be played or its playback fails, the caller presses three wrong keys on one question, or the caller goes silent after answering a screen ([ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md)). A call silent from the very first prompt is still hung up, as a pocket dial. Other calls are unaffected: each call runs on its own worker with its own deadlines.
+- A caller with a helper on the way, or a responder with an alert or an incident, first hears one choice ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). If that prompt is refused, fails or gets no answer, the emergency questions follow: this is the one failed prompt that does not hand the call over. A failed lookup of the number skips the choice.
 - Every hand-over of a call that belongs to an incident first records an escalation (`voice_handed_over`), so the coordinator line keeps ringing about the incident even if the transfer fails. A refused escalation is retried every 5 s for up to 10 minutes (log `ivr hand-over escalation failed; retrying`, then `ivr hand-over escalation lost`); the caller is put through at once.
 - The fallback masks the caller ID before it answers or dials, on every path into it (a hand-over, the bridge, a Stasis failure): the coordinator's phone shows Sauti's number (`SAUTI_CALLER_ID` in the dialplan's globals) and "SAUTI" with the incident number (`SAUTI_REF`, set by ivr-controller), never the caller's number. With `SAUTI_CALLER_ID` empty (before P0) it shows no number.
 - The fallback tries the coordinators up to 3 times, 30 s each, with a hold message between tries, then plays a closing message and hangs up. The closing message promises no call-back (R-3; its wording is PENDING the PI).
@@ -24,6 +25,9 @@ The toll-free line is answered by Asterisk, which hands each call to the `sauti-
 - The synthetic monitor's IVR call fails, or reaches the coordinator line instead of the language prompt (M7).
 - `curl -s 127.0.0.1:9101/readyz` is not `ok`. `ari_events` fails while the WebSocket to Asterisk is down; `operational_db` fails while the database is unreachable.
 - Log lines `ivr call handed to the coordinator fallback` (one per call handed over), `ivr hand-over to the fallback failed; hanging up`, `ivr answer failed`, `ivr intake failed`, `ivr play failed`, `ivr prompt failed to play`, `ivr call found without a worker; handing over`, `ivr hand-over reference not set`, `ivr hand-over escalation failed; retrying`, `ivr hand-over escalation lost`, `ivr re-adoption failed; trying again`. These lines carry the channel ID and never a number.
+- `SautiVoiceLookupFailing`: 3 or more failed lookups in 10 minutes (`sauti_ivr_lookup_failures_total`; log line `ivr caller not looked up; asking the emergency questions`, with the cause). Reports go on as normal. Callers with a helper on the way are not offered the connection. Treat it as a slow or failing database.
+- `sauti_ivr_dropped_at_door_total` counts calls that ended, or went to a coordinator, while the caller was offered the choice. They opened no report of their own.
+- Nobody is ever offered the choice, though lookups work: the dialplan is older than the controller. `asterisk -rx "dialplan show sauti-ivr-inbound"` must show `Stasis(sauti-ivr,sauti-bridge)`. Load the current `extensions.conf`.
 - Coordinators report calls arriving on the fallback line.
 
 ## Impact

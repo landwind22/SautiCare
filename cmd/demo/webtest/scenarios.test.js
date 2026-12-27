@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SCENARIOS, runScenario, next, IDLE, phonesOf, answerAlert, lockPhones, lockedBy } from "../web/scenarios.js";
 
-const codes = { caller: "*384*1#", responder: "*384*2#" };
+const codes = { sauti: "*384*1#" };
+const isResponder = (id) => /^(vht|transporter)-/.test(id);
 const labelOf = (id) => id.replace(/^(\w)(\w*)-(\d+)$/, (_, a, b, n) => (a === "v" ? "VHT" : a.toUpperCase() + b) + " " + n);
 
 // fakeDemo answers the USSD API as intake-gw does, far enough for the
@@ -25,14 +26,14 @@ function fakeDemo({ alerts = [], reasons = false } = {}) {
     if (body.code) {
       const s = "s" + ++n;
       sessions.set(s, { phone, code: body.code, inputs: [] });
-      if (body.code === codes.caller) return screen(s, "Sauti emergency help\n1 English", false);
+      if (!isResponder(phone)) return screen(s, "Sauti emergency help\n1 English", false);
       const hit = latest(labelOf(phone));
       sessions.get(s).hit = hit;
       return screen(s, hit ? `PENDING-RESPONDER Sauti ${hit[0].reference}: RED\n1 Accept\n2 Decline\n3 Availability` : "Sauti: no active alert.\n3 Availability", false);
     }
     const s = sessions.get(body.session);
     s.inputs.push(body.input);
-    if (s.code === codes.caller) {
+    if (!isResponder(s.phone)) {
       if (s.inputs.length < 8) return screen(body.session, "PENDING-TOOL1 screen " + (s.inputs.length + 1), false);
       const ref = `853 402 446${incidents.length}`;
       incidents.unshift({ id: "i" + incidents.length, reference: ref, severity: "red", state: "dispatching", t: { T1: new Date(0).toISOString() },
@@ -85,7 +86,7 @@ test("a scenario resets, walks Tool 1 and the responder menu key by key, and rep
   assert.match(end.result, /^Incident 853 402 4460: VHT 1 and Transporter 1 accepted, 0 other alert\(s\) stood down, call to acceptance 0:05\.$/);
   assert.deepEqual(seen, [0, 0, 1, 2, 3, 4, 5, "done"], "one status per step, from the reset");
   assert.deepEqual(demo.calls, [["reset"], ["caller-a", "*384*1#"], ...["1", "1", "1", "3", "2", "1", "2", "1"].map((k) => ["caller-a", k]),
-    ["vht-1", "*384*2#"], ["vht-1", "1"], ["transporter-1", "*384*2#"], ["transporter-1", "1"]]);
+    ["vht-1", "*384*1#"], ["vht-1", "1"], ["transporter-1", "*384*1#"], ["transporter-1", "1"]]);
 });
 
 test("a wait that never sees its condition fails the run with what it waited for", async () => {
@@ -117,7 +118,7 @@ test("a cancel while the final board is read ends the run cancelled, not done", 
 
 test("a decline that asks why answers with the last reason", async () => {
   const demo = fakeDemo({ alerts: [["VHT 4", "vht"]], reasons: true });
-  await demo.deps.ussd("caller-b", { code: codes.caller });
+  await demo.deps.ussd("caller-b", { code: codes.sauti });
   for (let k = 0; k < 8; k++) await demo.deps.ussd("caller-b", { session: "s1", input: "1" });
   const out = await answerAlert(demo.deps, "vht-4", "853 402 4460", "decline");
   assert.equal(out.text, "PENDING-RESPONDER Declined 853 402 4460. Thank you.");
@@ -128,7 +129,7 @@ test("a decline that asks why answers with the last reason", async () => {
 test("a responder holds one alert: a second call does not alert them while the first waits", async () => {
   const demo = fakeDemo({ alerts: [["VHT 4", "vht"]] });
   for (const phone of ["caller-a", "caller-b"]) {
-    const { data } = await demo.deps.ussd(phone, { code: codes.caller });
+    const { data } = await demo.deps.ussd(phone, { code: codes.sauti });
     for (let k = 0; k < 8; k++) await demo.deps.ussd(phone, { session: data.session, input: "1" });
   }
   assert.equal(demo.incidents[0].alerts.length, 0, "the second call waits for a free responder");

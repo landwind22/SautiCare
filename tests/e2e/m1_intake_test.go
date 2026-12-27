@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"sautihealth.com/sauti/internal/config"
+	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/africastalking"
@@ -26,6 +27,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 	"sautihealth.com/sauti/internal/platform/sim"
 	"sautihealth.com/sauti/internal/platform/wiring"
+	"sautihealth.com/sauti/internal/respond"
 )
 
 // syncBuffer collects the process log for the no-number scan.
@@ -54,8 +56,9 @@ type intakeRig struct {
 	keys *devkeys.Store // shared by every process, as OpenBao is in production
 }
 
-// newIntakeRig runs intake-gw's components (wiring.BuildIntake behind the
-// Africa's Talking adapter, with the redacting logger) against PostgreSQL 18
+// newIntakeRig runs intake-gw's components (the front door over
+// wiring.BuildIntake and the responder menu, behind the Africa's Talking
+// adapter, with the redacting logger) against PostgreSQL 18
 // and the repository's configuration, gazetteer and signed triage bundle.
 func newIntakeRig(t *testing.T) *intakeRig {
 	t.Helper()
@@ -102,13 +105,20 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	menu, err := respond.New(respond.Config{Store: opstore.New(pool), Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
+		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: g, ScreenLimit: cfg.Intake.DefaultScreenCharLimit,
+		MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2})
+	if err != nil {
+		t.Fatal(err)
+	}
 	logs := &syncBuffer{}
+	log := slog.New(logging.NewHandler(logs, slog.LevelDebug))
 	tok := make([]byte, 16)
 	_, _ = rand.Read(tok)
 	token := hex.EncodeToString(tok)
 	h, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{Provider: "at", PathToken: token,
 		ServiceCodes: []string{"*384*1#"}, ErrorText: cfg.Screens.InternalError["en"]},
-		built.Service, slog.New(logging.NewHandler(logs, slog.LevelDebug)))
+		wiring.FrontDoor{Report: built.Service, Responder: menu, Log: log}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -55,6 +55,11 @@ class FreshnessTest(unittest.TestCase):
         t = self.tree().write("docs/reference/y.md", "Read `internal/gone/file.go`.\n")
         self.assertTrue(any("internal/gone/file.go" in e for e in check(t.root)))
 
+    def test_broken_link_fails(self):
+        t = self.tree().write("docs/reference/y.md", "[a](../adr/ADR-0009-gone.md#part) [b](x.md#part) [c](#part) "
+                              "[d](https://example.org/gone.md)\n\n```\n[e](gone.md)\n```\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: link to `../adr/ADR-0009-gone.md` does not exist"])
+
     def test_semicolon_in_a_diagram_label_fails(self):
         for diagram, problems in {
             "sequenceDiagram\nA->>B: done; commit": 1,

@@ -30,7 +30,7 @@ import (
 )
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(log); err != nil {
 		log.Error("asr-sidecar stopped", "err", err)
 		os.Exit(1)

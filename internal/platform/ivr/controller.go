@@ -18,6 +18,7 @@ import (
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // Event types re-exported from the ARI client.
@@ -83,6 +84,13 @@ type Options struct {
 	// OnEscalationLost is called when a hand-over escalation is still
 	// refused after 10 minutes of retries (the lost-escalation metric).
 	OnEscalationLost func()
+	// Offers finds what waits for a caller's number before the emergency
+	// questions (Offers in this package; nil: nothing ever does).
+	Offers OffersFunc
+	// LookupFailures counts callers whose number could not be looked up.
+	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
+	// an offer was heard: they opened no report of their own.
+	LookupFailures, DroppedAtDoor *metrics.Counter
 }
 
 // maxCallbackDigits bounds a typed callback number (E.164 is at most 15).
@@ -101,6 +109,8 @@ type item struct {
 // call is one voice call's state, owned by its worker goroutine.
 type call struct {
 	ch        string
+	phone     pii.Phone
+	offered   Offer // being heard at the front door: no report yet
 	turn      intake.IVRTurn
 	digits    string
 	seq       int
@@ -532,6 +542,10 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		case e.PlaybackState == ari.PlaybackFailed:
 			// The caller heard nothing: a failure, not silence (F-03).
 			c.log.Error("ivr prompt failed to play", "channel", st.ch, "playback", e.PlaybackID)
+			if st.offered != OfferNothing {
+				c.report(ctx, st)
+				return
+			}
 			c.handOver(ctx, st)
 		case !st.turn.Prompt.End:
 			c.startTimer(st, c.opt.NoInput) // silence is counted from the end of the prompt
@@ -541,10 +555,13 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		case it.gen != st.timerGen:
 		case st.turn.Prompt.End:
 			c.silentHangup(ctx, st) // the closing prompt's end was never reported
+		case st.offered != OfferNothing:
+			c.report(ctx, st)
 		default:
 			c.noInput(ctx, st)
 		}
 	case EventStasisEnd, EventHangupRequest:
+		c.leftAtDoor(st)
 		st.ended = true
 	}
 }
@@ -554,26 +571,21 @@ func (c *Controller) start(ctx context.Context, st *call, e Event) {
 	// opened is escalated under it, so HandOver finds that incident.
 	st.turn.Call.CallID = st.ch
 	octx, cancel := c.op(ctx)
-	defer cancel()
-	if err := c.ari.Answer(octx, st.ch); err != nil {
+	err := c.ari.Answer(octx, st.ch)
+	cancel()
+	if err != nil {
 		c.log.Error("ivr answer failed", "channel", st.ch, "err", err)
 		c.handOver(ctx, st)
 		return
 	}
 	// A withheld or unparseable number is unknown: the caller is asked for a
 	// callback number and dispatch proceeds on location (Build Prompt §10.2).
-	phone, err := pii.ParsePhone(e.CallerNumber)
-	if err != nil {
-		phone = pii.Phone{}
+	if st.phone, err = pii.ParsePhone(e.CallerNumber); err != nil {
+		st.phone = pii.Phone{}
 	}
-	turn, err := c.in.StartIVR(octx, st.ch, phone)
-	if err != nil {
-		c.log.Error("ivr intake failed", "channel", st.ch, "err", err)
-		c.handOver(ctx, st)
-		return
+	if !c.offer(ctx, st, e) {
+		c.report(ctx, st)
 	}
-	st.turn = turn
-	c.play(ctx, st, Sounds(turn.Prompt), turn.Prompt.End)
 }
 
 func (c *Controller) dtmf(ctx context.Context, st *call, digit string) {
@@ -588,6 +600,14 @@ func (c *Controller) dtmf(ctx context.Context, st *call, digit string) {
 		c.stopPlayback(ctx, st) // barge-in: the first key ends the prompt
 	}
 	c.stopTimer(st)
+	switch {
+	case st.offered == OfferConnection && digit == "1":
+		c.connect(ctx, st)
+		return
+	case st.offered != OfferNothing:
+		c.report(ctx, st)
+		return
+	}
 	if st.turn.Call.Shown == intake.KindCallback {
 		switch {
 		case digit == "#":
@@ -674,11 +694,14 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 		return
 	} else if err != nil {
 		c.log.Error("ivr play failed", "channel", st.ch, "err", err)
-		if end {
+		switch {
+		case end:
 			c.hangup(ctx, st)
-			return
+		case st.offered != OfferNothing:
+			c.report(ctx, st)
+		default:
+			c.handOver(ctx, st)
 		}
-		c.handOver(ctx, st)
 		return
 	}
 	// The backstop: if the prompt's end is never reported, silence is still
@@ -699,6 +722,7 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 // transfer and the hang-up both failed.
 func (c *Controller) handOver(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
+	c.leftAtDoor(st)
 	c.escalate(ctx, st)
 	c.present(ctx, st)
 	octx, cancel := c.op(ctx)

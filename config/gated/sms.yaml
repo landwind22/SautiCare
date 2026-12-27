@@ -10,16 +10,16 @@ status: placeholder
 languages: [en, lg]
 templates:
   alert:
-    en: "PENDING-SMS Sauti {ref}: {colour} {category}. Dial *384*2# to accept or decline."
+    en: "PENDING-SMS Sauti {ref}: {colour} {category}. Dial *384*1# to accept or decline."
     lg: "PENDING-TRANSLATION Sauti {ref}: {colour} {category}."
   alert_amended:
-    en: "PENDING-SMS Sauti {ref}: {colour} {category}, {landmark}, {ward}. Dial *384*2#."
+    en: "PENDING-SMS Sauti {ref}: {colour} {category}, {landmark}, {ward}. Dial *384*1#."
     lg: "PENDING-TRANSLATION Sauti {ref}: {colour} {category}, {landmark}, {ward}."
   stand_down:
     en: "PENDING-SMS Sauti {ref}: no longer needed. Thank you."
     lg: "PENDING-TRANSLATION Sauti {ref}."
   availability_expiring:
-    en: "PENDING-SMS Sauti: you are available until {time}. Dial *384*2# to stay available."
+    en: "PENDING-SMS Sauti: you are available until {time}. Dial *384*1# to stay available."
     lg: "PENDING-TRANSLATION Sauti {time}."
   helper_on_the_way:
     en: "PENDING-SMS Sauti {ref}: help is on the way."

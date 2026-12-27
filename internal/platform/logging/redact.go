@@ -32,6 +32,12 @@ var deniedKeys = map[string]bool{
 	"email": true, "e_mail": true, "mail": true,
 }
 
+// correlationKeys hold W3C trace and span IDs, whose random hex can contain a
+// long run of digits.
+var correlationKeys = map[string]bool{"trace_id": true, "span_id": true, "request_id": true}
+
+var hexID = regexp.MustCompile(`^(?:[0-9a-f]{16}|[0-9a-f]{32})$`)
+
 const redactedEmail = "[redacted-email]"
 
 var emailAddr = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -45,6 +51,15 @@ func NewHandler(w io.Writer, level slog.Leveler) slog.Handler {
 		Level:       level,
 		ReplaceAttr: replaceAttr,
 	})}
+}
+
+// Setup returns a process's logger and makes it the default, so that lines
+// from packages without a logger of their own, net/http's errors included,
+// are redacted too.
+func Setup(w io.Writer) *slog.Logger {
+	log := slog.New(NewHandler(w, slog.LevelInfo))
+	slog.SetDefault(log)
+	return log
 }
 
 // RedactString masks every digit run of minDigits or more digits.
@@ -67,6 +82,9 @@ func RedactString(s string) string {
 func replaceAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 && a.Key == slog.TimeKey {
 		return a
+	}
+	if correlationKeys[a.Key] && hexID.MatchString(a.Value.String()) {
+		return a // a masked ID cannot be searched for
 	}
 	if deniedKeys[strings.ToLower(a.Key)] {
 		return slog.String(a.Key, redactedValue)

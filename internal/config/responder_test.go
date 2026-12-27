@@ -25,7 +25,7 @@ decline_reasons:
     - {code: unsafe, label: {en: "Unsafe place or time", lg: "V5"}}
     - {code: other, label: {en: "Other", lg: "V6"}}
 menu:
-  not_registered: {en: "Not a Sauti responder number.", lg: "N"}
+  report: {en: "New emergency", lg: "R"}
   alert: {en: "Sauti {ref}: {colour} {category}", lg: "Sauti {ref}: {colour} {category}"}
   accept: {en: "Accept", lg: "A"}
   decline: {en: "Decline", lg: "D"}

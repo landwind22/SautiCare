@@ -5,6 +5,8 @@
 # and back translation and clinical sign-off. PLACEHOLDER: not yet recorded.
 status: placeholder
 sounds:
+    - sauti/alert-waiting
+    - sauti/connect-or-report
     - sauti/digits/0
     - sauti/digits/1
     - sauti/digits/2

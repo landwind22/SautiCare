@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/health"
 	"sautihealth.com/sauti/internal/platform/ivr"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 type stream bool
@@ -283,4 +285,25 @@ func TestATimerFiringWhileTheTermWaitsForItsLoopsDoesNothing(t *testing.T) {
 			t.Fatalf("plays %d hangups %d: a timer acted after leadership was lost", n, hangups)
 		}
 	})
+}
+
+// The front door (ADR-0067) is switched on by the settings that let this
+// process call out, and only by both.
+func TestTheFrontDoorNeedsAWayToCallOut(t *testing.T) {
+	for _, tc := range []struct {
+		dial, callerID string
+		offers         bool
+	}{{"PJSIP/{number}@trunk", "+256000000099", true}, {"PJSIP/{number}@trunk", "", false}, {"", "+256000000099", false}} {
+		reg := metrics.NewRegistry()
+		o := callOptions(reg, nil, nil, slog.New(slog.DiscardHandler), tc.dial, tc.callerID)
+		if (o.Offers != nil) != tc.offers {
+			t.Errorf("dial %q, caller ID %q: offers %v, want %v", tc.dial, tc.callerID, o.Offers != nil, tc.offers)
+		}
+		for name, c := range map[string]*metrics.Counter{"sauti_ivr_lookup_failures_total": o.LookupFailures, "sauti_ivr_dropped_at_door_total": o.DroppedAtDoor} {
+			c.Add(1)
+			if v, _ := reg.Value(name); v != 1 {
+				t.Errorf("%s is not exported", name)
+			}
+		}
+	}
 }

@@ -129,6 +129,15 @@ groups:
           summary: USSD callback latency p95 exceeded the 800 millisecond budget.
           runbook: docs/runbooks/intake-gateway-errors.md
 
+      - alert: SautiResponderMenuFailing
+        expr: sum(increase(sauti_ussd_menu_failures_total[10m])) >= 3
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Sauti cannot tell who dials the code, or open their menu; responders may be unable to accept on it.
+          runbook: docs/runbooks/intake-gateway-errors.md
+
   - name: sauti-dispatch-freshness
     rules:
       - alert: SautiDispatchPassStale
@@ -189,6 +198,15 @@ groups:
 
   - name: sauti-ivr
     rules:
+      - alert: SautiVoiceLookupFailing
+        expr: sum(increase(sauti_ivr_lookup_failures_total[10m])) >= 3
+        for: 1m
+        labels:
+          severity: warn
+        annotations:
+          summary: The voice line cannot look numbers up; callers with a helper on the way are not offered the connection.
+          runbook: docs/runbooks/ivr-controller-down.md
+
       - alert: SautiIVRHandoverLost
         expr: sum(increase(sauti_ivr_handover_escalation_lost_total[15m])) >= 1
         for: 1m

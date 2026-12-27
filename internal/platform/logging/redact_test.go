@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	stdlog "log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -84,5 +85,35 @@ func TestContextHandlerAddsCorrelationIDs(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s in:\n%s", want, out)
 		}
+	}
+}
+
+// Lines from code that has no logger of its own, net/http's included, go
+// through the same redaction.
+func TestSetupRedactsTheDefaultLoggers(t *testing.T) {
+	prev, out, flags := slog.Default(), stdlog.Writer(), stdlog.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		stdlog.SetOutput(out)
+		stdlog.SetFlags(flags)
+	})
+	var buf bytes.Buffer
+	Setup(&buf)
+	slog.Info("caller 0772123456")
+	stdlog.Print("http: 0772123456")
+	if got := buf.String(); strings.Contains(got, "772123456") || strings.Count(got, redactedNumber) != 2 {
+		t.Fatalf("default loggers wrote:\n%s", got)
+	}
+}
+
+// A trace ID stays searchable even when its hex has a long run of digits.
+// Anything else under those keys is masked like any other value.
+func TestCorrelationIDsAreNotMasked(t *testing.T) {
+	var buf bytes.Buffer
+	trace, span := "63b1a123456789136d91fcd6eefb3f75", "dc766529598c0897"
+	newLogger(&buf).InfoContext(WithIDs(t.Context(), trace, span, "call 0772123456"), "x")
+	got := buf.String()
+	if !strings.Contains(got, trace) || !strings.Contains(got, span) || strings.Contains(got, "772123456") {
+		t.Fatal(got)
 	}
 }

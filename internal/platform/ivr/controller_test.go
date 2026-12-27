@@ -33,6 +33,7 @@ type fakeARI struct {
 	continues    []string
 	failAnswer   bool
 	failContinue bool
+	failContext  string // refuse a transfer to this context only (with failContinue)
 	failPlay     func(sounds []string) bool
 	ctrl         *Controller
 	channels     []ari.Channel // what ListChannels reports
@@ -119,7 +120,7 @@ func (f *fakeARI) StopPlayback(_ context.Context, pb string) error {
 func (f *fakeARI) Continue(_ context.Context, ch, dialContext, ext string, prio int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failContinue {
+	if f.failContinue && (f.failContext == "" || f.failContext == dialContext) {
 		return errors.New("asterisk: continue failed")
 	}
 	f.seq = append(f.seq, "continue "+ch)
@@ -159,25 +160,26 @@ func (f *fakeARI) playCount() int {
 // A call whose ID is in block waits in StartIVR until released or its
 // deadline.
 type scripted struct {
-	mu        sync.Mutex
-	prompts   []intake.Prompt
-	inputs    []string
-	phone     pii.Phone
-	failOn    string
-	failStart bool
-	block     map[string]chan struct{}
-	invalid   map[string]bool     // inputs that re-prompt the same question with a notice
-	handovers []string            // HandOver reasons
-	failHand  int                 // HandOver fails this many times first
-	log       *fakeARI            // where HandOver notes itself among the ARI requests
-	onHand    func(callID string) // runs inside HandOver, before it returns
-	recorded  int                 // HandOver requests that succeeded
+	mu          sync.Mutex
+	prompts     []intake.Prompt
+	inputs      []string
+	phone       pii.Phone
+	failOn      string
+	failStart   bool
+	block       map[string]chan struct{}
+	invalid     map[string]bool     // inputs that re-prompt the same question with a notice
+	handovers   []string            // HandOver reasons
+	handedAbout []uuid.UUID         // each hand-over's incident
+	failHand    int                 // HandOver fails this many times first
+	log         *fakeARI            // where HandOver notes itself among the ARI requests
+	onHand      func(callID string) // runs inside HandOver, before it returns
+	recorded    int                 // HandOver requests that succeeded
 }
 
 func (s *scripted) HandOver(_ context.Context, c intake.IVRCall, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.handovers = append(s.handovers, c.CallID+" "+reason)
+	s.handovers, s.handedAbout = append(s.handovers, c.CallID+" "+reason), append(s.handedAbout, c.IncidentID)
 	if s.log != nil {
 		s.log.note("handover " + c.CallID)
 	}

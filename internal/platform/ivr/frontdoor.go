@@ -1,0 +1,178 @@
+package ivr
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
+)
+
+// The front door of Sauti's one toll-free number (ADR-0067). A call goes
+// straight to the emergency questions, unless its number has something else
+// waiting. Then the caller hears one short prompt first:
+//   - A responder on an incident, or a caller whose helper is on the way, can
+//     press 1 to be connected to the other person.
+//   - A responder who missed Sauti's call and rings back is told to dial the
+//     code to answer the alert. Nothing is accepted here: anyone can forge the
+//     number an inbound call shows, and the network vouches for a USSD one.
+//
+// Any other key, silence, a failed lookup or a prompt that was not heard asks
+// the emergency questions: the front door never keeps a report from starting.
+
+// Offer is what a number has waiting for it.
+type Offer int
+
+const (
+	OfferNothing Offer = iota
+	OfferConnection
+	OfferAlert
+)
+
+// offerSound is each offer's prompt, one recording in both languages: the
+// language is not known yet.
+var offerSound = map[Offer]string{OfferConnection: "sauti/connect-or-report", OfferAlert: "sauti/alert-waiting"}
+
+// BridgeContext is the dialplan context that puts a call through to the
+// masked bridge (telephony/asterisk/extensions.conf). A dialplan that has it
+// names it when it hands a call over. An older one does not, and a caller
+// sent to a context that is not there would be cut off, so nothing is offered.
+const BridgeContext = "sauti-bridge"
+
+// offerWithin bounds the lookup, so a slow store holds the emergency
+// questions back by no more than this.
+const offerWithin = time.Second
+
+// doorOpTimeout bounds the work done off the call's path.
+const doorOpTimeout = 3 * time.Second
+
+// OffersFunc finds what waits for a caller's number, and the incident it is
+// about, if any.
+type OffersFunc func(ctx context.Context, from string) (Offer, uuid.UUID, error)
+
+// DoorStore is the store as the front door sees it (op_ivr).
+type DoorStore interface {
+	BridgeStore
+	// AlertWaits reports an alert that the responder's USSD menu can answer.
+	AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error)
+	// ReportWaits reports a finished report that nobody has accepted.
+	ReportWaits(ctx context.Context, incidentID uuid.UUID) (bool, error)
+}
+
+// Offers looks a number up as the bridge and the USSD menu do, so the front
+// door offers a connection only when the bridge can make one, and names an
+// alert only when the menu can answer it. With a connection it returns the
+// incident that the connection is about.
+//
+// A caller who rings back because nobody has accepted their report is asked
+// the questions like anyone else, so the line does not say that they reported.
+// Off the call's path, their report rings the coordinator line, as it does
+// for a caller on the bridge.
+func Offers(store DoorStore, keys BridgeKeys, log *slog.Logger) OffersFunc {
+	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
+		r, err := recognise(ctx, store, keys, from)
+		if err != nil {
+			return OfferNothing, uuid.UUID{}, err
+		}
+		if targets := slices.Concat(r.asResp, r.asCaller); len(targets) > 0 {
+			return OfferConnection, targets[0].IncidentID, nil
+		}
+		if r.open != (uuid.UUID{}) {
+			go escalateWaiting(context.WithoutCancel(ctx), store, log, r.open)
+		}
+		if r.self == (uuid.UUID{}) {
+			return OfferNothing, uuid.UUID{}, nil
+		}
+		if waits, err := store.AlertWaits(ctx, r.self); err != nil || !waits {
+			return OfferNothing, uuid.UUID{}, err
+		}
+		return OfferAlert, uuid.UUID{}, nil
+	}
+}
+
+func escalateWaiting(ctx context.Context, store DoorStore, log *slog.Logger, id uuid.UUID) {
+	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
+	defer cancel()
+	waits, err := store.ReportWaits(ctx, id)
+	if err == nil && waits {
+		err = store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	}
+	if err != nil {
+		log.Error("ivr repeat call not escalated", "incident", id, "err", err)
+	}
+}
+
+// offer looks the caller up, plays what waits for them and reports whether
+// anything did.
+func (c *Controller) offer(ctx context.Context, st *call, e Event) bool {
+	if c.opt.Offers == nil || !slices.Contains(e.Args, BridgeContext) {
+		return false
+	}
+	octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), offerWithin)
+	defer cancel()
+	o, id, err := c.opt.Offers(octx, e.CallerNumber)
+	if err != nil {
+		count(c.opt.LookupFailures)
+		c.log.Error("ivr caller not looked up; asking the emergency questions", "channel", st.ch, "err", err)
+		return false
+	}
+	if o == OfferNothing {
+		return false
+	}
+	st.offered = o
+	st.turn.Call.IncidentID = id // escalated if the call has to be handed over from here
+	c.play(ctx, st, []string{offerSound[o]}, false)
+	return true
+}
+
+// connect leaves the call to the masked bridge.
+func (c *Controller) connect(ctx context.Context, st *call) {
+	octx, cancel := c.op(ctx)
+	defer cancel()
+	if err := c.ari.Continue(octx, st.ch, BridgeContext, "s", 1); errors.Is(err, ari.ErrNotInStasis) {
+		c.log.Warn("ivr call already left the application", "channel", st.ch)
+	} else if err != nil {
+		c.log.Error("ivr call not put through to the bridge", "channel", st.ch, "err", err)
+		c.handOver(ctx, st)
+		return
+	}
+	st.ended = true
+}
+
+// report starts or resumes the emergency questions.
+func (c *Controller) report(ctx context.Context, st *call) {
+	st.offered = OfferNothing
+	st.turn = intake.IVRTurn{Call: intake.IVRCall{CallID: st.ch}}
+	octx, cancel := c.op(ctx)
+	defer cancel()
+	turn, err := c.in.StartIVR(octx, st.ch, st.phone)
+	if err != nil {
+		c.log.Error("ivr intake failed", "channel", st.ch, "err", err)
+		c.handOver(ctx, st)
+		return
+	}
+	st.turn = turn
+	c.play(ctx, st, Sounds(turn.Prompt), turn.Prompt.End)
+}
+
+// leftAtDoor records a call that leaves while an offer is heard.
+func (c *Controller) leftAtDoor(st *call) {
+	if st.offered != OfferNothing {
+		st.offered = OfferNothing
+		count(c.opt.DroppedAtDoor)
+		c.log.Warn("ivr call left before a choice was made", "channel", st.ch)
+	}
+}
+
+// count adds one to a metric that this process exports.
+func count(m *metrics.Counter) {
+	if m != nil {
+		m.Add(1)
+	}
+}

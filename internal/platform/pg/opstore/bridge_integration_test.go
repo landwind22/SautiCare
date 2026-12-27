@@ -41,6 +41,20 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	if err != nil || len(byCaller) != 1 || byCaller[0].ResponderID != vht || byCaller[0].IncidentID != r.incident {
 		t.Fatalf("caller's targets %+v %v", byCaller, err)
 	}
+	// Only a finished report that nobody has accepted waits: one still being
+	// made resumes, and one with a helper has its connection (ADR-0067).
+	for _, tc := range []struct {
+		state  string
+		screen int
+		want   bool
+	}{{"dispatching", 8, true}, {"dispatching", 7, false}, {"assigned", 8, false}, {"transporting", 8, false}} {
+		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.ivr.ReportWaits(ctx, r.incident); err != nil || got != tc.want {
+			t.Errorf("%s at screen %d waits: %v %v, want %v", tc.state, tc.screen, got, err, tc.want)
+		}
+	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
 	if none, _ := r.ivr.BridgeTargetsForCaller(ctx, other); len(none) != 0 {
 		t.Fatalf("another number reached the incident: %+v", none)
@@ -133,6 +147,20 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	id, ok, err := r.ivr.OpenIncidentForCaller(ctx, caller)
 	if err != nil || !ok || id != r.incident {
 		t.Fatalf("open incident for the caller: %v %v %v", id, ok, err)
+	}
+	// Only a finished report that nobody has accepted waits: one still being
+	// made resumes, and one with a helper has its connection (ADR-0067).
+	for _, tc := range []struct {
+		state  string
+		screen int
+		want   bool
+	}{{"dispatching", 8, true}, {"dispatching", 7, false}, {"assigned", 8, false}, {"transporting", 8, false}} {
+		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.ivr.ReportWaits(ctx, r.incident); err != nil || got != tc.want {
+			t.Errorf("%s at screen %d waits: %v %v, want %v", tc.state, tc.screen, got, err, tc.want)
+		}
 	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
 	if _, ok, err := r.ivr.OpenIncidentForCaller(ctx, other); err != nil || ok {

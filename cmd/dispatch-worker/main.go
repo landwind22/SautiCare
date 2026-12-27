@@ -61,7 +61,7 @@ const (
 )
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("dispatch-worker stopped", "err", err)
 		os.Exit(1)

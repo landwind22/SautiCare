@@ -65,6 +65,13 @@ func (s *Store) MenuAlert(ctx context.Context, sessionKey []byte, responderID uu
 			Severity: incident.Severity(r.Severity), Category: r.Category, Ward: r.Ward, Landmark: r.Landmark, Language: r.Language}}, true, nil
 }
 
+// AlertWaits reports whether the responder has an alert that their menu can
+// still answer (op_ivr).
+func (s *Store) AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error) {
+	waits, err := s.q.AlertWaits(ctx, pgID(responderID))
+	return waits, mapErr(err)
+}
+
 // AvailableUntil returns when the responder's current availability period
 // ends; false when they are off.
 func (s *Store) AvailableUntil(ctx context.Context, responderID uuid.UUID) (time.Time, bool, error) {
