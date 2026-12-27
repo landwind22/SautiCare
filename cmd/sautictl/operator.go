@@ -19,19 +19,15 @@ func dsnFlag(fs *flag.FlagSet, usage string) *string {
 	return dsn
 }
 
-// operator is where a confirmation is typed, nil when nobody is at a terminal,
-// and where it is asked for. That is not the output: in a file, nobody would
-// see the question.
+// operator is the terminal at which a confirmation is asked for and typed, nil
+// when the command has none: cron and systemd give it none. Input or output
+// that goes to a file or another command is no reason not to ask.
 var operator = func() (io.Reader, io.Writer) {
-	fi, err := os.Stdin.Stat()
-	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
 		return nil, nil
 	}
-	// /dev/null is a character device too: cron and systemd give it.
-	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, null) {
-		return nil, nil
-	}
-	return os.Stdin, os.Stderr
+	return tty, tty
 }
 
 // confirm makes the operator type the word before a change that callers or
