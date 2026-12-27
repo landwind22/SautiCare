@@ -89,6 +89,7 @@ func TestATypedCodeOrNumberIsRefused(t *testing.T) {
 		"a code in a text message": {"gated/sms.yaml", strings.Replace(approvedSMS, "{code}", "*384*1#", 1), "use {code}"},
 		"a number on the menu":     {"gated/responder.yaml", strings.Replace(approvedResponder, "No active alert.", "Ring 0800-100-200.", 1), "use {code} or {number}"},
 		"a number on a screen":     {"gated/screens.yaml", "internal_error: {en: \"Call 0800-XXX-XXX\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
+		"a short number":           {"gated/screens.yaml", "internal_error: {en: \"Call 123456\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
 		"a number in brackets":     {"gated/screens.yaml", "internal_error: {en: \"Call (0800) 100 200.\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
 		"a number with points":     {"gated/screens.yaml", "internal_error: {en: \"Call 0800.100.200\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
 		"a number in a reason":     {"gated/responder.yaml", strings.Replace(approvedResponder, "Too far", "Ring 0800 100 200", 1), "gated/responder.yaml: decline_reasons.transporter.too_far/en"},
