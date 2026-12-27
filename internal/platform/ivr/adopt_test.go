@@ -342,11 +342,14 @@ func TestAFoundCallHoldsItsLineBeforeItIsServed(t *testing.T) {
 		"gone when it is served": {then: func(ctx context.Context, _ *CoordinatorCalls, serve func(context.Context)) {
 			serve(ctx)
 		}, want: 1},
+		"gone before it is served": {then: func(ctx context.Context, k *CoordinatorCalls, _ func(context.Context)) {
+			k.Handle(ctx, Event{Type: EventStasisEnd, ChannelID: "out-1"})
+		}, want: 1},
 		"gone, and never served": {then: func(ctx context.Context, k *CoordinatorCalls, _ func(context.Context)) {
 			k.reconcile(ctx)
 		}, want: 1},
-		"the backup line":                      {backup: true, want: 1},
-		"placed by this process, and rings on": {ours: true, waited: lineUnknownFor + time.Second, want: 0},
+		"the backup line":        {backup: true, want: 1},
+		"placed by this process": {ours: true, waited: time.Hour, want: 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

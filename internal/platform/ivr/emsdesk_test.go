@@ -280,16 +280,21 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 	})
 }
 
-// A found call that is over at once does not hold up the next ring.
+// A found call that is over at once, or before it is served, does not hold up
+// the next ring.
 func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
-	d, a, st := desk(t, gazetteer(t))
-	st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
-	ch := deskChannel(st.id, 1)
-	d.looked([]ari.Channel{{ID: ch}})
-	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
-	d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
-	if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
-		t.Fatalf("rang %d %v", n, err)
+	for _, served := range []bool{true, false} {
+		d, a, st := desk(t, gazetteer(t))
+		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
+		ch := deskChannel(st.id, 1)
+		d.looked([]ari.Channel{{ID: ch}})
+		if served {
+			d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
+		}
+		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
+		if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
+			t.Fatalf("served %v: rang %d %v", served, n, err)
+		}
 	}
 }
 
