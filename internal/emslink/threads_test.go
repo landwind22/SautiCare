@@ -73,7 +73,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 	}
 	sayAt(40*time.Minute, Ambulance{RequestID: second.RequestID, Status: "declined"})
 	sayAt(35*time.Minute, Ambulance{RequestID: second.RequestID, Status: "accepted"}) // it arrives late
-	sayAt(20*time.Minute, Ambulance{RequestID: first.RequestID, Status: "accepted"})
+	sayAt(45*time.Minute, Ambulance{RequestID: first.RequestID, Status: "accepted"}) // newer, but about the request taken back
 	sayAt(41*time.Minute, Ambulance{RequestID: second.RequestID, Status: "standby", Unit: "u2"})
 	for i := range 200 {
 		sayAt(42*time.Minute+time.Duration(i)*time.Second, Ambulance{RequestID: second.RequestID, Status: "dispatched", Unit: "u1"})
