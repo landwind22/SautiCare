@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -265,18 +266,75 @@ func TestAnAnswerAtTheEndOfTheTermIsLeftToTheNextLeader(t *testing.T) {
 
 // The term ends while the answered party is being joined to the caller, so the
 // request is cut off. That is no fault of the call: the next leader may have
-// both of them already.
+// both of them already, and says how the call ended.
 func TestAJoinCutOffByTheEndOfTheTermHangsNobodyUp(t *testing.T) {
 	resp := uuid.NewV7()
-	b, a, _ := bridgeRig(t, &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
-		byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}, 30*time.Second)
+	st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+		byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+	b, a, _ := bridgeRig(t, st, 30*time.Second)
 	dialIn(b, "in-1", responderNum)
 	term, end := context.WithCancel(t.Context())
-	a.onAdd = func(string) { end() }
+	a.onAdd = func() error { end(); return nil }
 	b.Handle(term, Event{Type: EventStasisStart, ChannelID: "leg-1", Args: a.args[0]})
-	if len(a.hungUp)+len(a.continued)+len(a.destroyed) != 0 {
-		t.Fatalf("hung up %v, handed over %v, destroyed %v", a.hungUp, a.continued, a.destroyed)
+	if len(a.hungUp)+len(a.continued)+len(a.destroyed)+len(st.finished) != 0 {
+		t.Fatalf("hung up %v, handed over %v, destroyed %v, logged %v", a.hungUp, a.continued, a.destroyed, st.finished)
 	}
+}
+
+// The join fails within the term, and the term ends while the database is slow
+// to log that. The next leader may have adopted the call by the time that the
+// old one goes on.
+func TestATermThatEndsDuringASlowLogWriteHangsNobodyUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resp := uuid.NewV7()
+		st := &bridgeStore{slowFinish: true, responders: map[string]uuid.UUID{responderNum: resp},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		dialIn(b, "in-1", responderNum)
+		term, end := context.WithCancel(t.Context())
+		a.onAdd = func() error {
+			time.AfterFunc(b.c.OpTimeout/2, end)
+			return errors.New("ari: the bridge is full")
+		}
+		b.Handle(term, Event{Type: EventStasisStart, ChannelID: "leg-1", Args: a.args[0]})
+		time.Sleep(finishFor + time.Minute) // the log write is given up
+		if term.Err() == nil || len(a.hungUp)+len(a.continued)+len(a.destroyed) != 0 {
+			t.Fatalf("hung up %v, handed over %v, destroyed %v", a.hungUp, a.continued, a.destroyed)
+		}
+	})
+}
+
+// A key of a bridge call is handled within the term, unlike the other keys: what
+// it starts must not outlast the term either.
+func TestAKeyOfABridgeCallHasNoGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, twoAssignments(), 30*time.Second)
+		term, end := context.WithCancel(t.Context())
+		handle, wait := Outbound{ARI: a, Bridge: b}.Lanes(term)
+		defer wait()
+		handle(Event{Type: EventStasisStart, ChannelID: "in-1", CallerNumber: responderNum, Args: []string{"bridge"}})
+		synctest.Wait()
+		a.mu.Lock()
+		a.down = true
+		a.mu.Unlock()
+		for range 4 * choiceTries { // the keys that lead to a coordinator, who cannot be reached now
+			handle(Event{Type: EventDTMF, ChannelID: "in-1", Digit: "0"})
+		}
+		synctest.Wait()
+		time.Sleep(readoptAfter - time.Second)
+		end() // a second before the next try
+		a.mu.Lock()
+		a.down = false
+		a.mu.Unlock()
+		handle(Event{Type: EventStasisStart, ChannelID: "in-2", CallerNumber: responderNum, Args: []string{"bridge"}})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if len(a.hungUp)+len(a.continued) != 0 || !slices.Equal(a.answered, []string{"in-1"}) {
+			t.Fatalf("hung up %v, handed over %v, answered %v", a.hungUp, a.continued, a.answered)
+		}
+	})
 }
 
 // A timer may win the lock at the end of the term, before Forget stops it. Each
@@ -746,7 +804,6 @@ func TestAKeyPressedBeforeTheTermEndedStillCounts(t *testing.T) {
 		ctx, end := context.WithCancel(t.Context())
 		end()
 		handle, wait := lanesOf(ctx, func(Event) []outboundHandler { return []outboundHandler{&other} })
-		handle(Event{Type: EventStasisStart, ChannelID: "in-1", Args: []string{"bridge"}, Digit: "a caller"})
 		handle(Event{Type: EventPlaybackFinished, ChannelID: "desk", Digit: "the end of a prompt"})
 		handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
 		synctest.Wait()

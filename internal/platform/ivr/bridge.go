@@ -771,7 +771,7 @@ func (b *Bridge) fail(ctx context.Context, st *bridgeCall, err error) {
 func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 	st.done = true
 	b.disarm(st)
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	// Asterisk says yes to a hand-over at once, but does it only when nothing
 	// plays any more, and the ringing tone has no end.
@@ -809,7 +809,7 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 // the caller be talking to a coordinator. It reports whether the call is over
 // for this process.
 func (b *Bridge) hangUpStranded(ctx context.Context, st *bridgeCall) bool {
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	chans, err := b.c.ARI.ListChannels(octx)
 	if err != nil {
@@ -995,7 +995,7 @@ func (b *Bridge) teardown(ctx context.Context, st *bridgeCall, result string) {
 		delete(b.calls, st.leg)
 	}
 	if st.bridgeID != "" {
-		if _, err := bounded(bg, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
+		if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
 			return struct{}{}, b.c.ARI.DestroyBridge(c, st.bridgeID)
 		}); err != nil {
 			b.c.Log.Warn("bridge not destroyed", "bridge_call", st.id, "err", err)
@@ -1119,8 +1119,10 @@ func (b *Bridge) quietAgain(ctx context.Context, st *bridgeCall, pb string) {
 	b.arm(ctx, st, readoptAfter)
 }
 
+// hangup is asked for within the term only, like every request that ends or
+// moves a call: after it the next leader may have put the person through.
 func (b *Bridge) hangup(ctx context.Context, ch string) error {
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	return b.c.ARI.Hangup(octx, ch)
 }
