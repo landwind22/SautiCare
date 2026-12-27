@@ -73,7 +73,7 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
 Close only when all of these hold:
 
 1. `sautictl verify-ledger --dsn <audit_reader DSN of the active audit store> --pubkey-file <published key> --witness-dir <witness copy>`, run against the **active** ledger (the one outbox-relay appends to), reports `ledger OK` with `witnesses_bad=0`. A `ledger OK` from the side instance restored in Mitigation step 3, or from a run with `--no-witness`, does not allow closure: the side instance is for comparison only, and the active ledger may still hold altered history.
-2. `sautictl verify-coverage` reports `coverage OK`, or the breach case lists every gap that `sautictl verify-coverage --all` names, with its cause, and their number is the one in `gaps=`. A gap stays: nobody repairs the records.
+2. `sautictl verify-coverage` reports `coverage OK`, and the time in its line `records before …` is later than the end of the affected period: it leaves out younger records, or the breach case lists every gap that `sautictl verify-coverage --all` names, with its cause, and their number is the one in `gaps=`. A gap stays: nobody repairs the records.
 3. The breach case records the root cause.
 
 ## References

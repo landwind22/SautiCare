@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"sautihealth.com/sauti/db"
+	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/bootstrap"
 	"sautihealth.com/sauti/internal/platform/pg/migrate"
@@ -300,8 +302,19 @@ func agree(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	gaps, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err == nil && len(gaps) > 0 {
-		err = fmt.Errorf("records and audit entries that do not agree: %v", gaps)
+	if err != nil {
+		return err
+	}
+	if len(gaps) > 0 {
+		return fmt.Errorf("records and audit entries that do not agree: %v", gaps)
+	}
+	rows, err = tx.Query(ctx, "SELECT DISTINCT type FROM op.audit_records r WHERE NOT EXISTS (SELECT 1 FROM op.pgtest_meant m WHERE m.id = r.id)")
+	if err != nil {
+		return err
+	}
+	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if i := slices.IndexFunc(types, func(t string) bool { return !audit.KnownType(t) }); err == nil && i >= 0 {
+		err = fmt.Errorf("internal/audit does not know the type %s, so sautictl verify-coverage would not show it", types[i])
 	}
 	return err
 }
@@ -324,6 +337,8 @@ func (c *TestCluster) Owner(tb testing.TB, s pg.Store) *pgx.Conn {
 // triggers that protect them switched off. The records that it leaves without their entry, and only those,
 // are left out of the check at the end of the test. It fails if it changes nothing.
 func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgconn.CommandTag, error) {
+	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
 	var tag pgconn.CommandTag
 	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
 		if err := agree(ctx, tx); err != nil {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"regexp"
+	"slices"
 	"time"
 	"uuid"
 )
@@ -215,17 +215,31 @@ func made(id uuid.UUID) time.Time {
 	return time.UnixMilli(int64(binary.BigEndian.Uint64(id[:8]) >> 16))
 }
 
-// eventType is what the ledger takes as a type (db/audit/migrations/0001_ledger.sql).
-var eventType = regexp.MustCompile(`^[a-z][a-z0-9_.]{2,63}$`)
+// eventTypes are the types that Sauti writes. A test looks for each one that the
+// database's functions name, and every integration test for those that it wrote.
+var eventTypes = []string{
+	"alert.declined", "alert.issued", "alert.no_response", "alert.stood_down",
+	"breach.authority_reconciled", "breach.recorded", "breach.updated", "caller.notified", "consent.updated",
+	"dispatch.resumed", "dispatch.stopping_rule_breached", "dispatch.suspended", "dsr.created", "dsr.updated",
+	"escalation.acknowledged", "followup.attempted",
+	"incident.classified", "incident.closed", "incident.dispatch_ready", "incident.escalated", "incident.flagged",
+	"incident.forward_acknowledged", "incident.forward_timed_out", "incident.forwarded", "incident.merge_absorbed", "incident.merged",
+	"incident.severity_raised", "incident.split", "incident.unmerged", "privacy.phone_revealed",
+	"responder.accepted", "responder.arrived", "responder.at_facility", "responder.availability_updated", "responder.departed",
+	"responder.gates_updated", "responder.qualifications_updated", "screen.answered", "session.resumed", "session.started",
+}
 
-// String shows a type only if it can be a code: a hand in the store can write
+// KnownType reports whether Sauti writes events of this type.
+func KnownType(t string) bool { return slices.Contains(eventTypes, t) }
+
+// String shows a type only if Sauti writes it: a hand in the store can write
 // anything there, also a name.
 func (g Gap) String() string {
 	s := fmt.Sprintf("%s: %s", g.Problem, g.ID)
-	if eventType.MatchString(g.EventType) {
+	if KnownType(g.EventType) {
 		s += " type=" + g.EventType
 	} else if g.EventType != "" {
-		s += " type=(not a code)"
+		s += " type=(not one of Sauti's)"
 	}
 	if g.IncidentID != nil {
 		s += " incident=" + g.IncidentID.String()

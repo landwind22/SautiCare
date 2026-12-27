@@ -196,9 +196,10 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 }
 
 // A hand in the store can write anything as the type of a record.
-func TestAGapShowsNoTypeThatIsNotACode(t *testing.T) {
-	for eventType, want := range map[string]string{"incident.opened": " type=incident.opened", "": "", "Jane Doe": " type=(not a code)",
-		"incident.opened\ncoverage OK": " type=(not a code)", "0772123456": " type=(not a code)"} {
+func TestAGapShowsOnlySautisOwnTypes(t *testing.T) {
+	const other = " type=(not one of Sauti's)"
+	for eventType, want := range map[string]string{"incident.escalated": " type=incident.escalated", "": "", "Jane Doe": other, "jane.doe": other,
+		"incident.escalated\ncoverage OK": other, "0772123456": other} {
 		g := Gap{Problem: "p", EventType: eventType}
 		if got := g.String(); got != "p: "+g.ID.String()+want {
 			t.Errorf("%q: %q", eventType, got)

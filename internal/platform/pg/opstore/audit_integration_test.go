@@ -172,6 +172,30 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	}
 }
 
+// sautictl verify-coverage shows no type that internal/audit does not know. That
+// list has every type of an incident event, and every one that a function of the
+// database writes for the console.
+func TestTheCheckKnowsEveryTypeThatSautiWrites(t *testing.T) {
+	c := pgtest.Cluster(t)
+	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT DISTINCT m[1] FROM pg_proc p
+		CROSS JOIN LATERAL regexp_matches(p.prosrc, 'enqueue_console_audit\([^;]*?''([a-z_]+\.[a-z_]+)''', 'g') m WHERE p.pronamespace = 'op'::regnamespace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(types) < 12 {
+		t.Fatalf("found only %v, %v", types, err)
+	}
+	for _, e := range incident.EventTypes() {
+		types = append(types, string(e))
+	}
+	for _, name := range types {
+		if !audit.KnownType(name) {
+			t.Errorf("internal/audit does not know %s", name)
+		}
+	}
+}
+
 // F-47: the outbox refuses a correction. The runbook's script makes the entry of a
 // poison row again from its record, and protects the outbox again.
 func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
@@ -194,14 +218,45 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err := owner.QueryRow(ctx, "SELECT id::text, payload ->> 'event_id', payload::text FROM op.outbox WHERE payload ->> 'incident_id' = $1", o.IncidentID.String()).Scan(&row, &event, &good); err != nil {
 		t.Fatal(err)
 	}
+	other, err := s.OpenIncident(ctx, openParams(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.outbox SET payload = '{"occurred_at":"never","more":"x"}' WHERE id = $1`, row); err != nil {
 		t.Fatal(err)
 	}
-	if err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
-		_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<event_id>", event).Replace(string(m[1])))
-		return err
-	}); err != nil {
+	var older string // it has no entry either
+	if _, err := pgtest.Rewrite(ctx, owner, `INSERT INTO op.incident_events (incident_id, seq, recorded_at, type, actor_kind, payload, idem_key)
+		VALUES ($1, 1000, now() - interval '2 minutes', 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.QueryRow(ctx, "SELECT id::text FROM op.incident_events WHERE idem_key = 'by-hand'").Scan(&older); err != nil {
+		t.Fatal(err)
+	}
+	correct := func(row, event string) error {
+		return pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
+			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<event_id>", event).Replace(string(m[1])))
+			return err
+		})
+	}
+	for name, err := range map[string]error{
+		"another record, which has its entry": correct(row, other.EventID.String()),
+		"a record of another time":            correct(row, older),
+		"no such record":                      correct(row, row),
+		"no such row":                         correct(event, event),
+	} {
+		if pgCode(err) != "P0001" {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
+		t.Errorf("after a refusal: %v, want SA403", err)
+	}
+	if err := correct(row, event); err != nil {
 		t.Fatalf("the script: %v", err)
+	}
+	if err := correct(row, event); err != nil {
+		t.Errorf("the script again, before the relay has the row: %v", err)
 	}
 	var now string
 	if err := owner.QueryRow(ctx, "SELECT payload::text FROM op.outbox WHERE id = $1", row).Scan(&now); err != nil || now != good {
@@ -209,6 +264,17 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	}
 	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
 		t.Errorf("after the script: %v, want SA403", err)
+	}
+	batch, err := storeAs(t, c, "op_relay").Claim(ctx, audit.TopicAudit, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Abort(ctx)
+	if err := batch.Complete(ctx, []uuid.UUID{uuid.MustParse(row)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := correct(row, event); pgCode(err) != "P0001" {
+		t.Errorf("a row that is delivered: %v, want a refusal", err)
 	}
 }
 

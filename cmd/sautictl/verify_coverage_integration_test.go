@@ -111,11 +111,13 @@ func TestVerifyCoverage(t *testing.T) {
 	// gap is counted, and shown if somebody asks.
 	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT uuidv7(), 'audit', '{"entry_id":"Jane Doe","event_id":"Jane Doe","incident_id":"Jane Doe",
 		"staff_id":"Jane Doe","occurred_at":"Jane Doe","event_type":"Jane Doe"}' FROM generate_series(1, 150)`)
-	verify("0s", 153, "53 gaps are not shown: --all shows each one")
-	for args, lines := range map[string]int{"": 100, "--all": 153} {
+	exec(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
+		SELECT id, 1000, 'jane.doe', 'system', '{}', 'by-hand' FROM op.incidents LIMIT 1`)
+	verify("0s", 154, "54 gaps are not shown: --all shows each one", "type=(not one of Sauti's)")
+	for args, lines := range map[string]int{"": 100, "--all": 154} {
 		var out bytes.Buffer
 		Main(strings.Fields("verify-coverage --older-than 0s --dsn "+c.DSN(pg.StoreOperational, "op_readonly")+" --audit-dsn "+c.DSN(pg.StoreAudit, "audit_reader")+" "+args), &out, &out)
-		if got := len(regexp.MustCompile(`(?m): [0-9a-f-]{36}( |$)`).FindAllString(out.String(), -1)); got != lines || strings.Contains(out.String(), "Jane") {
+		if got := len(regexp.MustCompile(`(?m): [0-9a-f-]{36}( |$)`).FindAllString(out.String(), -1)); got != lines || strings.Contains(strings.ToLower(out.String()), "jane") {
 			t.Errorf("%q shows %d, want %d:\n%s", args, got, lines, &out)
 		}
 	}
