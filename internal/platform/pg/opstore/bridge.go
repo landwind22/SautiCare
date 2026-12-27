@@ -113,14 +113,14 @@ func (s *Store) BeginBridgeCall(ctx context.Context, incidentID uuid.UUID, initi
 	return uuid.UUID(id.Bytes), nil
 }
 
-// BridgeCallIncident is the incident of a bridge call, or the one it was merged
-// into; none once it has closed.
-func (s *Store) BridgeCallIncident(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
-	ids, err := s.q.BridgeCallIncident(ctx, pgID(id))
-	if err != nil || len(ids) == 0 {
-		return uuid.UUID{}, false, mapErr(err)
+// BridgeCallLeft is what a new leader needs to know about a bridge call that an
+// earlier one placed; no incident once that has closed.
+func (s *Store) BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error) {
+	rows, err := s.q.BridgeCallLeft(ctx, pgID(id))
+	if err != nil || len(rows) == 0 {
+		return dispatch.BridgeCallLeft{}, mapErr(err)
 	}
-	return uuid.UUID(ids[0].Bytes), true, nil
+	return dispatch.BridgeCallLeft{Incident: uuid.UUID(rows[0].IncidentID.Bytes), Waiting: rows[0].Waiting}, nil
 }
 
 // BridgeCallAnswered logs the answer of the bridge call's other leg.

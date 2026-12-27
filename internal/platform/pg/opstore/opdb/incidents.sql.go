@@ -62,27 +62,33 @@ func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) (Appen
 	return i, err
 }
 
-const bridgeCallIncident = `-- name: BridgeCallIncident :many
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.bridge_calls b
+const bridgeCallLeft = `-- name: BridgeCallLeft :many
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting
+FROM op.bridge_calls b
 JOIN op.incidents i ON i.id = b.incident_id
 WHERE b.id = $1::uuid AND i.state <> 'closed'
 `
 
+type BridgeCallLeftRow struct {
+	IncidentID pgtype.UUID
+	Waiting    bool
+}
+
 // The incident of a bridge call, or its survivor: ivr-controller escalates a
 // call that an earlier leader left behind (op_ivr). None once it has closed.
-func (q *Queries) BridgeCallIncident(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, bridgeCallIncident, id)
+func (q *Queries) BridgeCallLeft(ctx context.Context, id pgtype.UUID) ([]BridgeCallLeftRow, error) {
+	rows, err := q.db.Query(ctx, bridgeCallLeft, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []BridgeCallLeftRow
 	for rows.Next() {
-		var incident_id pgtype.UUID
-		if err := rows.Scan(&incident_id); err != nil {
+		var i BridgeCallLeftRow
+		if err := rows.Scan(&i.IncidentID, &i.Waiting); err != nil {
 			return nil, err
 		}
-		items = append(items, incident_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

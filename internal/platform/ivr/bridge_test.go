@@ -190,6 +190,7 @@ func (a *bridgeARI) DestroyBridge(ctx context.Context, id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.destroyed = append(a.destroyed, id)
+	delete(a.bridged, id)
 	return nil
 }
 func (a *bridgeARI) lastSounds(ch string) []string {
@@ -272,6 +273,9 @@ type bridgeStore struct {
 	answered    int
 	failAnswers int                     // how many records of an answer fail first
 	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
+	talked      bool                    // the placed calls have their answer in the log
+	failReads   int                     // how many reads of a placed call fail first
+	failRaises  int                     // how many escalations fail first
 	finished    map[uuid.UUID]string
 	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
 	alertWaits  bool                 // the responder's menu can answer an alert
@@ -292,6 +296,10 @@ func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC
 func (s *bridgeStore) Escalate(_ context.Context, id uuid.UUID, reason, scope string, every time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failRaises > 0 {
+		s.failRaises--
+		return errors.New("db down")
+	}
 	e := id.String() + " " + reason + " " + scope
 	if every > 0 {
 		e += " every " + every.String()
@@ -344,11 +352,15 @@ func (s *bridgeStore) BridgeCallAnswered(context.Context, uuid.UUID) error {
 	s.answered++
 	return nil
 }
-func (s *bridgeStore) BridgeCallIncident(_ context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
+func (s *bridgeStore) BridgeCallLeft(_ context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	inc, ok := s.placed[id]
-	return inc, ok, nil
+	if s.failReads > 0 {
+		s.failReads--
+		return dispatch.BridgeCallLeft{}, errors.New("db down")
+	}
+	_, ended := s.finished[id]
+	return dispatch.BridgeCallLeft{Incident: s.placed[id], Waiting: !s.talked && !ended}, nil
 }
 func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error {
 	if s.slowFinish {
@@ -924,13 +936,8 @@ func TestBridgeIsDestroyedAfterASlowLogWrite(t *testing.T) {
 	b.Handle(context.Background(), Event{Type: EventStasisStart, ChannelID: "leg-1", Args: a.args[0]})
 	st.slowFinish = true
 	b.Handle(context.Background(), Event{Type: EventStasisEnd, ChannelID: "in-1"})
-	if len(a.bridged) != 1 {
-		t.Fatalf("bridges %v", a.bridged)
-	}
-	for id := range a.bridged {
-		if !slices.Contains(a.destroyed, id) {
-			t.Fatalf("the bridge outlived a slow log write: destroyed %v", a.destroyed)
-		}
+	if len(a.bridged) != 0 || len(a.destroyed) != 1 {
+		t.Fatalf("the bridge outlived a slow log write: destroyed %v", a.destroyed)
 	}
 	if !strings.Contains(logs.String(), "bridge call end not logged") || !a.wasHungUp("leg-1") {
 		t.Fatalf("logs %s hung up %v", logs.String(), a.hungUp)
