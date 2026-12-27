@@ -3,7 +3,9 @@ package main
 import (
 	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -38,17 +40,21 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// F-48: cron and systemd give a command /dev/null, which is a character
-// device like a terminal. Nobody can confirm there.
-func TestDevNullIsNoTerminal(t *testing.T) {
-	null, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
+// F-48: a command of cron or systemd has no terminal. Nobody can confirm there,
+// whatever its input says.
+func TestNobodyConfirmsWithoutATerminal(t *testing.T) {
+	const inner = "SAUTI_TEST_WITHOUT_TERMINAL"
+	if os.Getenv(inner) != "" {
+		if err := confirm(false, "suspend", ""); err == nil || !strings.Contains(err.Error(), "nobody is at a terminal") {
+			t.Fatal(err)
+		}
+		return
 	}
-	was := os.Stdin
-	os.Stdin = null
-	t.Cleanup(func() { os.Stdin = was; _ = null.Close() })
-	if in, _ := operator(); in != nil {
-		t.Fatal("/dev/null passed for a terminal")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestNobodyConfirmsWithoutATerminal$")
+	cmd.Env = append(os.Environ(), inner+"=1")
+	cmd.Stdin = strings.NewReader("suspend\n")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a session of its own has no terminal
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
