@@ -482,9 +482,18 @@ func (c *Client) Events(ctx context.Context, handle func(Event)) error {
 	return c.Stream(ctx, nil, handle)
 }
 
+// pingEvery and pingTimeout bound how long a stream whose Asterisk is gone
+// still counts as connected (F-19): 15 s. TCP alone notices after minutes.
+const (
+	pingEvery   = 10 * time.Second
+	pingTimeout = 5 * time.Second
+)
+
 // Stream is Events, calling connected (if not nil) on every connect and
 // reconnect before that connection's first event is handled: events missed
-// while the stream was down are never resent.
+// while the stream was down are never resent. handle must return at once:
+// while it runs nothing reads the stream, and a stream that leaves a ping
+// unanswered is dropped.
 func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event)) error {
 	u := *c.base
 	u.Scheme = map[string]string{"http": "ws", "https": "wss"}[c.base.Scheme]
@@ -504,6 +513,8 @@ func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event
 			if connected != nil {
 				connected()
 			}
+			sctx, over := context.WithCancel(ctx)
+			go keepAlive(sctx, conn)
 			for {
 				_, msg, rerr := conn.Read(ctx)
 				if rerr != nil {
@@ -513,6 +524,7 @@ func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event
 					handle(e)
 				}
 			}
+			over()
 			c.connected.Store(false)
 			_ = conn.CloseNow()
 		}
@@ -522,5 +534,26 @@ func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event
 		case <-time.After(wait):
 		}
 		wait = min(wait*2, 30*time.Second)
+	}
+}
+
+// keepAlive pings conn until ctx ends, and closes it when a pong does not come
+// in time: its reader then fails, and the stream connects again.
+func keepAlive(ctx context.Context, conn *websocket.Conn) {
+	tick := time.NewTicker(pingEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+		err := conn.Ping(pctx)
+		cancel()
+		if err != nil {
+			_ = conn.CloseNow()
+			return
+		}
 	}
 }
