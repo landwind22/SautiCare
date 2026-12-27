@@ -39,10 +39,11 @@ func absInt(x int) int {
 
 func chebyshev(a, b incident.Zone) int { return max(absInt(a.Col-b.Col), absInt(a.Row-b.Row)) }
 
-// located reports whether a zone is the caller's place (a listed landmark or
-// a matched typed one), not a ward's centre standing in for an unknown place.
-func located(quality string) bool {
-	return quality == incident.QualityLandmark || quality == incident.QualityFuzzy
+// MayJoin reports whether the call may join another, or another join it: its
+// zone is the caller's place (a listed landmark or a matched typed one), not a
+// ward's centre standing in for an unknown place.
+func (c Candidate) MayJoin() bool {
+	return c.LocationQuality == incident.QualityLandmark || c.LocationQuality == incident.QualityFuzzy
 }
 
 // Survivor returns the incident the new call should merge into: the
@@ -56,14 +57,14 @@ func located(quality string) bool {
 // call is never merged and no call is merged into it: both are dispatched
 // (fail safe; a coordinator can see them side by side).
 func (r DedupRule) Survivor(call Candidate, cands []Candidate) (Candidate, bool) {
-	if !located(call.LocationQuality) {
+	if !call.MayJoin() {
 		return Candidate{}, false
 	}
 	var best *Candidate
 	for i := range cands {
 		c := &cands[i]
 		gap := c.T1.Sub(call.T1)
-		if c.ID == call.ID || c.Category != call.Category || !located(c.LocationQuality) ||
+		if c.ID == call.ID || c.Category != call.Category || !c.MayJoin() ||
 			chebyshev(c.Zone, call.Zone) > r.MaxZoneDistance || gap > r.Window || -gap > r.Window {
 			continue
 		}

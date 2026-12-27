@@ -5,6 +5,7 @@ package opstore_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -217,6 +218,11 @@ func TestTheBusiestNumberIsCounted(t *testing.T) {
 		}
 	}
 	count(2)
+	// A report opened long ago and taken up again now is not a new one.
+	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET created_at = created_at - interval '2 hours' WHERE id = $1", first.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	count(1)
 	if n, err := r.intake.SessionCount(ctx, first.IncidentID); err != nil || n != 4 {
 		t.Fatalf("sessions of the report: %d %v", n, err)
 	}
@@ -225,35 +231,104 @@ func TestTheBusiestNumberIsCounted(t *testing.T) {
 	}
 }
 
-// F-23, ADR-0068: calls of one category wait for each other's decision, because
-// one of them may join the other; a call of another category never does. One
-// lock for every call made each write to disk a queue for the whole country.
-func TestOnlyCallsOfOneCategoryWaitForEachOther(t *testing.T) {
+// ADR-0068: while one decision takes long, only a call that one case could
+// concern as well waits. A call further away, of another category, or located only to its ward
+// is dispatched meanwhile.
+func TestOnlyCallsNearEachOtherTakeTurns(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
+	first, second := triaged(t, r.intake, "trauma"), triaged(t, r.intake, "trauma")
+	far, other, ward := triaged(t, r.intake, "trauma"), triaged(t, r.intake, "breathing"), triaged(t, r.intake, "trauma")
+	if out, err := dispatchOrMerge(r.intake, first, "trauma", 700); err != nil || out.Merged {
+		t.Fatalf("%+v %v", out, err)
+	}
 	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7347010, hashtext('trauma'))"); err != nil { // a slow decision
+	// The second call's decision waits for the first case's row, and holds its locks.
+	if _, err := tx.Exec(ctx, "SELECT FROM op.incidents WHERE id = $1 FOR UPDATE", first.IncidentID); err != nil {
 		t.Fatal(err)
 	}
-	same, other := triaged(t, r.intake, "trauma"), triaged(t, r.intake, "breathing")
-	done := make(chan error, 1)
-	go func() { _, err := dispatchOrMerge(r.intake, same, "trauma", 700); done <- err }()
-	if out, err := dispatchOrMerge(r.intake, other, "breathing", 700); err != nil || out.Merged {
-		t.Fatalf("a call of another category: %+v %v", out, err)
+	type result struct {
+		out intake.DispatchOutcome
+		err error
 	}
+	slow := make(chan result, 1)
+	go func() { out, err := dispatchOrMerge(r.intake, second, "trauma", 700); slow <- result{out, err} }()
 	select {
-	case err := <-done:
-		t.Fatalf("a call of the same category did not wait (%v)", err)
-	case <-time.After(200 * time.Millisecond):
+	case got := <-slow:
+		t.Fatalf("the second call did not wait: %+v", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	for name, dispatch := range map[string]func() (intake.DispatchOutcome, error){
+		"three zones away": func() (intake.DispatchOutcome, error) {
+			return dispatchOrMerge(r.intake, far, "trauma", 703)
+		},
+		"another category": func() (intake.DispatchOutcome, error) {
+			return dispatchOrMerge(r.intake, other, "breathing", 700)
+		},
+		"only its ward": func() (intake.DispatchOutcome, error) {
+			return r.intake.DispatchOrMerge(ctx, intake.DispatchRequest{IncidentID: ward.IncidentID, Payload: json.RawMessage(`{"zone":{"col":700,"row":84},"location_quality":"ward"}`),
+				IdemKey: "dr:" + ward.IncidentID.String(), Category: "trauma", Severity: incident.SevRed, LocationQuality: incident.QualityWard,
+				Zone: incident.Zone{Col: 700, Row: 84}, T1: ward.T1, Rule: dedupRule})
+		},
+	} {
+		done := make(chan result, 1)
+		go func() { out, err := dispatch(); done <- result{out, err} }()
+		select {
+		case got := <-done:
+			if got.err != nil || got.out.Merged {
+				t.Fatalf("%s: %+v %v", name, got.out, got.err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("a call %s waits for a decision that is not about it", name)
+		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if got := <-slow; got.err != nil || got.out.Survivor != first.IncidentID {
+		t.Fatalf("the second call: %+v %v", got.out, got.err)
+	}
+}
+
+// ADR-0068: two calls on either side of one case are too far apart to join each
+// other, but both join that case. Each reads it under a shared lock and then
+// writes to it, so without a lock of their own they wait for each other until
+// both are refused.
+func TestTwoCallsThatJoinOneCaseTakeTurns(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	between := triaged(t, r.intake, "trauma")
+	if out, err := dispatchOrMerge(r.intake, between, "trauma", 701); err != nil || out.Merged {
+		t.Fatalf("%+v %v", out, err)
+	}
+	west, east := triaged(t, r.intake, "trauma"), triaged(t, r.intake, "trauma")
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Both stop after they have read the case, and before they write to it.
+	if _, err := tx.Exec(ctx, "SELECT FROM op.incidents WHERE id IN ($1, $2) FOR UPDATE", west.IncidentID, east.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		out intake.DispatchOutcome
+		err error
+	}
+	done := make(chan result, 2)
+	go func() { out, err := dispatchOrMerge(r.intake, west, "trauma", 700); done <- result{out, err} }()
+	go func() { out, err := dispatchOrMerge(r.intake, east, "trauma", 702); done <- result{out, err} }()
+	time.Sleep(500 * time.Millisecond)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := <-done; got.err != nil || got.out.Survivor != between.IncidentID {
+			t.Errorf("%+v %v", got.out, got.err)
+		}
 	}
 }

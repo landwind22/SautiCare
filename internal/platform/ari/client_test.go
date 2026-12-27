@@ -430,7 +430,7 @@ func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
 				if i > 0 {
 					_, _ = w.Write([]byte(","))
 				}
-				_, _ = fmt.Fprintf(w, `{"id":"c-%d","name":%q,"dialplan":{"app_name":"Stasis","app_data":"sauti-alerts,bridge"}}`, i, pad)
+				_, _ = fmt.Fprintf(w, `{"id":"c-%d","name":%q,"state":"Up","dialplan":{"app_name":"Stasis","app_data":"sauti-alerts,bridge-leg,the-call"}}`, i, pad)
 			}
 			_, _ = w.Write([]byte("]"))
 		default:
@@ -443,7 +443,7 @@ func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.ListChannels(t.Context())
-	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge"}) {
+	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge-leg", For: "the-call", Up: true}) {
 		t.Fatalf("%d channels, %v", len(got), err)
 	}
 	// An answer about one thing keeps its small bound, and says so.

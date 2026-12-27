@@ -67,6 +67,12 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if inc, ok, err := r.ivr.BridgeCallIncident(ctx, id); err != nil || !ok || inc != r.incident { // for a new leader (ADR-0068)
+		t.Fatalf("the incident of the bridge call: %v %v %v", inc, ok, err)
+	}
+	if _, ok, err := r.ivr.BridgeCallIncident(ctx, uuid.NewV7()); err != nil || ok {
+		t.Fatalf("an unknown bridge call has an incident: %v", err)
+	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeConnected); err == nil {
 		t.Fatal("connected without being answered")
 	}

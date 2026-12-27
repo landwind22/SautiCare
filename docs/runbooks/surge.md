@@ -4,7 +4,7 @@
 |---|---|
 | Owner | coordinator lead, with the technical operator on call |
 | Severity | SEV-2 (calls wait longer for a responder); SEV-1 if red calls wait past the red escalation time |
-| Alert / trigger | `sautictl dispatch status` shows `surge: YES`; many `no_eligible_responder` or `red_no_acceptance` escalations; the console's surge view (M5); the warnings `SautiManyReportsFromOneNumber` and `SautiDatabaseConnectionsHigh` |
+| Alert / trigger | `sautictl dispatch status` shows `surge: YES`; many `no_eligible_responder` or `red_no_acceptance` escalations; the console's surge view (M5); the warnings `SautiManyReportsFromOneNumber`, `SautiReportsPerNumberUnread` and `SautiDatabaseConnectionsHigh` |
 | Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
@@ -27,6 +27,7 @@ In a surge, more calls are waiting for a first acceptance than there are respond
   ```
 
 - `SautiManyReportsFromOneNumber`: one phone number opened 5 or more emergencies in an hour (`sauti_reports_from_one_number`). See "Many reports from one number" below.
+- `SautiReportsPerNumberUnread`: for 10 minutes intake-gw could not count them (`sauti_reports_from_one_number_unread`; log line `reports per number not read`, with the cause). Reports go on as normal. Treat it as a slow or failing database.
 - `SautiDatabaseConnectionsHigh`: for 2 minutes a process used at least 90 percent of its database connections (`sauti_db_connections_in_use` of `sauti_db_connections_max`). See "Database connections nearly used up" below.
 
 ## Impact
@@ -49,7 +50,7 @@ Nothing is blocked, and nothing should be: a family or a village may share one p
    ```sql
    SELECT array_agg(DISTINCT i.reference) AS reports
      FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
-    WHERE s.phone_mac IS NOT NULL AND s.started_at > now() - interval '1 hour'
+    WHERE s.phone_mac IS NOT NULL AND s.started_at > now() - interval '1 hour' AND i.created_at > now() - interval '1 hour'
     GROUP BY s.phone_mac HAVING count(DISTINCT s.incident_id) >= 5;
    ```
 2. A coordinator opens the incidents on the console and rings the caller. One person with many patients needs more help, not less.
