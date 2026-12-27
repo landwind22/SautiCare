@@ -26,6 +26,7 @@ type fakeStore struct {
 	known     bool
 	alert     dispatch.ResponderAlert
 	hasAlert  bool
+	alertErr  error
 	until     time.Time
 	on        bool
 	accept    dispatch.AcceptResult
@@ -80,7 +81,7 @@ func (f *fakeStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, 
 }
 func (f *fakeStore) MenuAlert(_ context.Context, session []byte, _ uuid.UUID) (dispatch.ResponderAlert, bool, error) {
 	f.sessions = append(f.sessions, session)
-	return f.alert, f.hasAlert, nil
+	return f.alert, f.hasAlert, f.alertErr
 }
 func (f *fakeStore) AvailableUntil(context.Context, uuid.UUID) (time.Time, bool, error) {
 	return f.until, f.on, nil
@@ -204,6 +205,10 @@ func TestResponderCanReportFromTheMenu(t *testing.T) {
 		}
 		if len(f.accepted) != 0 || len(f.declined) != 0 {
 			t.Errorf("%s: a report answered the alert", name)
+		}
+		f.alertErr = errors.New("alerts not read")
+		if _, err := s.Menu(context.Background(), f.id, intake.USSDRequest{Provider: "at", SessionID: "S", Phone: p, Text: "4"}); !errors.Is(err, ErrReport) {
+			t.Errorf("%s: with the alerts unreadable, a report ends in %v", name, err)
 		}
 	}
 }

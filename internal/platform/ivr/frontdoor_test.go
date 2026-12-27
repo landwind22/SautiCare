@@ -187,6 +187,19 @@ func TestARefusedConnectionGoesToACoordinator(t *testing.T) {
 	}
 }
 
+// A new report that cannot be opened is handed over as itself: the incident
+// that was on offer has nothing wrong with it.
+func TestAFailedReportDoesNotEscalateTheOffer(t *testing.T) {
+	s := &scripted{prompts: prompts(), failStart: true}
+	c, a, _ := doorController(s, offering(OfferConnection, nil))
+	send(t, c, arrive(callerNum))
+	started(t, c, a, "ch1")
+	send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: "2"})
+	if !slices.Equal(s.handedAbout, []uuid.UUID{{}}) {
+		t.Fatalf("escalated %v", s.handedAbout)
+	}
+}
+
 // The front door offers a connection exactly when the bridge can make one,
 // and names an alert exactly when the menu can answer it. An open report with
 // nobody assigned is neither: that caller is asked the questions, like an
