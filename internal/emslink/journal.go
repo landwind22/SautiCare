@@ -28,17 +28,22 @@ type Journal struct {
 	// Withheld counts the incidents that this feed could not give in full. The
 	// default is none.
 	Withheld func() int
+	// Since is when this journal began to note what 912 was given. 912 may have
+	// had an older request before. The default is that nothing is older.
+	Since time.Time
 
 	mu       sync.RWMutex
 	seal     cipher.Block // makes the cursors
 	out      []Message    // an erased message leaves its place empty
+	outAt    []time.Time  // when each came into out
 	known    map[uuid.UUID][sha256.Size]byte
 	about    map[incident.Reference][]int // the places in out
 	erased   map[incident.Reference]bool
 	received map[receivedKey][sha256.Size]byte
 	order    []Message
 	readTo   int                // 912 has all that is before this place in out
-	taken    map[uuid.UUID]bool // the messages that 912's own address took
+	givenTo  int                // 912 was given all that is before this place
+	taken    map[uuid.UUID]bool // the messages that 912's own address took, or false if it may have
 }
 
 // receivedKey keeps the message IDs of two partners apart.
@@ -110,7 +115,7 @@ func (j *Journal) Publish(ms ...Message) error {
 		}
 		j.known[m.ID] = sum
 		j.about[m.Reference] = append(j.about[m.Reference], len(j.out))
-		j.out = append(j.out, m)
+		j.out, j.outAt = append(j.out, m), append(j.outAt, j.now())
 	}
 	return nil
 }
@@ -262,23 +267,30 @@ func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
 	return Receipt{Request: RequestOpen}, nil
 }
 
-// ReadBy912 notes that 912 asked for what follows cursor. It got that cursor
-// with the messages before it, so it has them. Giving out a page proves nothing.
-func (j *Journal) ReadBy912(cursor string) {
+// ReadBy912 notes that 912 asked for what follows after, and was given all up to
+// next. It got after with the messages before it, so it has those. The page that
+// it is given now may still be lost.
+func (j *Journal) ReadBy912(after, next string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ready()
-	if pos, err := j.position(cursor); err == nil {
+	if pos, err := j.position(after); err == nil {
 		j.readTo = max(j.readTo, pos)
+	}
+	if pos, err := j.position(next); err == nil {
+		j.givenTo = max(j.givenTo, pos)
 	}
 }
 
-// TakenBy912 notes that 912's own address took a message.
-func (j *Journal) TakenBy912(id uuid.UUID) {
+// PushedTo912 notes how sending a message to 912's own address went. A later
+// failure or refusal says nothing about the copy that went out before it.
+func (j *Journal) PushedTo912(id uuid.UUID, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ready()
-	j.taken[id] = true
+	if err == nil || errors.Is(err, ErrUncertain) {
+		j.taken[id] = j.taken[id] || err == nil
+	}
 }
 
 // Received lists what partners sent, in the order of arrival.
@@ -294,9 +306,14 @@ type Thread struct {
 	Reference   incident.Reference `json:"reference"`
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
 	RequestedAt *time.Time         `json:"requested_at,omitzero"`
-	// Received reports whether 912 has the request. Sauti may have published it
-	// and 912 not read it, not taken it, or refused it.
+	// PublishedAt is when the request came into the feed, which can be long after
+	// RequestedAt.
+	PublishedAt *time.Time `json:"published_at,omitzero"`
+	// Received reports whether 912 has shown that it has the request. NotGiven
+	// reports whether it cannot have it: Sauti never handed the request out.
+	// Without either, nobody can tell.
 	Received bool `json:"received,omitzero"`
+	NotGiven bool `json:"not_given,omitzero"`
 	// Answered reports whether 912 has said anything about RequestID. Answers may
 	// not show it: a unit can have newer news about something else.
 	Answered bool      `json:"answered,omitzero"`
@@ -381,10 +398,14 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		}
 		switch {
 		case m.AmbulanceRequest != nil:
-			id, when := m.AmbulanceRequest.RequestID, m.OccurredAt
-			out[i].RequestID, out[i].RequestedAt, out[i].Received = &id, &when, n < j.readTo || j.taken[m.ID]
+			id, when, published := m.AmbulanceRequest.RequestID, m.OccurredAt, j.outAt[n]
+			taken, tried := j.taken[m.ID]
+			out[i].RequestID, out[i].RequestedAt, out[i].PublishedAt = &id, &when, &published
+			out[i].Received = n < j.readTo || taken
+			out[i].NotGiven = n >= max(j.readTo, j.givenTo) && !tried && !when.Before(j.Since)
 		case m.Withdrawal != nil:
-			out[i].RequestID, out[i].RequestedAt, out[i].Received = nil, nil, false
+			out[i].RequestID, out[i].RequestedAt, out[i].PublishedAt = nil, nil, nil
+			out[i].Received, out[i].NotGiven = false, false
 		}
 	}
 	more = max(0, len(out)-maxThreads)
@@ -405,7 +426,7 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		if a := m.Ambulance; a != nil {
 			p.unit, p.earlier = a.Unit, a.RequestID != nil && !out[i].stands(m)
 			if out[i].stands(m) { // who answers a request has it
-				out[i].Answered, out[i].Received = true, true
+				out[i].Answered, out[i].Received, out[i].NotGiven = true, true, false
 			}
 		}
 		if n, ok := newest[p]; !ok {

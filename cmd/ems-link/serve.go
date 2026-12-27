@@ -113,9 +113,9 @@ func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	since := time.Now().UTC()
+	j.Since = time.Now().UTC()
 	answers := func() emshttp.Answers {
-		a := emshttp.Answers{KeptSince: since, FeedReadAt: feed.ReadAt().UTC(), Withheld: feed.Withheld()}
+		a := emshttp.Answers{KeptSince: j.Since, FeedReadAt: feed.ReadAt().UTC(), Withheld: feed.Withheld()}
 		a.Incidents, a.MoreIncidents = j.Threads()
 		at, ok := l.api.LastContact(emslink.EMS912().ID)
 		if ns := taken.Load(); ns > 0 && time.Unix(0, ns).After(at) {
@@ -203,7 +203,7 @@ func pushTo(to target, c *certs, j *emslink.Journal, taken *atomic.Int64, log *s
 	}}, nil
 }
 
-// noting remembers what the partner took, and when it last took a message.
+// noting remembers how each message went, and when the partner last took one.
 type noting struct {
 	emslink.Sender
 	journal *emslink.Journal
@@ -212,8 +212,8 @@ type noting struct {
 
 func (n noting) Send(ctx context.Context, m emslink.Message) error {
 	err := n.Sender.Send(ctx, m)
+	n.journal.PushedTo912(m.ID, err)
 	if err == nil {
-		n.journal.TakenBy912(m.ID)
 		n.at.Store(time.Now().UnixNano())
 	}
 	return err

@@ -290,9 +290,14 @@ message EMSIncident {
   int32 more_units = 5;
   // Whether 912 has said anything about this request, also if no answer above shows it.
   bool answered = 6;
-  // Whether 912 has this request. False when Sauti has published it, and 912 has
-  // not read it, not taken it, or refused it.
+  // Whether 912 has shown that it has this request.
   bool received = 7;
+  // Whether 912 cannot have this request: Sauti never handed it out, or 912
+  // turned it away. When both are false, or the sender does not know this field,
+  // nobody can tell.
+  bool not_given = 8;
+  // When 912 could first read this request. It can be long after requested_at.
+  google.protobuf.Timestamp published_at = 9;
 }
 
 // GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.

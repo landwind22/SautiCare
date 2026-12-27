@@ -86,8 +86,18 @@ describe("whether 912 has the request", () => {
   const has = (r: {
     requestId?: string;
     requestedAt?: ReturnType<typeof ago>;
+    publishedAt?: ReturnType<typeof ago>;
     received?: boolean;
-  }) => create(EMSIncidentSchema, { reference: "r", received: true, ...r });
+    notGiven?: boolean;
+  }) => {
+    const received = !r.notGiven;
+    return create(EMSIncidentSchema, {
+      reference: "r",
+      received,
+      publishedAt: r.requestedAt,
+      ...r,
+    });
+  };
   const justNow = ago(12_000);
   const thread = has({ requestId: "q", requestedAt: ago(MIN) });
   const earlier = has({ requestId: "p", requestedAt: ago(9 * MIN) });
@@ -100,15 +110,73 @@ describe("whether 912 has the request", () => {
       "it is published, and 912 has not got it",
       asked,
       current,
-      { ...thread, received: false },
+      { ...thread, received: false, notGiven: true },
       "missing",
     ],
     [
       "it was published a moment ago",
       record({ ambulanceAskedAt: justNow }),
       current,
+      has({ requestId: "q", requestedAt: justNow, notGiven: true }),
+      "on_its_way",
+    ],
+    [
+      "it went out, and nothing shows that it arrived",
+      asked,
+      current,
+      { ...thread, received: false },
+      "unknown",
+    ],
+    // An older ems-link or console-api does not send notGiven or publishedAt.
+    [
+      "a service that is older than this page says nothing about it",
+      asked,
+      current,
+      create(EMSIncidentSchema, { reference: "r", requestId: "q", requestedAt: ago(MIN) }),
+      "unknown",
+    ],
+    [
+      "it went out a moment ago",
+      record({ ambulanceAskedAt: justNow }),
+      current,
       has({ requestId: "q", requestedAt: justNow, received: false }),
       "on_its_way",
+    ],
+    [
+      "the feed stopped after it, which keeps nobody from reading it",
+      record({ ambulanceAskedAt: ago(MIN) }),
+      readLink(linkData({ feedReadAt: ago(MIN - 2_000) }), false, 0),
+      { ...thread, received: false, notGiven: true },
+      "missing",
+    ],
+    // The incident turned red long after the responder asked.
+    [
+      "it was asked long ago, and published a moment ago",
+      record({ ambulanceAskedAt: ago(10 * MIN) }),
+      current,
+      has({ requestId: "q", requestedAt: justNow, notGiven: true }),
+      "on_its_way",
+    ],
+    [
+      "the feed was late, and 912 could first read it a moment ago",
+      asked,
+      current,
+      { ...thread, received: false, notGiven: true, publishedAt: justNow },
+      "on_its_way",
+    ],
+    [
+      "the link started again a moment ago, and published it again",
+      asked,
+      readLink(linkData({ keptSince: ago(MIN / 2) }), false, 0),
+      { ...thread, received: false, publishedAt: justNow },
+      "unknown",
+    ],
+    [
+      "asked before the link started again, and published after that",
+      record({ ambulanceAskedAt: ago(10 * MIN) }),
+      readLink(linkData({ keptSince: ago(5 * MIN) }), false, 0),
+      { ...thread, received: false, notGiven: true },
+      "missing",
     ],
     // The feed is faster than 912, so its absence there says more, and sooner.
     [
