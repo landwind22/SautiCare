@@ -65,7 +65,7 @@ const offerMax = 46 * time.Second
 const alertOfferMax = time.Minute
 
 // OffersFunc finds what waits for a caller's number, and the incident it is
-// about, if any.
+// about, if any. An error means that there may be more than was found.
 type OffersFunc func(ctx context.Context, from string) (Offer, uuid.UUID, error)
 
 // DoorStore is the store as the front door sees it (op_ivr).
@@ -92,18 +92,16 @@ type DoorStore interface {
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
-		if err != nil {
-			return OfferNothing, uuid.UUID{}, err
-		}
-		if targets := slices.Concat(r.asResp, r.asCaller); len(targets) > 0 {
+		if targets := slices.Concat(r.asResp, r.asCaller); err == nil && len(targets) > 0 {
 			return OfferConnection, targets[0].IncidentID, nil
 		}
 		offer := OfferNothing
-		if r.self != (uuid.UUID{}) {
-			var waits bool
-			if waits, err = store.AlertWaits(ctx, r.self); waits && err == nil {
+		if r.self != (uuid.UUID{}) { // known also if the look for a report of theirs failed
+			waits, alertErr := store.AlertWaits(ctx, r.self)
+			if waits && alertErr == nil {
 				offer = OfferAlert
 			}
+			err = errors.Join(err, alertErr)
 		}
 		if r.open.Unaccepted {
 			// The questions ask the store again whether the report can go on. One
@@ -165,8 +163,7 @@ func (c *Controller) offer(ctx context.Context, st *call, e Event) bool {
 	o, id, err := c.opt.Offers(octx, e.CallerNumber)
 	if err != nil {
 		count(c.opt.LookupFailures)
-		c.log.Error("ivr caller not looked up; asking the emergency questions", "channel", st.ch, "err", err)
-		return false
+		c.log.Error("ivr caller not looked up in full", "channel", st.ch, "offers", o, "err", err)
 	}
 	if o == OfferNothing {
 		return false

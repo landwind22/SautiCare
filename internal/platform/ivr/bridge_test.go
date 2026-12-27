@@ -320,6 +320,8 @@ type bridgeStore struct {
 	complete       bool                 // the report has all its answers
 	accepted       bool                 // a responder has accepted it, or none is looked for yet
 	failAlertWaits bool
+	failOpen       bool          // the look for a report fails
+	failMine       bool          // the look for a responder's own incidents fails
 	failWaits      int           // how many looks at whether the report waits fail first
 	slowWaits      time.Duration // how long each look takes
 	escalated      []string      // "<incident> <reason> <scope>"
@@ -353,6 +355,9 @@ func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, wi
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failOpen {
+		return dispatch.OpenReport{}, errors.New("db down")
+	}
 	id, ok := s.open[string(macs[0].Sum)]
 	return dispatch.OpenReport{IncidentID: id, Unaccepted: ok && !s.accepted, Finished: s.complete}, nil
 }
@@ -387,6 +392,9 @@ func (s *bridgeStore) ResponderByPhone(_ context.Context, macs []crypto.MAC) (uu
 	return id, ok, nil
 }
 func (s *bridgeStore) BridgeTargetsForResponder(_ context.Context, id uuid.UUID) ([]dispatch.BridgeTarget, error) {
+	if s.failMine {
+		return nil, errors.New("db down")
+	}
 	return s.byResp[id], nil
 }
 func (s *bridgeStore) BridgeTargetsForCaller(_ context.Context, macs []crypto.MAC) ([]dispatch.BridgeTarget, error) {
