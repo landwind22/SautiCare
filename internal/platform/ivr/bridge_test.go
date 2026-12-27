@@ -270,33 +270,37 @@ func (bridgeKeys) PhoneLookupMACs(_ context.Context, p pii.Phone) ([]crypto.MAC,
 }
 
 type bridgeStore struct {
-	mu          sync.Mutex
-	failLookup  bool
-	onLookup    func()               // runs while the caller is being looked up
-	slowFinish  bool                 // the end of a call is logged only when its time runs out
-	responders  map[string]uuid.UUID // MAC sum → responder
-	byResp      map[uuid.UUID][]dispatch.BridgeTarget
-	byCaller    map[string][]dispatch.BridgeTarget // MAC sum → targets
-	phones      map[uuid.UUID]string               // responder → number (default responderNum)
-	begun       []string                           // initiated_by
-	last        uuid.UUID                          // the bridge call begun last
-	answered    int
-	failAnswers int                     // how many records of an answer fail first
-	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
-	talked      bool                    // the placed calls have their answer in the log
-	failReads   int                     // how many reads of a placed call fail first
-	failRaises  int                     // how many escalations fail first
-	finished    map[uuid.UUID]string
-	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
-	alertWaits  bool                 // the responder's menu can answer an alert
-	reportWaits bool                 // a finished report that nobody has accepted
-	escalated   []string             // "<incident> <reason> <scope>"
+	mu              sync.Mutex
+	failLookup      bool
+	onLookup        func()               // runs while the caller is being looked up
+	slowFinish      bool                 // the end of a call is logged only when its time runs out
+	responders      map[string]uuid.UUID // MAC sum → responder
+	byResp          map[uuid.UUID][]dispatch.BridgeTarget
+	byCaller        map[string][]dispatch.BridgeTarget // MAC sum → targets
+	phones          map[uuid.UUID]string               // responder → number (default responderNum)
+	begun           []string                           // initiated_by
+	last            uuid.UUID                          // the bridge call begun last
+	answered        int
+	failAnswers     int                     // how many records of an answer fail first
+	placed          map[uuid.UUID]uuid.UUID // bridge call → its open incident
+	talked          bool                    // the placed calls have their answer in the log
+	failReads       int                     // how many reads of a placed call fail first
+	failRaises      int                     // how many escalations fail first
+	finished        map[uuid.UUID]string
+	open            map[string]uuid.UUID // MAC sum → the open incident reported from it
+	alertWaits      bool                 // the responder's menu can answer an alert
+	reportWaits     bool                 // a report that nobody has accepted, and that its caller cannot go on with
+	failReportWaits bool
+	escalated       []string // "<incident> <reason> <scope>"
 }
 
 func (s *bridgeStore) AlertWaits(context.Context, uuid.UUID) (bool, error) { return s.alertWaits, nil }
 
-func (s *bridgeStore) ReportWaits(context.Context, uuid.UUID) (bool, error) {
-	return s.reportWaits, nil
+func (s *bridgeStore) ReportWaits(_ context.Context, _ uuid.UUID, resume time.Duration) (bool, error) {
+	if s.failReportWaits {
+		return true, errors.New("db down")
+	}
+	return s.reportWaits && resume == resumeWindow, nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {

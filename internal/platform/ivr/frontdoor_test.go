@@ -12,6 +12,7 @@ import (
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/responder"
 )
@@ -219,18 +220,22 @@ func TestOffers(t *testing.T) {
 		"a responder with an alert":       {&bridgeStore{responders: isResponder, alertWaits: true}, responderNum, OfferAlert},
 		"a responder with nothing":        {&bridgeStore{responders: isResponder}, responderNum, OfferNothing},
 		"a report with nobody assigned":   {&bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}}, callerNum, OfferNothing},
-		"an unknown number":               {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
-		"a withheld number":               {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
+		"an alert, and a report that cannot be looked up": {&bridgeStore{responders: isResponder, alertWaits: true,
+			open: map[string]uuid.UUID{responderNum: uuid.NewV7()}, failReportWaits: true}, responderNum, OfferAlert},
+		"an unknown number": {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
+		"a withheld number": {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
 	} {
-		got, about, err := Offers(tc.store, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
+		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
 		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
 			t.Errorf("%s: %v about %v, %v; want %v", name, got, about, err, tc.want)
 		}
 	}
-	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
+	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
 		t.Error("a failed lookup is not reported")
 	}
 }
+
+const resumeWindow = 10 * time.Minute
 
 // A caller who rings back because nobody has accepted their report is asked
 // the questions, and their report rings the coordinator line, once per window
@@ -240,7 +245,7 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			id := uuid.NewV7()
 			st := &bridgeStore{open: map[string]uuid.UUID{callerNum: id}, reportWaits: waits}
-			if got, _, err := Offers(st, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
+			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
 				t.Fatalf("offered %v %v", got, err)
 			}
 			synctest.Wait()
@@ -252,5 +257,45 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 				t.Errorf("waits %v: escalated %v, want %v", waits, st.escalated, want)
 			}
 		})
+	}
+}
+
+// The caller left while the event stream was down, so Sauti was never told.
+// They chose nothing, so they reported nothing: they are counted, and no
+// incident is opened. If Asterisk cannot say whether they are there, the
+// questions are asked: a fault never keeps a report from starting.
+func TestACallerWhoLeftDuringAnOfferIsNoReport(t *testing.T) {
+	here := []ari.Channel{{ID: "other", App: "sauti-ivr"}, {ID: "ch1", App: "sauti-ivr"}}
+	for name, tc := range map[string]struct {
+		channels []ari.Channel // nil: Asterisk cannot say
+		report   bool
+	}{
+		"gone":                   {here[:1], false},
+		"in another application": {[]ari.Channel{{ID: "ch1", App: "other"}}, false},
+		"still there":            {here, true},
+		"Asterisk cannot say":    {nil, true},
+	} {
+		for _, end := range []string{"silence", "never ended", playbackFailed} {
+			synctest.Test(t, func(t *testing.T) {
+				s := &scripted{prompts: prompts()}
+				c, a, reg := doorController(s, offering(OfferConnection, nil))
+				a.channels = tc.channels
+				ctx, cancel := context.WithCancel(t.Context())
+				defer func() { cancel(); c.Wait() }()
+				c.Handle(ctx, arrive(callerNum))
+				synctest.Wait()
+				pb, _ := a.lastPlay()
+				c.Handle(ctx, Event{Type: EventPlaybackStarted, ChannelID: "ch1", PlaybackID: pb})
+				if end != "never ended" {
+					c.Handle(ctx, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb, PlaybackState: end})
+				}
+				time.Sleep(3 * time.Hour) // longer than the controller waits for a key, or for the end of a prompt
+				synctest.Wait()
+				dropped, _ := reg.Value("dropped")
+				if opened := !s.phone.IsZero(); opened != tc.report || (dropped == 1) == tc.report || !tc.report && c.OpenCalls() != 0 {
+					t.Errorf("%s, %s: report opened %v, dropped %v, still open %d", name, end, opened, dropped, c.OpenCalls())
+				}
+			})
+		}
 	}
 }

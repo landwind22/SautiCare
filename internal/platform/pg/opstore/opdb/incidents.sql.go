@@ -241,10 +241,12 @@ func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) 
 
 const findResumable = `-- name: FindResumable :many
 SELECT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
+CROSS JOIN LATERAL (SELECT max(e.recorded_at) AS at FROM op.incident_events e
+                     WHERE e.incident_id = i.id AND e.actor_kind = 'caller') heard
 WHERE s.phone_mac = ANY ($1::bytea[])
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
-  AND i.updated_at >= clock_timestamp() - $2::int * interval '1 second'
-ORDER BY i.updated_at DESC
+  AND heard.at >= clock_timestamp() - $2::int * interval '1 second'
+ORDER BY heard.at DESC
 LIMIT 1
 `
 
@@ -253,6 +255,9 @@ type FindResumableParams struct {
 	WindowSeconds int32
 }
 
+// The unfinished report that these numbers can go on with. The window runs from
+// the caller's own last event. What Sauti records (an escalation) does not
+// extend it: an old report would take in the answers about a new emergency.
 func (q *Queries) FindResumable(ctx context.Context, arg FindResumableParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, findResumable, arg.Macs, arg.WindowSeconds)
 	if err != nil {
@@ -1076,14 +1081,24 @@ func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterRespond
 }
 
 const reportWaits = `-- name: ReportWaits :many
-SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
-  FROM op.incidents WHERE id = $1::uuid
+SELECT (state = 'dispatching' AND t2 IS NOT NULL
+        AND (last_screen >= 8 OR clock_timestamp() - $1::int * interval '1 second' >
+             (SELECT max(e.recorded_at) FROM op.incident_events e
+               WHERE e.incident_id = i.id AND e.actor_kind = 'caller')))::boolean AS waits
+  FROM op.incidents i WHERE id = $2::uuid
 `
 
-// Whether an incident is a finished report that nobody has accepted: its
-// caller rings back because no help has come (ADR-0067), not to finish it.
-func (q *Queries) ReportWaits(ctx context.Context, id pgtype.UUID) ([]bool, error) {
-	rows, err := q.db.Query(ctx, reportWaits, id)
+type ReportWaitsParams struct {
+	WindowSeconds int32
+	ID            pgtype.UUID
+}
+
+// Whether an incident is a report that nobody has accepted and that its caller
+// cannot go on with (FindResumable): they ring back because no help has come
+// (ADR-0067). Dispatch begins before the last question, so a caller who was cut
+// off there waits as well, once the resume window has passed.
+func (q *Queries) ReportWaits(ctx context.Context, arg ReportWaitsParams) ([]bool, error) {
+	rows, err := q.db.Query(ctx, reportWaits, arg.WindowSeconds, arg.ID)
 	if err != nil {
 		return nil, err
 	}

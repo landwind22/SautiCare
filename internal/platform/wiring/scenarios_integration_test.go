@@ -303,7 +303,7 @@ func throughTheFrontDoor(t *testing.T, r *engineRig, ch string, phone pii.Phone)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var none ivr.Intake // a report here is a nil call: the test fails loudly
-	ctrl := ivr.New(client, none, slog.New(slog.DiscardHandler), ivr.Options{NoInput: time.Minute, Offers: ivr.Offers(r.ivr, r.ids, slog.New(slog.DiscardHandler))})
+	ctrl := ivr.New(client, none, slog.New(slog.DiscardHandler), ivr.Options{NoInput: time.Minute, Offers: ivr.Offers(r.ivr, r.ids, 10*time.Minute, slog.New(slog.DiscardHandler))})
 	go func() { _ = ctrl.Run(ctx, client) }()
 	select {
 	case <-fake.Connected():
@@ -340,7 +340,7 @@ func TestAResponderRingsBackAboutAnAlert(t *testing.T) {
 	vht := phoneOf(t, r.phones)
 	want := func(when string, offer ivr.Offer) {
 		t.Helper()
-		if got, _, err := ivr.Offers(r.ivr, r.ids, slog.New(slog.DiscardHandler))(r.ctx, vht.E164()); err != nil || got != offer {
+		if got, _, err := ivr.Offers(r.ivr, r.ids, 10*time.Minute, slog.New(slog.DiscardHandler))(r.ctx, vht.E164()); err != nil || got != offer {
 			t.Fatalf("%s: offered %v %v, want %v", when, got, err, offer)
 		}
 		if can := strings.Contains(dialMenuIn(t, r.menu(t, false), when, vht, "").Text, "1 Accept"); can != (offer == ivr.OfferAlert) {

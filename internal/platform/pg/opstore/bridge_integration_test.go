@@ -4,6 +4,7 @@ package opstore_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 	"uuid"
@@ -40,20 +41,6 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	byCaller, err := r.ivr.BridgeTargetsForCaller(ctx, caller)
 	if err != nil || len(byCaller) != 1 || byCaller[0].ResponderID != vht || byCaller[0].IncidentID != r.incident {
 		t.Fatalf("caller's targets %+v %v", byCaller, err)
-	}
-	// Only a finished report that nobody has accepted waits: one still being
-	// made resumes, and one with a helper has its connection (ADR-0067).
-	for _, tc := range []struct {
-		state  string
-		screen int
-		want   bool
-	}{{"dispatching", 8, true}, {"dispatching", 7, false}, {"assigned", 8, false}, {"transporting", 8, false}} {
-		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := r.ivr.ReportWaits(ctx, r.incident); err != nil || got != tc.want {
-			t.Errorf("%s at screen %d waits: %v %v, want %v", tc.state, tc.screen, got, err, tc.want)
-		}
 	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
 	if none, _ := r.ivr.BridgeTargetsForCaller(ctx, other); len(none) != 0 {
@@ -182,18 +169,38 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	if err != nil || !ok || id != r.incident {
 		t.Fatalf("open incident for the caller: %v %v %v", id, ok, err)
 	}
-	// Only a finished report that nobody has accepted waits: one still being
-	// made resumes, and one with a helper has its connection (ADR-0067).
+	// Only a report that nobody has accepted waits, and only if its caller
+	// cannot go on with it: a finished one, or one cut off at the last question
+	// that the caller did nothing in for the whole window. One with a helper has
+	// its connection (ADR-0067). What Sauti records is no news from the caller:
+	// after an escalation an old report still waits, and is not gone on with.
+	owner, escalations := r.c.Owner(t, pg.StoreOperational), 0
 	for _, tc := range []struct {
-		state  string
-		screen int
-		want   bool
-	}{{"dispatching", 8, true}, {"dispatching", 7, false}, {"assigned", 8, false}, {"transporting", 8, false}} {
-		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
+		state             string
+		screen            int
+		heard             time.Duration // how long ago the caller did something
+		waits, unfinished bool
+	}{{"dispatching", 8, 0, true, false}, {"dispatching", 7, 0, false, true}, {"dispatching", 7, 9 * time.Minute, false, true},
+		{"dispatching", 7, 11 * time.Minute, true, false}, {"dispatching", 8, 11 * time.Minute, true, false},
+		{"assigned", 8, 0, false, false}, {"assigned", 7, 11 * time.Minute, false, false}, {"transporting", 8, 0, false, false}} {
+		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := r.ivr.ReportWaits(ctx, r.incident); err != nil || got != tc.want {
-			t.Errorf("%s at screen %d waits: %v %v, want %v", tc.state, tc.screen, got, err, tc.want)
+		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
+			WHERE incident_id = $1 AND actor_kind = 'caller'`, r.incident, tc.heard.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute); err != nil || got != tc.waits {
+				t.Errorf("%s at screen %d, %v old, waits: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.waits)
+			}
+			if id, got, err := r.ivr.FindResumable(ctx, caller, 10*time.Minute); err != nil || got != tc.unfinished || got && id != r.incident {
+				t.Errorf("%s at screen %d, %v old, resumes: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.unfinished)
+			}
+			escalations++ // each in a scope of its own, so each is recorded
+			if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, fmt.Sprint("aged:", escalations), 0); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
@@ -212,7 +219,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	}
 	var n int
 	if err := r.c.Owner(t, pg.StoreOperational).QueryRow(ctx, `SELECT count(*) FROM op.incident_events
-		WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, r.incident).Scan(&n); err != nil || n != 3 {
-		t.Fatalf("escalations %d %v, want one per bridge call and one in the window", n, err)
+		WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, r.incident).Scan(&n); err != nil || n-escalations != 3 {
+		t.Fatalf("escalations %d %v, want %d, one per bridge call and one in the window", n, err, escalations+3)
 	}
 }

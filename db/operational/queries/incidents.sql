@@ -81,11 +81,16 @@ FROM op.resume_session(
 ) AS r(incident_id, reference, event_id, t1, created);
 
 -- name: FindResumable :many
+-- The unfinished report that these numbers can go on with. The window runs from
+-- the caller's own last event. What Sauti records (an escalation) does not
+-- extend it: an old report would take in the answers about a new emergency.
 SELECT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
+CROSS JOIN LATERAL (SELECT max(e.recorded_at) AS at FROM op.incident_events e
+                     WHERE e.incident_id = i.id AND e.actor_kind = 'caller') heard
 WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
-  AND i.updated_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'
-ORDER BY i.updated_at DESC
+  AND heard.at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'
+ORDER BY heard.at DESC
 LIMIT 1;
 
 -- name: SessionCount :one
@@ -105,10 +110,15 @@ ORDER BY i.updated_at DESC
 LIMIT 1;
 
 -- name: ReportWaits :many
--- Whether an incident is a finished report that nobody has accepted: its
--- caller rings back because no help has come (ADR-0067), not to finish it.
-SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
-  FROM op.incidents WHERE id = sqlc.arg(id)::uuid;
+-- Whether an incident is a report that nobody has accepted and that its caller
+-- cannot go on with (FindResumable): they ring back because no help has come
+-- (ADR-0067). Dispatch begins before the last question, so a caller who was cut
+-- off there waits as well, once the resume window has passed.
+SELECT (state = 'dispatching' AND t2 IS NOT NULL
+        AND (last_screen >= 8 OR clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second' >
+             (SELECT max(e.recorded_at) FROM op.incident_events e
+               WHERE e.incident_id = i.id AND e.actor_kind = 'caller')))::boolean AS waits
+  FROM op.incidents i WHERE id = sqlc.arg(id)::uuid;
 
 -- name: UnacknowledgedEscalation :many
 -- An incident's escalations no coordinator has acknowledged

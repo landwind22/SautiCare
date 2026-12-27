@@ -61,8 +61,9 @@ type DoorStore interface {
 	BridgeStore
 	// AlertWaits reports an alert that the responder's USSD menu can answer.
 	AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error)
-	// ReportWaits reports a finished report that nobody has accepted.
-	ReportWaits(ctx context.Context, incidentID uuid.UUID) (bool, error)
+	// ReportWaits reports a report that nobody has accepted, and that its caller
+	// can no longer go on with: it is finished, or older than resume.
+	ReportWaits(ctx context.Context, incidentID uuid.UUID, resume time.Duration) (bool, error)
 }
 
 // Offers looks a number up as the bridge and the USSD menu do, so the front
@@ -73,8 +74,9 @@ type DoorStore interface {
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
 // Off the call's path, their report rings the coordinator line, as it does
-// for a caller on the bridge.
-func Offers(store DoorStore, keys BridgeKeys, log *slog.Logger) OffersFunc {
+// for a caller on the bridge. resume is how long a caller can go on with an
+// unfinished report.
+func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
 		if err != nil {
@@ -84,7 +86,13 @@ func Offers(store DoorStore, keys BridgeKeys, log *slog.Logger) OffersFunc {
 			return OfferConnection, targets[0].IncidentID, nil
 		}
 		if r.open != (uuid.UUID{}) {
-			go escalateWaiting(context.WithoutCancel(ctx), store, log, r.open)
+			// Asked before the questions: this call may finish the report, and then
+			// it would seem to have waited.
+			if waits, err := store.ReportWaits(ctx, r.open, resume); err != nil {
+				log.Error("ivr repeat call not looked up", "incident", r.open, "err", err)
+			} else if waits {
+				go escalateWaiting(context.WithoutCancel(ctx), store, log, r.open)
+			}
 		}
 		if r.self == (uuid.UUID{}) {
 			return OfferNothing, uuid.UUID{}, nil
@@ -99,11 +107,7 @@ func Offers(store DoorStore, keys BridgeKeys, log *slog.Logger) OffersFunc {
 func escalateWaiting(ctx context.Context, store DoorStore, log *slog.Logger, id uuid.UUID) {
 	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
 	defer cancel()
-	waits, err := store.ReportWaits(ctx, id)
-	if err == nil && waits {
-		err = store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
-	}
-	if err != nil {
+	if err := store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow); err != nil {
 		log.Error("ivr repeat call not escalated", "incident", id, "err", err)
 	}
 }
@@ -129,6 +133,18 @@ func (c *Controller) offer(ctx context.Context, st *call, e Event) bool {
 	st.turn.Call.IncidentID = id // escalated if the call has to be handed over from here
 	c.play(ctx, st, []string{offerSound[o]}, false)
 	return true
+}
+
+// undecided goes on to the emergency questions after an offer that nobody
+// answered, or that was not heard. The caller may have left without Sauti being
+// told (the event stream was down), and they reported nothing. Asterisk knows;
+// if it cannot say, the questions are asked.
+func (c *Controller) undecided(ctx context.Context, st *call) {
+	if c.gone(ctx, st) {
+		c.leftAtDoor(st)
+		return
+	}
+	c.report(ctx, st)
 }
 
 // connect leaves the call to the masked bridge.

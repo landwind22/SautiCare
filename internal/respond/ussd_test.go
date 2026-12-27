@@ -214,6 +214,13 @@ func TestResponderCanReportFromTheMenu(t *testing.T) {
 	}
 }
 
+// sendsToTheLine reports whether an "accepted" text gives the number to ring
+// for the caller, and names no key. The line may have no connection to offer,
+// and then 1 would answer the first emergency question.
+func sendsToTheLine(text string) bool {
+	return strings.Contains(text, "ring 0800-XXX-XXX and listen") && !strings.Contains(text, "press")
+}
+
 // The menu shows the pending alert (incident number, colour, category) and
 // the choices; "1" accepts and gives where to go; a late accept hears
 // "already taken".
@@ -229,7 +236,7 @@ func TestAcceptFromTheMenu(t *testing.T) {
 	w, _ := g.Ward("w01")
 	done := dial(t, s, "1")
 	if !done.End || !strings.Contains(done.Text, "123 456 7894") || !strings.Contains(done.Text, w.Name.EN) || len(f.accepted) != 1 ||
-		!strings.Contains(done.Text, "ring 0800-XXX-XXX and press 1") {
+		!sendsToTheLine(done.Text) {
 		t.Fatalf("accepted %q %v", done.Text, f.accepted)
 	}
 	f.accept = dispatch.AlreadyTaken
@@ -437,7 +444,7 @@ func TestALapsedAlertWithItsRoleOpenCanBeAccepted(t *testing.T) {
 		if menu := dial(t, s, ""); menu.End || !strings.Contains(menu.Text, "1 Accept") || !strings.Contains(menu.Text, "123 456 7894") {
 			t.Fatalf("%s: lapsed, role open: menu %q", role, menu.Text)
 		}
-		if done := dial(t, s, "1"); !done.End || len(f.accepted) != 1 || f.accepted[0] != a.AlertID || !strings.Contains(done.Text, "ring 0800-XXX-XXX and press 1") {
+		if done := dial(t, s, "1"); !done.End || len(f.accepted) != 1 || f.accepted[0] != a.AlertID || !sendsToTheLine(done.Text) {
 			t.Fatalf("%s: late accept %q %v", role, done.Text, f.accepted)
 		}
 		if sc := dial(t, s, "2"); !sc.End || strings.Contains(sc.Text, "No longer needed") || len(f.declined) != 0 {

@@ -65,7 +65,7 @@ func TestFindResumable(t *testing.T) {
 		t.Fatal("resumed with another caller's MAC")
 	}
 	owner := c.Owner(t, pg.StoreOperational)
-	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET updated_at = clock_timestamp() - interval '11 minutes' WHERE id = $1", o.IncidentID); err != nil {
+	if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = clock_timestamp() - interval '11 minutes' WHERE incident_id = $1", o.IncidentID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, _ := s.FindResumable(ctx, []crypto.MAC{op.PhoneMAC}, 10*time.Minute); ok {
@@ -73,7 +73,10 @@ func TestFindResumable(t *testing.T) {
 	}
 	// Tool 1 finished but T2 never recorded (a request failed in between):
 	// the redial resumes it, so T2 is recorded (C1).
-	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET updated_at = clock_timestamp(), last_screen = 8 WHERE id = $1", o.IncidentID); err != nil {
+	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET last_screen = 8 WHERE id = $1", o.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1", o.IncidentID); err != nil {
 		t.Fatal(err)
 	}
 	if id, ok, _ := s.FindResumable(ctx, []crypto.MAC{op.PhoneMAC}, 10*time.Minute); !ok || id != o.IncidentID {

@@ -72,10 +72,15 @@ func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (u
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
-// ReportWaits reports whether the incident is a finished report that nobody
-// has accepted (op_ivr).
-func (s *Store) ReportWaits(ctx context.Context, id uuid.UUID) (bool, error) {
-	w, err := s.q.ReportWaits(ctx, pgID(id))
+// ReportWaits reports whether the incident is a report that nobody has accepted
+// and that its caller cannot go on with: finished, or with nothing new in it
+// for resume, the window of FindResumable (op_ivr).
+func (s *Store) ReportWaits(ctx context.Context, id uuid.UUID, resume time.Duration) (bool, error) {
+	secs, err := resumeSeconds(resume)
+	if err != nil {
+		return false, err
+	}
+	w, err := s.q.ReportWaits(ctx, opdb.ReportWaitsParams{ID: pgID(id), WindowSeconds: secs})
 	return len(w) == 1 && w[0], mapErr(err)
 }
 

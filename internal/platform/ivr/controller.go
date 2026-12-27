@@ -570,7 +570,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 			// The caller heard nothing: a failure, not silence (F-03).
 			c.log.Error("ivr prompt failed to play", "channel", st.ch, "playback", e.PlaybackID)
 			if st.offered != OfferNothing {
-				c.report(ctx, st)
+				c.undecided(ctx, st)
 				return
 			}
 			c.handOver(ctx, st)
@@ -583,7 +583,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		case st.turn.Prompt.End:
 			c.silentHangup(ctx, st) // the closing prompt's end was never reported
 		case st.offered != OfferNothing:
-			c.report(ctx, st)
+			c.undecided(ctx, st)
 		default:
 			c.noInput(ctx, st)
 		}
@@ -847,16 +847,23 @@ func (c *Controller) present(ctx context.Context, st *call) {
 // alone, never hung up on a coordinator (review R1). If Asterisk cannot be
 // asked, the call is hung up as before.
 func (c *Controller) silentHangup(ctx context.Context, st *call) {
-	octx, cancel := c.op(ctx)
-	chans, err := c.ari.ListChannels(octx)
-	cancel()
-	if err == nil && !slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.ch && ch.App == c.opt.App }) {
-		c.log.Warn("ivr call already left the application; not hung up", "channel", st.ch)
-		c.stopTimer(st)
-		st.ended = true
-		return
+	if !c.gone(ctx, st) {
+		c.hangup(ctx, st)
 	}
-	c.hangup(ctx, st)
+}
+
+// gone ends st if Asterisk says that the call is no longer in the application.
+func (c *Controller) gone(ctx context.Context, st *call) bool {
+	octx, cancel := c.op(ctx)
+	defer cancel()
+	chans, err := c.ari.ListChannels(octx)
+	if err != nil || slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.ch && ch.App == c.opt.App }) {
+		return false
+	}
+	c.log.Warn("ivr call already left the application", "channel", st.ch)
+	c.stopTimer(st)
+	st.ended = true
+	return true
 }
 
 func (c *Controller) hangup(ctx context.Context, st *call) bool {

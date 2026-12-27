@@ -394,7 +394,7 @@ func TestTheFrontDoorNeedsAWayToCallOut(t *testing.T) {
 		offers         bool
 	}{{"PJSIP/{number}@trunk", "+256000000099", true}, {"PJSIP/{number}@trunk", "", false}, {"", "+256000000099", false}} {
 		reg := metrics.NewRegistry()
-		o := callOptions(reg, nil, nil, slog.New(slog.DiscardHandler), tc.dial, tc.callerID)
+		o := callOptions(reg, nil, nil, time.Minute, slog.New(slog.DiscardHandler), tc.dial, tc.callerID)
 		if (o.Offers != nil) != tc.offers {
 			t.Errorf("dial %q, caller ID %q: offers %v, want %v", tc.dial, tc.callerID, o.Offers != nil, tc.offers)
 		}

@@ -55,15 +55,15 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	if len(macs) == 0 {
 		return uuid.UUID{}, false, nil
 	}
-	secs := window.Seconds()
-	if secs <= 0 || secs > math.MaxInt32 {
-		return uuid.UUID{}, false, fmt.Errorf("opstore: resume window %v out of range", window)
+	secs, err := resumeSeconds(window)
+	if err != nil {
+		return uuid.UUID{}, false, err
 	}
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	ids, err := s.q.FindResumable(ctx, opdb.FindResumableParams{Macs: sums, WindowSeconds: int32(secs)})
+	ids, err := s.q.FindResumable(ctx, opdb.FindResumableParams{Macs: sums, WindowSeconds: secs})
 	if err != nil {
 		return uuid.UUID{}, false, fmt.Errorf("opstore: find resumable: %w", err)
 	}
@@ -71,6 +71,14 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 		return uuid.UUID{}, false, nil
 	}
 	return uuid.UUID(ids[0].Bytes), true, nil
+}
+
+func resumeSeconds(window time.Duration) (int32, error) {
+	secs := window.Seconds()
+	if secs <= 0 || secs > math.MaxInt32 {
+		return 0, fmt.Errorf("opstore: resume window %v out of range", window)
+	}
+	return int32(secs), nil
 }
 
 // ListIdle implements intake.IdleReader: open incidents with Tool 1
