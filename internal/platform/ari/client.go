@@ -360,10 +360,12 @@ func (c *Client) ChannelExists(ctx context.Context, channelID string) (bool, err
 // the application ("" for none).
 type Channel struct {
 	ID, App, Arg string
+	For          string // the second argument: the bridge call that a bridge leg belongs to
+	Up           bool   // answered
 }
 
-// ListChannels lists the live channels (GET /ari/channels). App and Arg are
-// read from the channel's dialplan location: the arguments of Stasis().
+// ListChannels lists the live channels (GET /ari/channels). App, Arg and For
+// are read from the channel's dialplan location: the arguments of Stasis().
 func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 	body, err := c.doBodyUpTo(ctx, http.MethodGet, "/ari/channels", nil, maxListBody)
 	if err != nil {
@@ -371,6 +373,7 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 	}
 	var raw []struct {
 		ID       string `json:"id"`
+		State    string `json:"state"`
 		Dialplan struct {
 			AppName string `json:"app_name"`
 			AppData string `json:"app_data"`
@@ -384,11 +387,12 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 		if !safeID.MatchString(r.ID) {
 			continue
 		}
-		ch := Channel{ID: r.ID}
+		ch := Channel{ID: r.ID, Up: r.State == "Up"}
 		if strings.EqualFold(r.Dialplan.AppName, "Stasis") {
 			var args string
 			ch.App, args, _ = strings.Cut(r.Dialplan.AppData, ",")
-			ch.Arg, _, _ = strings.Cut(args, ",")
+			ch.Arg, args, _ = strings.Cut(args, ",")
+			ch.For, _, _ = strings.Cut(args, ",")
 		}
 		out = append(out, ch)
 	}

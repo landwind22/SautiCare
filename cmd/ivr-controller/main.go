@@ -199,7 +199,7 @@ func run(log *slog.Logger) error {
 	go func() { errc <- adminSrv.ListenAndServe() }()
 	ctrlDone := make(chan struct{})
 	go func() { defer close(ctrlDone); errc <- ctrl.Run(ctx, client) }()
-	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports."), log)
+	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports, or does not tell its version."), log)
 
 	// Outbound calls (M2 Part B; scenarios 7–9, 11): an alert still pending
 	// after voice_fallback_after rings the responder; forwarded health centres
@@ -330,7 +330,7 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 		OnEscalationLost: func() { lost.Add(1) },
 		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
 		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
-		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that reached the automatic questions."),
+		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
 		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
 		o.Offers = ivr.Offers(store, ids, log)
@@ -382,20 +382,28 @@ func exportVoice(reg *metrics.Registry, connected func() bool, out *outboundStat
 const (
 	versionEvery = time.Hour
 	versionRetry = time.Minute
+	versionTries = 5 // failed reads in a row before a person is told
 )
 
-// watchVersion warns while Asterisk is not a release that Sauti supports. It
-// never stops the voice line: an old Asterisk that answers calls is better
-// than none.
+// watchVersion warns while Asterisk is not a release that Sauti supports, or
+// does not tell its version. It never stops the voice line: an old Asterisk
+// that answers calls is better than none.
 func watchVersion(ctx context.Context, a interface {
 	Version(ctx context.Context) (string, error)
 }, unsupported *metrics.Gauge, log *slog.Logger) {
-	for {
+	for failed := 0; ; {
 		wait := versionEvery
 		v, err := a.Version(ctx)
+		if err == nil {
+			failed = 0
+		}
 		switch {
 		case err != nil:
 			wait = versionRetry
+			if failed++; failed == versionTries {
+				unsupported.Set(1)
+				log.Warn("Asterisk does not tell its version", "err", err)
+			}
 		case ari.Supported(v):
 			unsupported.Set(0)
 		default:
@@ -451,6 +459,9 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 		defer func() {
 			if out.Alerts != nil {
 				out.Alerts.DisarmAll()
+			}
+			if out.Bridge != nil {
+				out.Bridge.Forget()
 			}
 			if out.Desk != nil {
 				out.Desk.HangUpAll(context.WithoutCancel(lctx))

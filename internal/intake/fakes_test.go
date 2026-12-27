@@ -118,7 +118,8 @@ func (m *memIncidents) AppendBatch(_ context.Context, ps []incident.AppendParams
 	for _, a := range ps {
 		var e incident.Event
 		err := errors.New("no idempotency key")
-		if p, _ := incident.Fold(m.events[a.IncidentID]); a.ExpectedVersion != 0 && a.ExpectedVersion != p.Version {
+		_, repeated := m.keys[a.IdemKey] // the store returns a repeated event before it looks at the version
+		if p, _ := incident.Fold(m.events[a.IncidentID]); !repeated && a.ExpectedVersion != 0 && a.ExpectedVersion != p.Version {
 			err = incident.ErrVersionConflict
 		} else if a.IdemKey != "" {
 			e, err = m.appendLocked(a.IncidentID, a.Type, a.Payload, a.IdemKey, a.LogicVersion)

@@ -138,6 +138,9 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 				t.Errorf("counted over %v, want an hour", within)
 			}
 			counted++
+			if counted == 5 {
+				return 0, errors.New("db down")
+			}
 			return counted, nil
 		})
 		watching := false
@@ -147,7 +150,7 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 			done <- leaderTerm(ctx, term{store: store, gauges: newEscalationGauges(reg), every: sweepEvery,
 				watchdog: func(ctx context.Context) error { watching = true; <-ctx.Done(); return ctx.Err() },
 				sweeper:  func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-				reports:  reportGauge{store: reports, most: reg.Gauge("sauti_reports_from_one_number", "x"), log: slog.New(slog.DiscardHandler)},
+				reports:  reportGauge{store: reports, most: reg.Gauge("sauti_reports_from_one_number", "x"), unread: reg.Gauge("sauti_reports_from_one_number_unread", "x"), log: slog.New(slog.DiscardHandler)},
 				onErr:    func(err error) { t.Errorf("gauge read reported %v", err) }})
 		}()
 		synctest.Wait()
@@ -165,6 +168,15 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 		synctest.Wait()
 		if body := scrape(); !hasSample(body, "sauti_escalation_oldest_unacknowledged_seconds 715") || !hasSample(body, "sauti_reports_from_one_number 4") {
 			t.Fatalf("after one tick the values are not read again (a frozen signal):\n%s", body)
+		}
+		// A count that cannot be read is no count, and says so until it can.
+		for _, want := range [][]string{{"sauti_reports_from_one_number 0", "sauti_reports_from_one_number_unread 1"},
+			{"sauti_reports_from_one_number 6", "sauti_reports_from_one_number_unread 0"}} {
+			time.Sleep(sweepEvery)
+			synctest.Wait()
+			if body := scrape(); !hasSample(body, want[0]) || !hasSample(body, want[1]) {
+				t.Fatalf("%v missing:\n%s", want, body)
+			}
 		}
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {

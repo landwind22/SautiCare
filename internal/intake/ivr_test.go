@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -356,6 +357,52 @@ func TestASessionThatJoinsAtTheLastMomentKeepsItsReport(t *testing.T) {
 	}
 	if p := c.projection(); p.ID != forged.call.IncidentID || p.State.Terminal() {
 		t.Fatalf("the caller's report: %+v", p)
+	}
+}
+
+// The caller says on USSD where to call them back. A voice call that shows the
+// same number, and was already being asked the same, does not undo it: neither
+// with a key pressed too late nor with one pressed at the same moment.
+func TestAVoiceCallNeverReplacesTheNumberToCallBack(t *testing.T) {
+	for name, key := range map[string]string{"this number": "1", "another number": "0772999888"} {
+		t.Run(name, func(t *testing.T) {
+			for when, atOnce := range map[string]bool{"too late": false, "at the same moment": true} {
+				t.Run(when, func(t *testing.T) {
+					r := newRig(t, nil, nil)
+					forged := r.callIVR(t, "forged", "+256772123456")
+					for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+						forged.press(in)
+					}
+					if forged.last.Kind != KindCallback {
+						t.Fatalf("asked %s", forged.last.Kind)
+					}
+					c := r.dial(t, "S1", "0772123456")
+					c.send("")
+					ussd := func() {
+						for _, in := range []string{"2", "0772555444"} {
+							c.send(in)
+						}
+					}
+					if atOnce {
+						r.svc.d.Reader = &joinAsWeLook{memIncidents: r.inc, join: ussd}
+					} else {
+						ussd()
+					}
+					if end := forged.press(key); end.Kind != KindComplete {
+						t.Fatalf("the voice call heard %s", end.Kind)
+					}
+					var last string
+					for _, e := range r.inc.events[c.incidentID()] {
+						if e.Type == incident.EvScreenAnswered && strings.Contains(string(e.Payload), `"callback"`) {
+							last = string(e.Payload)
+						}
+					}
+					if !strings.Contains(last, `"provided"`) {
+						t.Fatalf("the number to call back was replaced: %s", last)
+					}
+				})
+			}
+		})
 	}
 }
 

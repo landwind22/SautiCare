@@ -158,7 +158,17 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: intake-gw refused USSD callbacks before intake; if they are the network's, callers get no answer at all.
+          summary: intake-gw refused USSD callbacks that carried its token; callers get no answer at all.
+          runbook: docs/runbooks/intake-gateway-errors.md
+
+      # Anybody on the internet can cause it, so it never pages.
+      - alert: SautiUSSDWrongToken
+        expr: sum(increase(sauti_ussd_wrong_token_total[30m])) >= 3
+        for: 1m
+        labels:
+          severity: warn
+        annotations:
+          summary: Requests reach the USSD route without its token; if the network holds an old callback URL, callers get no answer at all.
           runbook: docs/runbooks/intake-gateway-errors.md
 
       # Never blocks a caller: it asks a person to look.
@@ -169,6 +179,15 @@ groups:
           severity: warn
         annotations:
           summary: One phone number has opened five or more emergencies within an hour; every one is still served.
+          runbook: docs/runbooks/surge.md
+
+      - alert: SautiReportsPerNumberUnread
+        expr: max(sauti_reports_from_one_number_unread) >= 1
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: intake-gw cannot count the reports of each phone number, so nobody would hear of a number that opens many.
           runbook: docs/runbooks/surge.md
 
   - name: sauti-store
@@ -309,7 +328,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Sauti is putting most voice calls through to the coordinators because it cannot serve them.
+          summary: Most voice calls go to the coordinators; Sauti may be unable to serve them.
           runbook: docs/runbooks/ivr-controller-down.md
 
       # Before the loss below: at shutdown a loss is logged, but the process ends
@@ -347,5 +366,5 @@ groups:
         labels:
           severity: warn
         annotations:
-          summary: Asterisk is not a release that Sauti supports; it may have known security flaws.
+          summary: Asterisk is not a release that Sauti supports, or does not tell its version; it may have known security flaws.
           runbook: docs/runbooks/ivr-controller-down.md

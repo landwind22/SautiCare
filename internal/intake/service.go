@@ -352,7 +352,7 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 	case out.Next != nil:
 		return *out.Next, nil
 	}
-	guarded := voice && (out.OutOfArea || out.Callback != nil)
+	guarded := voice && (out.OutOfArea || shown == KindCallback)
 	if guarded {
 		shared, err := s.shared(ctx, id)
 		if err != nil {
@@ -362,11 +362,24 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 		case !shared:
 		case out.OutOfArea:
 			return s.d.Machine.prompt(p, KindOutOfArea, sess.hasPhone), s.flagOutOfArea(ctx, p)
-		default:
+		case p.LastScreen >= 8:
+			// The report already says where to call back, and this call shows
+			// a number that may be forged: it changes nothing.
+			if p, err = s.catchUp(ctx, id, ""); err != nil {
+				return Prompt{}, err
+			}
+			return s.next(ctx, p, sess.hasPhone)
+		case out.Callback != nil:
 			return s.answer(ctx, id, sess, KindCallback, "1", voice)
 		}
 	}
-	if err := s.apply(ctx, p, *sess, out, guarded); err != nil {
+	err = s.apply(ctx, p, *sess, out, guarded)
+	if errors.Is(err, incident.ErrVersionConflict) && shown == KindCallback {
+		// Somebody else has worked on the report since it was read. Each turn
+		// here means that they got further, so this ends.
+		return s.answer(ctx, id, sess, KindCallback, input, voice)
+	}
+	if err != nil {
 		return Prompt{}, err
 	}
 	if out.FreeText != "" {
