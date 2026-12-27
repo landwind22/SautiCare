@@ -77,6 +77,12 @@ func (s *Store) DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, l
 	return out, nil
 }
 
+// IncidentFlagged reports whether the incident has the flag.
+func (s *Store) IncidentFlagged(ctx context.Context, id uuid.UUID, flag string) (bool, error) {
+	f, err := s.q.IncidentFlagged(ctx, opdb.IncidentFlaggedParams{ID: pgID(id), Flag: flag})
+	return len(f) == 1 && f[0], mapErr(err)
+}
+
 // FlagIncident records a flag once for each key. It reports false when the key
 // was used before. With a version it fails with incident.ErrVersionConflict if
 // the incident has changed since, so that a decision made on what was read is

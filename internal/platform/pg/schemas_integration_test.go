@@ -574,11 +574,12 @@ func TestTheUpgradeKnowsWhichEscalationRang(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, recorded_at, actor_kind, payload, idem_key)
-		SELECT $1, n, 'incident.escalated', now() - interval '10 minutes' + n * interval '2 minutes', 'system', '{"reason":"dispatch_stalled"}', 'k' || n
-		  FROM generate_series(1, 3) n`, inc.String()); err != nil {
+		SELECT $1, n, 'incident.escalated', now() - age, 'system', '{"reason":"dispatch_stalled"}', 'k' || n
+		  FROM unnest(ARRAY[interval '8 minutes', '6 minutes 10 seconds', '5 minutes 30 seconds', '1 minute']) WITH ORDINALITY x(age, n)`, inc.String()); err != nil {
 		t.Fatal(err)
 	}
-	// Two rings so far. The last came after the second escalation, before the third.
+	// Two rings so far. The last came after the second escalation. The third was
+	// recorded so shortly before that the ring may not have announced it.
 	if _, err := owner.Exec(ctx, `INSERT INTO op.coordinator_calls (incident_id, calls, last_call_at) VALUES ($1, 2, now() - interval '5 minutes')`, inc.String()); err != nil {
 		t.Fatal(err)
 	}

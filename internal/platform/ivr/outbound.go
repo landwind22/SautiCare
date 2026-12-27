@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
@@ -89,8 +90,7 @@ func (o Outbound) Adopt(ctx context.Context) error {
 
 // Forget leaves the answered calls to the next leader, at the end of a term.
 // The lines of coordinator calls stay held until reconcile, in case that leader
-// is this process. The bridge has a Forget of its own, and desk calls end with
-// the term (HangUpAll).
+// is this process. The bridge has a Forget of its own.
 func (o Outbound) Forget() {
 	if o.Alerts != nil {
 		o.Alerts.forget()
@@ -101,17 +101,31 @@ func (o Outbound) Forget() {
 	if o.Coordinator != nil {
 		o.Coordinator.live.forget()
 	}
+	if o.Desk != nil {
+		o.Desk.live.forget()
+	}
 }
 
 // firstPlay is the number of the prompt before a call's first. A call that was
 // found may still play a prompt of the leader before, perhaps this process: the
 // numbers must differ, or the end of the one would be taken for the end of the
-// other.
+// other. So each serving of a found call begins at a number of its own.
 func firstPlay(e Event) int {
 	if e.Found {
-		return int(time.Now().UnixNano())
+		return int(rand.Int64N(1 << 62)) //nolint:gosec // G404: it has to differ, not to be secret
 	}
 	return 0
+}
+
+// alreadyDone reports whether what a found call asks for is recorded already: the
+// leader before may have ended after the key and before it said so. Such a call
+// says so and ends. If the store does not tell, the call begins again.
+func alreadyDone(ctx context.Context, log *slog.Logger, kind string, inc uuid.UUID, ask func(context.Context) (bool, error)) bool {
+	done, err := bounded(ctx, factsWait, ask)
+	if err != nil {
+		log.Error("a "+kind+" call found again may be acknowledged already", "incident", inc, "err", err)
+	}
+	return done && err == nil
 }
 
 // laneDepth is how many events one kind of call may have waiting before the
@@ -139,6 +153,16 @@ func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 }
 
 func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
+	waiting := func(h outboundHandler, n int64) { // in the lane, or being handled
+		switch h := h.(type) {
+		case *ForwardCalls:
+			h.live.waiting.Add(n)
+		case *CoordinatorCalls:
+			h.live.waiting.Add(n)
+		case *DeskCalls:
+			h.live.waiting.Add(n)
+		}
+	}
 	lanes := map[outboundHandler]chan Event{}
 	var running sync.WaitGroup
 	keys, over := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), termKey{}, ctx))
@@ -159,9 +183,11 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
 							}
+							waiting(h, -1)
 						}
 					})
 				}
+				waiting(h, 1)
 				lane <- e
 			}
 		}, func() {
@@ -249,6 +275,8 @@ type ForwardStore interface {
 	FinishForwardAttempt(ctx context.Context, attempt uuid.UUID, status, providerRef string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 	AcknowledgeForward(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error)
+	// ForwardAcknowledged reports whether the health centre has acknowledged it.
+	ForwardAcknowledged(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error)
 }
 
 // ForwardCallsConfig wires forwarding calls.
@@ -392,6 +420,9 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 			return nil
 		}
 		return &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
+			done: e.Found && alreadyDone(ctx, f.c.Log, "forwarding", inc, func(c context.Context) (bool, error) {
+				return f.c.Store.ForwardAcknowledged(c, inc, facility)
+			}),
 			menu: func(context.Context) []string { return f.sounds(facts) },
 			acknowledge: func(c context.Context) error {
 				_, err := f.c.Store.AcknowledgeForward(c, inc, facility)
@@ -753,23 +784,14 @@ func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
 			k.addLeg(k.beginRound(inc, seq), e.ChannelID)
 		}
 		return &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
-			done:         e.Found && k.known(ctx, inc, seq),
+			// On this call, or on the other tier's.
+			done: e.Found && alreadyDone(ctx, k.c.Log, "coordinator", inc, func(c context.Context) (bool, error) {
+				return k.c.Store.EscalationAcknowledged(c, inc, seq)
+			}),
 			menu:         k.menu(inc, reference, pairs),
 			acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
 			acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }}
 	})
-}
-
-// known reports whether what a found call announces was acknowledged already:
-// on this call, whose leader ended before it said so, or on the other tier's.
-// Such a call says so and ends. If the store does not tell, the call begins
-// again.
-func (k *CoordinatorCalls) known(ctx context.Context, inc uuid.UUID, seq int64) bool {
-	acked, err := bounded(ctx, factsWait, func(c context.Context) (bool, error) { return k.c.Store.EscalationAcknowledged(c, inc, seq) })
-	if err != nil {
-		k.c.Log.Error("a coordinator call found again may be acknowledged already", "incident", inc, "err", err)
-	}
-	return acked && err == nil
 }
 
 // hangUpOtherLegs ends the other tier's call about an acknowledged incident.

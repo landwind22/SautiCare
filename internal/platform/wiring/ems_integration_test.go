@@ -318,6 +318,11 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(0); len(d) != 0 {
 		t.Errorf("due after a person confirmed: %+v", d)
 	}
+	for f, want := range map[string]bool{incident.FlagDeskSeen: true, incident.FlagDeskUnanswered: false} {
+		if got, err := r.ivr.IncidentFlagged(r.ctx, red, f); err != nil || got != want {
+			t.Errorf("%s: %v %v, want %v", f, got, err, want)
+		}
+	}
 	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskConfirmedAt != nil && !e.DeskCallsStopped })
 
 	// Two calls that nobody confirmed, a ward without a number, and an incident that is over.
