@@ -46,7 +46,7 @@ type AlertStore interface {
 	BeginAttempt(ctx context.Context, alert uuid.UUID, purpose, channel string) (uuid.UUID, bool, error)
 	FinishAttempt(ctx context.Context, attempt uuid.UUID, status, providerRef string) (bool, error)
 	ResponderPhone(ctx context.Context, responderID uuid.UUID) (incident.SealedContact, error)
-	AlertForAttempt(ctx context.Context, attempt uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error)
+	VoiceAttemptAnswered(ctx context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error)
 	AcceptAlert(ctx context.Context, alert, responderID uuid.UUID) (dispatch.AcceptOutcome, error)
 	DeclineAlert(ctx context.Context, alert, responderID uuid.UUID, reason string) (string, error)
 }
@@ -82,18 +82,16 @@ type AlertCallsConfig struct {
 }
 
 type alertCall struct {
-	attempt   uuid.UUID
-	alert     dispatch.ResponderAlert
-	responder uuid.UUID
-	reasons   bool // the reason list is being heard
-	plays     int
-	done      bool
-	current   string    // the prompt being heard: a key cuts it
-	hangupOn  string    // the closing prompt: hang up once it has been heard
-	replays   int       // menus heard again after no input
-	refused   time.Time // when Asterisk first refused the final hang-up
-	timer     *time.Timer
-	timerGen  int // bumped whenever the timer is armed or stopped: a stale one does nothing
+	alert    dispatch.AnsweredAlert
+	reasons  bool // the reason list is being heard
+	plays    int
+	done     bool
+	current  string    // the prompt being heard: a key cuts it
+	hangupOn string    // the closing prompt: hang up once it has been heard
+	replays  int       // menus heard again after no input
+	refused  time.Time // when Asterisk first refused the final hang-up
+	timer    *time.Timer
+	timerGen int // bumped whenever the timer is armed or stopped: a stale one does nothing
 }
 
 // AlertCalls places and runs outbound alert calls.
@@ -230,17 +228,21 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 			_ = a.c.ARI.Hangup(op, e.ChannelID)
 			return
 		}
-		alert, who, err := a.c.Store.AlertForAttempt(op, attempt)
+		alert, err := a.c.Store.VoiceAttemptAnswered(op, attempt)
 		if err != nil {
 			a.c.Log.Error("answered alert call without its alert", "err", err)
 			_ = hangupFresh(op, a.c.ARI, e.ChannelID) // the store call may have used up op's deadline
 			return
 		}
-		st := &alertCall{attempt: attempt, alert: alert, responder: who}
+		st := &alertCall{alert: alert}
 		a.mu.Lock()
 		a.calls[e.ChannelID] = st
 		a.mu.Unlock()
 		if err := a.c.ARI.Answer(op, e.ChannelID); err != nil {
+			a.c.Log.Error("alert call not answered", "alert", alert.AlertID, "err", err) // a prompt that then cannot play is tried again
+		}
+		if alert.Settled != "" {
+			a.finish(op, e.ChannelID, st, a.resultSounds(alert, alert.Settled)...)
 			return
 		}
 		a.play(op, e.ChannelID, st, a.alertSounds(alert))
@@ -372,24 +374,13 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 	}
 	switch digit {
 	case "1":
-		out, err := a.c.Store.AcceptAlert(ctx, st.alert.AlertID, st.responder)
+		out, err := a.c.Store.AcceptAlert(ctx, st.alert.AlertID, st.alert.ResponderID)
 		if err != nil {
 			a.c.Log.Error("voice accept failed", "alert", st.alert.AlertID, "err", err)
 			a.menuAgain(ctx, ch, st)
 			return
 		}
-		name := map[dispatch.AcceptResult]string{dispatch.Accepted: "alert-accepted", dispatch.AlreadyTaken: "alert-already-taken",
-			dispatch.AlreadyAssigned: "alert-already-assigned"}[out.Result]
-		if name == "" {
-			name = "alert-no-longer-needed"
-		}
-		sounds := []string{a.sound(name)}
-		if out.Result == dispatch.Accepted {
-			// Where to go, then how to reach the caller: the bridge
-			// (Build Prompt §10.4, §10.5).
-			sounds = append(append(sounds, a.whereToGo(st.alert.Facts)...), a.sound("alert-bridge-instructions"))
-		}
-		a.finish(ctx, ch, st, sounds...)
+		a.finish(ctx, ch, st, a.resultSounds(st.alert, out.Result)...)
 	case "2":
 		if !a.c.AskReasons {
 			a.decline(ctx, ch, st, "")
@@ -403,14 +394,16 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 }
 
 func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reason string) {
-	out, err := a.c.Store.DeclineAlert(ctx, st.alert.AlertID, st.responder, reason)
+	out, err := a.c.Store.DeclineAlert(ctx, st.alert.AlertID, st.alert.ResponderID, reason)
 	if err != nil {
 		a.c.Log.Error("voice decline failed", "alert", st.alert.AlertID, "err", err)
 		a.menuAgain(ctx, ch, st)
 		return
 	}
 	name := "alert-declined"
-	if out != dispatch.OutcomeDeclined {
+	// A lapsed alert already counts as no response. The responder still hears
+	// their answer, not "no longer needed": someone is still being looked for.
+	if out != dispatch.OutcomeDeclined && out != dispatch.OutcomeNoResponse {
 		name = "alert-no-longer-needed"
 	}
 	a.finish(ctx, ch, st, a.sound(name))
@@ -473,6 +466,28 @@ func (a *AlertCalls) end(ch string, st *alertCall) {
 	a.arm(ch, st, hangupRetry)
 }
 
+// resultSounds says the answer an alert has: after key 1, or at once when a
+// call is answered too late to change it.
+func (a *AlertCalls) resultSounds(al dispatch.AnsweredAlert, r dispatch.AcceptResult) []string {
+	switch r {
+	case dispatch.Accepted:
+		// Where to go, then how to reach the caller: the bridge
+		// (Build Prompt §10.4, §10.5).
+		return append(append([]string{a.sound("alert-accepted")}, a.whereToGo(al.Facts)...), a.sound("alert-bridge-instructions"))
+	case dispatch.AlreadyTaken:
+		return []string{a.sound("alert-already-taken")}
+	case dispatch.AlreadyAssigned:
+		return []string{a.sound("alert-already-assigned")}
+	case dispatch.AlreadyDeclined:
+		return []string{a.sound("alert-declined")}
+	default:
+		// shortcut: an expired certificate (Ineligible) is also told "no longer
+		// needed", which is not true (F-31); no recording says why. Add its own
+		// once the PI has approved the words.
+		return []string{a.sound("alert-no-longer-needed")}
+	}
+}
+
 // whereToGo speaks the incident number, then the place: the alert channel
 // repeats the location after an accept (Build Prompt §10.4).
 func (a *AlertCalls) whereToGo(f dispatch.MessageFacts) []string {
@@ -501,7 +516,7 @@ func (a *AlertCalls) sound(name string) string { return "sauti/" + a.c.Language 
 
 // alertSounds speaks the alert: the incident number digit by digit, its
 // colour and category, then the keys.
-func (a *AlertCalls) alertSounds(al dispatch.ResponderAlert) []string {
+func (a *AlertCalls) alertSounds(al dispatch.AnsweredAlert) []string {
 	out := append([]string{a.sound("alert-intro")}, spokenNumber(al.Facts.Reference.Spoken())...)
 	out = append(out, spokenCondition(a.c.Language, al.Facts)...)
 	return append(out, a.sound("alert-options"))

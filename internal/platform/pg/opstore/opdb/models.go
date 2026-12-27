@@ -36,6 +36,7 @@ type OpAlertAttempt struct {
 	DeliveryFailure *string
 	DeliveryFinal   bool
 	DeliveryAt      pgtype.Timestamptz
+	AnsweredAt      pgtype.Timestamptz
 }
 
 type OpAssignment struct {

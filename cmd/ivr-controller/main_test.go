@@ -215,8 +215,8 @@ func (a *termARI) hungUp() int {
 
 type termStore struct{ ivr.AlertStore }
 
-func (termStore) AlertForAttempt(context.Context, uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error) {
-	return dispatch.ResponderAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, uuid.NewV7(), nil
+func (termStore) VoiceAttemptAnswered(context.Context, uuid.UUID) (dispatch.AnsweredAlert, error) {
+	return dispatch.AnsweredAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, nil
 }
 
 type nopOpener struct{}

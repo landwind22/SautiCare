@@ -69,9 +69,7 @@ func (m *menuCalls) start(ctx context.Context, ch string, st *menuCall) {
 	m.calls[ch] = st
 	m.mu.Unlock()
 	if _, err := bounded(ctx, m.opTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, m.ari.Answer(c, ch) }); err != nil {
-		m.log.Error(m.kind+" call not answered; its menu is tried again", "incident", st.incident, "err", err)
-		m.wait(ctx, ch, st, menuWait)
-		return
+		m.log.Error(m.kind+" call not answered", "incident", st.incident, "err", err) // a menu that then cannot play is tried again
 	}
 	m.say(ctx, ch, st, st.menu(ctx))
 }

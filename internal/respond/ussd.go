@@ -306,7 +306,7 @@ func (s *Service) accept(ctx context.Context, id uuid.UUID, a dispatch.Responder
 		return intake.Screen{}, err
 	}
 	name := map[dispatch.AcceptResult]string{dispatch.Accepted: "accepted", dispatch.AlreadyTaken: "already_taken",
-		dispatch.AlreadyAssigned: "already_assigned"}[out.Result]
+		dispatch.AlreadyAssigned: "already_assigned", dispatch.AlreadyDeclined: "declined"}[out.Result]
 	if name == "" {
 		name = "no_longer_needed"
 	}
