@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"uuid"
 
 	"sautihealth.com/sauti/internal/intake"
@@ -18,7 +20,10 @@ type tool1Stub struct {
 	fail  error
 }
 
-func (s *tool1Stub) HandleUSSD(context.Context, intake.USSDRequest) (intake.Screen, error) {
+func (s *tool1Stub) HandleUSSD(ctx context.Context, _ intake.USSDRequest) (intake.Screen, error) {
+	if err := ctx.Err(); err != nil {
+		return intake.Screen{}, err
+	}
 	s.begun = true
 	return intake.Screen{Text: "questions"}, nil
 }
@@ -28,9 +33,14 @@ func (s *tool1Stub) Began(context.Context, string, string) (bool, error) { retur
 type menuStub struct {
 	known bool
 	fail  error
+	slow  bool // the lookup never ends by itself
 }
 
-func (s *menuStub) Recognise(context.Context, pii.Phone) (uuid.UUID, bool, error) {
+func (s *menuStub) Recognise(ctx context.Context, _ pii.Phone) (uuid.UUID, bool, error) {
+	if s.slow {
+		<-ctx.Done()
+		return uuid.UUID{}, false, ctx.Err()
+	}
 	return uuid.UUID{}, s.known && s.fail == nil, s.fail
 }
 
@@ -86,4 +96,18 @@ func TestFrontDoorShowsNoMenuWhenTheSessionIsUnknown(t *testing.T) {
 	if sc, err := d.HandleUSSD(t.Context(), intake.USSDRequest{Provider: "at", SessionID: "S", Text: "1"}); err == nil || sc.Text != "" {
 		t.Fatalf("answered %q, %v", sc.Text, err)
 	}
+}
+
+// A lookup that hangs leaves Tool 1 over half of the callback's 800 ms.
+func TestASlowLookupLeavesTimeForTheQuestions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
+		defer cancel()
+		d := FrontDoor{Report: &tool1Stub{}, Responder: &menuStub{slow: true}, Log: slog.New(slog.DiscardHandler)}
+		began := time.Now()
+		sc, err := d.HandleUSSD(ctx, intake.USSDRequest{Provider: "at", SessionID: "S"})
+		if took := time.Since(began); err != nil || sc.Text != "questions" || took > 400*time.Millisecond {
+			t.Fatalf("after %v: %q, %v", took, sc.Text, err)
+		}
+	})
 }
