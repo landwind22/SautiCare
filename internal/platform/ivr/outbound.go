@@ -75,7 +75,7 @@ func (o Outbound) Adopt(ctx context.Context) (serve func(stream context.Context)
 	if o.Coordinator != nil {
 		o.Coordinator.looked(chans, err == nil)
 	}
-	if o.Desk != nil {
+	if o.Desk != nil && err == nil { // else the calls found before still wait
 		o.Desk.looked(chans)
 	}
 	if err != nil {

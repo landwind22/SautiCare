@@ -259,12 +259,18 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 				t.Fatalf("%s: %d hang-ups and %d calls, want %d and %d", when, a.hangups(ch), len(a.originated), hangups, calls)
 			}
 		}
-		serve, err := Outbound{ARI: a, App: "sauti-alerts", Desk: d, Log: slog.New(slog.DiscardHandler)}.Adopt(t.Context())
+		out := Outbound{ARI: a, App: "sauti-alerts", Desk: d, Log: slog.New(slog.DiscardHandler)}
+		serve, err := out.Adopt(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		after(2 * DefaultDeskTalk) // others are served first, and the database is slow
 		round("before it is served", 0, 0)
+		a.failList = 1
+		if _, err := out.Adopt(t.Context()); err == nil {
+			t.Fatal("a look that failed is no error")
+		}
+		round("after a look that failed", 0, 0)
 		serve(t.Context())
 		for range 8 {
 			after(DefaultDeskTalk / 9)
