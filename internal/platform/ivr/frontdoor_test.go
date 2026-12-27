@@ -39,6 +39,18 @@ func offering(o Offer, err error) OffersFunc {
 	}
 }
 
+// What was found is offered, also when Sauti could not look at everything.
+func TestAnAlertIsOfferedAlthoughTheReportIsNotLookedUp(t *testing.T) {
+	c, a, reg := doorController(&scripted{prompts: prompts()}, offering(OfferAlert, errors.New("store down")))
+	send(t, c, arrive(responderNum))
+	if _, snd := a.lastPlay(); a.playCount() != 1 || snd[0] != offerSound[OfferAlert] {
+		t.Errorf("played %v", a.plays)
+	}
+	if got, _ := reg.Value("failed"); got != 1 {
+		t.Errorf("%v failed lookups counted, want 1", got)
+	}
+}
+
 // arrive is a call on the shipped dialplan (TestOneInboundContext).
 func arrive(from string) Event {
 	return Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: from, Args: []string{BridgeContext}}
@@ -54,7 +66,7 @@ func TestTheEmergencyQuestionsComeFirst(t *testing.T) {
 	}{
 		"no bridge here":       {nil, []string{BridgeContext}, 0},
 		"nothing waiting":      {offering(OfferNothing, nil), []string{BridgeContext}, 0},
-		"the lookup fails":     {offering(OfferConnection, errors.New("store down")), []string{BridgeContext}, 1},
+		"the lookup fails":     {offering(OfferNothing, errors.New("store down")), []string{BridgeContext}, 1},
 		"an older dialplan":    {offering(OfferConnection, nil), nil, 0},
 		"no such context here": {offering(OfferConnection, nil), []string{"other"}, 0},
 	} {
@@ -253,6 +265,14 @@ func TestOffers(t *testing.T) {
 	}
 	if got, _, err := Offers(&bridgeStore{responders: isResponder, failAlertWaits: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
 		t.Errorf("the alert cannot be looked up: offered %v, %v", got, err)
+	}
+	if got, _, err := Offers(&bridgeStore{responders: isResponder, alertWaits: true, failOpen: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferAlert {
+		t.Errorf("a report cannot be looked up, and an alert waits: offered %v, %v", got, err)
+	}
+	// The connection that was found may not be the one that the bridge would make.
+	half := &bridgeStore{responders: isResponder, byCaller: map[string][]dispatch.BridgeTarget{responderNum: {mine}}, failMine: true}
+	if got, _, err := Offers(half, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
+		t.Errorf("a responder's own incidents cannot be looked up: offered %v, %v", got, err)
 	}
 }
 

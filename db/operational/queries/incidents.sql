@@ -118,21 +118,23 @@ SELECT EXISTS (
 SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(incident_id)::uuid;
 
 -- name: OpenIncidentForCaller :many
--- The masked bridge (op_ivr): the newest open incident reported from these
--- numbers (its own, or the incident it was merged into), assigned or not. A
--- caller who reaches nobody on the bridge is handed to a coordinator with it
--- escalated (bridge_unanswered). Dispatch begins before the last question, so a
--- report can wait for a helper and still be unfinished. It is finished for this
--- caller too if theirs was merged into it: they cannot go on with it (FindResumable),
+-- The masked bridge (op_ivr): the open incident that these numbers last had a
+-- session in (its own, or the incident it was merged into), assigned or not.
+-- What Sauti records in an older one does not put it first. A caller who
+-- reaches nobody on the bridge is handed to a coordinator with it escalated
+-- (bridge_unanswered). Dispatch begins before the last question, so a report can
+-- wait for a helper and still be unfinished. It is finished for this caller too
+-- if theirs was merged into it: they cannot go on with it (FindResumable),
 -- whatever its own caller does.
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
-       (i.last_screen >= 8 OR NOT EXISTS (SELECT 1 FROM op.sessions own
-                                           WHERE own.incident_id = i.id AND own.phone_mac = ANY (sqlc.arg(macs)::bytea[])))::boolean AS finished
-FROM op.incidents i
+       (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
+FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL) AS own, max(x.started_at) AS last
+        FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
+       WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[])
+       GROUP BY 1) mine
+JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
-  AND EXISTS (SELECT 1 FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
-               WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[]) AND (m.id = i.id OR m.merged_into = i.id))
-ORDER BY i.updated_at DESC
+ORDER BY mine.last DESC
 LIMIT 1;
 
 -- name: UnacknowledgedEscalation :many
