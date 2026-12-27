@@ -1251,9 +1251,7 @@ CROSS JOIN LATERAL (
     ) d
 ) l
 WHERE i.state NOT IN ('closed', 'merged') AND l.seq IS NOT NULL
-ORDER BY
-    CASE i.severity WHEN 'red' THEN 0 WHEN 'yellow' THEN 1 WHEN 'green' THEN 2 ELSE 3 END ASC,
-    l.oldest_at ASC
+ORDER BY op.coordinator_rank(i.severity, i.danger) ASC, l.oldest_at ASC
 `
 
 type ConsoleListUnackedEscalationsRow struct {

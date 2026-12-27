@@ -67,11 +67,16 @@ WHERE incident_id = sqlc.arg(incident_id)::uuid ORDER BY sent_at, facility_id;
 -- name: DispatchNotices :many
 SELECT kind FROM op.caller_notices WHERE incident_id = sqlc.arg(incident_id)::uuid ORDER BY created_at, kind;
 
--- Escalation keys (incident.EscalationKey): once per reason and role.
+-- Escalation keys (incident.EscalationKey): once per reason and role. A
+-- dispatch_suspended recorded before the latest suspension is left out: each
+-- suspension is told to a coordinator (op.dispatch_escalate keys it so).
 -- name: DispatchEscalations :many
 SELECT DISTINCT ('escalate:' || (payload ->> 'reason') || ':' || coalesce(payload ->> 'role', '-'))::text AS escalation
 FROM op.incident_events
-WHERE incident_id = sqlc.arg(incident_id)::uuid AND type = 'incident.escalated' ORDER BY 1;
+WHERE incident_id = sqlc.arg(incident_id)::uuid AND type = 'incident.escalated'
+  AND NOT (payload ->> 'reason' = 'dispatch_suspended'
+           AND recorded_at < coalesce((SELECT max(l.recorded_at) FROM op.dispatch_control_log l WHERE l.action = 'suspended'), '-infinity'::timestamptz))
+ORDER BY 1;
 
 -- When the incident became red (classified red, or raised to red by a merge).
 -- name: DispatchRedSince :one
