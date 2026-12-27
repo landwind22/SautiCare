@@ -25,8 +25,8 @@ Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-a
 * `SautiResponderMenuFailing`: 3 or more callbacks in 10 minutes (`sauti_ussd_menu_failures_total`) where the number could not be looked up, or a responder's menu did not open.
 * Log lines `ussd caller not looked up, or menu not opened`, with the cause.
 * Log lines `ussd intake failed` (the session correlation value only, valid within one process lifetime; never the session ID, the number or the input). Request logs carry `trace_id` / `request_id` and never a caller number.
-* `curl -s --max-time 5 127.0.0.1:9100/readyz` reports `operational_db: fail`.
-* `curl -s --max-time 5 127.0.0.1:9100/metrics` shows `sauti_ussd_callbacks_total`, `sauti_ussd_voice_fallback_total` and `sauti_http_requests_total`. Those series have no phone-number or path-token labels.
+* `curl -sS --max-time 5 127.0.0.1:9100/readyz` reports `operational_db: fail`. The address is the instance's `SAUTI_ADMIN_ADDR`; 9100 is the default.
+* `curl -sS --max-time 5 127.0.0.1:9100/metrics` shows `sauti_ussd_callbacks_total`, `sauti_ussd_voice_fallback_total` and `sauti_http_requests_total`. Those series have no phone-number or path-token labels.
 * Synthetic monitors on MTN and Airtel every 5 minutes (M7).
 
 ## Impact

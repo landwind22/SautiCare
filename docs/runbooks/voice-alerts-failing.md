@@ -35,7 +35,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 - **Without coordinator calls, escalations are only on the coordinator's list:** someone must watch it continuously until calls are restored.
 
 ## Diagnosis
-1. Does a leader hold lock 7347005? As `op_readonly`: `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347005;`
+1. Does a leader hold lock 7347005? As `op_readonly`: `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 7347005 AND objsubid = 1;`
 2. Can ARI originate? Check the Asterisk logs for the trunk in `SAUTI_ARI_DIAL` (registration, credit, the operator rejecting the caller ID).
 3. Is the coordinator line reachable? Dial the `SAUTI_COORDINATOR_DIAL` endpoint from the Asterisk CLI with a test call. The coordinator lines, the health centres' numbers and the 912 desk's must have no voicemail and no forwarding: whoever answers hears what happened and where.
 4. Do the prompts play? A missing recording plays silence. `telephony/prompts/catalogue.yaml` lists every recording the calls need. A spoken reference also needs `silence/1`, from Asterisk's own core sounds: production does not start without it.
