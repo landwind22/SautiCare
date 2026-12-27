@@ -895,7 +895,7 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 	}
 	var unrecorded error
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge" || b.calls[ch.ID] != nil {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge" || b.calls[ch.ID] != nil {
 			continue
 		}
 		st := &bridgeCall{inbound: ch.ID, lang: b.c.Language, current: lookingUp(ch.ID)}
@@ -925,12 +925,12 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		b.toCoordinator(ctx, st) // whether or not it could be recorded
 	}
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
 			continue
 		}
-		id, err := uuid.Parse(ch.For)
+		id, err := uuid.Parse(ch.Arg(1))
 		if st := b.byID[id]; err == nil && st != nil && !st.done {
-			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: []string{ch.Arg, ch.For}})
+			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: ch.Args})
 			continue
 		}
 		b.c.Log.Warn("answered party found with nobody to talk to; hung up", "channel", ch.ID)
@@ -1026,11 +1026,8 @@ func (b *Bridge) playAs(ctx context.Context, st *bridgeCall, pb string, media ..
 	if err := b.cut(octx, st); err != nil {
 		return err
 	}
-	if err := b.c.ARI.Play(octx, st.inbound, pb, media); err != nil {
-		return err
-	}
-	st.current = pb
-	return nil
+	st.current = pb // whatever Play says: its answer may be lost, and the tone still plays
+	return b.c.ARI.Play(octx, st.inbound, pb, media)
 }
 
 // cut stops what the calling party hears. A ringing tone that plays on would

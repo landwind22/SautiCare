@@ -103,7 +103,7 @@ type AlertCalls struct {
 	// lead is the leader term's context of the latest event (under run): a
 	// timer neither starts nor acts once it is cancelled, and a timer's
 	// requests run on deadlines derived from it, so losing the lock aborts
-	// them. Between the lock's loss and the term's clean-up (DisarmAll) no
+	// them. Between the lock's loss and the term's clean-up (Outbound.Forget) no
 	// old timer plays or closes a call the next leader may serve, except a
 	// request Asterisk had already received: cancellation cannot retract it.
 	lead context.Context
@@ -219,6 +219,12 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 	defer cancel()
 	switch e.Type {
 	case EventStasisStart:
+		a.mu.Lock()
+		served := a.calls[e.ChannelID] != nil
+		a.mu.Unlock()
+		if served { // Adopt found the call before its event came
+			return
+		}
 		if len(e.Args) != 2 || e.Args[0] != "alert" {
 			_ = a.c.ARI.Hangup(op, e.ChannelID)
 			return
@@ -234,18 +240,23 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 			_ = hangupFresh(op, a.c.ARI, e.ChannelID) // the store call may have used up op's deadline
 			return
 		}
-		st := &alertCall{alert: alert}
+		if e.Found {
+			a.c.Log.Warn("alert call found with nobody serving it; it begins again", "alert", alert.AlertID)
+		}
+		st := &alertCall{alert: alert, plays: firstPlay(e)}
 		a.mu.Lock()
 		a.calls[e.ChannelID] = st
 		a.mu.Unlock()
-		if err := a.c.ARI.Answer(op, e.ChannelID); err != nil {
+		// A deadline of its own, like each prompt: a slow database must not take
+		// the words away.
+		if _, err := bounded(ctx, a.c.OpTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, a.c.ARI.Answer(c, e.ChannelID) }); err != nil {
 			a.c.Log.Error("alert call not answered", "alert", alert.AlertID, "err", err) // a prompt that then cannot play is tried again
 		}
 		if alert.Settled != "" {
-			a.finish(op, e.ChannelID, st, a.resultSounds(alert, alert.Settled)...)
+			a.finish(e.ChannelID, st, a.resultSounds(alert, alert.Settled)...)
 			return
 		}
-		a.play(op, e.ChannelID, st, a.alertSounds(alert))
+		a.play(e.ChannelID, st, a.alertSounds(alert))
 	case EventDTMF:
 		a.mu.Lock()
 		st := a.calls[e.ChannelID]
@@ -292,10 +303,9 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 	}
 }
 
-// DisarmAll stops every call's no-input time; outboundTerm calls it when
-// the leader's term ends, so an old term's timer never plays or closes a
-// call the next leader may serve. The call itself stays up until it ends.
-func (a *AlertCalls) DisarmAll() {
+// forget stops every call's no-input time and leaves the calls to the next
+// leader, which finds them in Asterisk (Outbound.Adopt).
+func (a *AlertCalls) forget() {
 	a.run.Lock()
 	defer a.run.Unlock()
 	a.mu.Lock()
@@ -303,6 +313,7 @@ func (a *AlertCalls) DisarmAll() {
 	for _, st := range a.calls {
 		a.disarm(st)
 	}
+	clear(a.calls)
 }
 
 // arm starts the no-input time of a menu just heard, unless the term's
@@ -336,8 +347,6 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	if !live || st.timerGen != gen || lead.Err() != nil {
 		return
 	}
-	op, cancel := context.WithTimeout(lead, a.c.OpTimeout) // aborted if leadership is lost
-	defer cancel()
 	if st.done { // the closing prompt's end was never reported, or its hang-up was refused
 		a.end(ch, st)
 		return
@@ -345,14 +354,14 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	if st.replays == 0 {
 		st.replays++
 		if st.reasons {
-			a.play(op, ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
+			a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
 		} else {
-			a.play(op, ch, st, a.alertSounds(st.alert))
+			a.play(ch, st, a.alertSounds(st.alert))
 		}
 		return
 	}
 	a.c.Log.Warn("alert call closed after no input", "alert", st.alert.AlertID)
-	a.finish(op, ch, st, a.sound("alert-no-input-closing"))
+	a.finish(ch, st, a.sound("alert-no-input-closing"))
 }
 
 // offers reports whether the menu being heard takes digit: a reason's number
@@ -377,19 +386,19 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 		out, err := a.c.Store.AcceptAlert(ctx, st.alert.AlertID, st.alert.ResponderID)
 		if err != nil {
 			a.c.Log.Error("voice accept failed", "alert", st.alert.AlertID, "err", err)
-			a.menuAgain(ctx, ch, st)
+			a.menuAgain(ch, st)
 			return
 		}
-		a.finish(ctx, ch, st, a.resultSounds(st.alert, out.Result)...)
+		a.finish(ch, st, a.resultSounds(st.alert, out.Result)...)
 	case "2":
 		if !a.c.AskReasons {
 			a.decline(ctx, ch, st, "")
 			return
 		}
 		st.reasons = true
-		a.play(ctx, ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
+		a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
 	case "3":
-		a.play(ctx, ch, st, a.alertSounds(st.alert))
+		a.play(ch, st, a.alertSounds(st.alert))
 	}
 }
 
@@ -397,7 +406,11 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 	out, err := a.c.Store.DeclineAlert(ctx, st.alert.AlertID, st.alert.ResponderID, reason)
 	if err != nil {
 		a.c.Log.Error("voice decline failed", "alert", st.alert.AlertID, "err", err)
-		a.menuAgain(ctx, ch, st)
+		a.menuAgain(ch, st)
+		return
+	}
+	if out == dispatch.OutcomeAccepted { // accepted by code while the call was open
+		a.finish(ch, st, a.resultSounds(st.alert, dispatch.Accepted)...)
 		return
 	}
 	name := "alert-declined"
@@ -406,34 +419,28 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 	if out != dispatch.OutcomeDeclined && out != dispatch.OutcomeNoResponse {
 		name = "alert-no-longer-needed"
 	}
-	a.finish(ctx, ch, st, a.sound(name))
+	a.finish(ch, st, a.sound(name))
 }
 
 // menuAgain replays the alert after an answer the store refused: the key
 // cut the menu and stopped its wait, so without it the answered line would
 // stay open. Its end re-arms the no-input time, and the call closes as an
 // unanswered one does.
-//
-// The refused operation may have used up its deadline, so the replay runs
-// on a fresh one.
-func (a *AlertCalls) menuAgain(ctx context.Context, ch string, st *alertCall) {
+func (a *AlertCalls) menuAgain(ch string, st *alertCall) {
 	st.reasons = false
-	op, cancel := context.WithTimeout(a.lead, a.c.OpTimeout) // a fresh deadline: ctx's may be used up
-	defer cancel()
-	a.play(op, ch, st, a.alertSounds(st.alert))
+	a.play(ch, st, a.alertSounds(st.alert))
 }
 
 // finish plays the result and hangs up once it has been heard
 // (PlaybackFinished); a result that cannot be played ends the call at once.
-func (a *AlertCalls) finish(ctx context.Context, ch string, st *alertCall, sounds ...string) {
+func (a *AlertCalls) finish(ch string, st *alertCall, sounds ...string) {
 	st.done = true
-	st.plays++
-	pb := fmt.Sprintf("%s-a%d", ch, st.plays)
-	if err := a.c.ARI.Play(ctx, ch, pb, sounds); err != nil {
+	pb, err := a.say(ch, st, sounds)
+	if err != nil {
 		a.end(ch, st)
 		return
 	}
-	st.hangupOn, st.current = pb, pb
+	st.hangupOn = pb
 	a.arm(ch, st, a.c.PromptMax+a.c.NoInput) // the hang-up happens even if the end event is lost
 }
 
@@ -494,18 +501,26 @@ func (a *AlertCalls) whereToGo(f dispatch.MessageFacts) []string {
 	return append(spokenNumber(f.Reference.Spoken()), spokenPlace(a.c.Language, a.c.Gazetteer, f)...)
 }
 
+// say starts a prompt, on a deadline of its own: the operation before it may
+// have used up the event's. The prompt is the current one whatever Play says:
+// its answer may be lost, and Asterisk still plays it.
+func (a *AlertCalls) say(ch string, st *alertCall, sounds []string) (string, error) {
+	op, cancel := context.WithTimeout(a.lead, a.c.OpTimeout) // aborted if leadership is lost
+	defer cancel()
+	st.plays++
+	st.current = fmt.Sprintf("%s-a%d", ch, st.plays)
+	return st.current, a.c.ARI.Play(op, ch, st.current, sounds)
+}
+
 // play plays a menu. One that cannot start sends no end event to arm the
 // no-input time, so it is armed here: the menu is tried again, then the call
 // closes, and an answered line is never left open.
-func (a *AlertCalls) play(ctx context.Context, ch string, st *alertCall, sounds []string) {
-	st.plays++
-	pb := fmt.Sprintf("%s-a%d", ch, st.plays)
-	if err := a.c.ARI.Play(ctx, ch, pb, sounds); err != nil {
+func (a *AlertCalls) play(ch string, st *alertCall, sounds []string) {
+	if _, err := a.say(ch, st, sounds); err != nil {
 		a.c.Log.Error("alert call prompt not played", "alert", st.alert.AlertID, "err", err)
 		a.arm(ch, st, a.c.NoInput)
 		return
 	}
-	st.current = pb
 	// A fallback longer than any recording, in case the prompt's end event
 	// is lost (the stream reconnecting); its start and each next recording
 	// re-arm it, and its end replaces it with the no-input time.

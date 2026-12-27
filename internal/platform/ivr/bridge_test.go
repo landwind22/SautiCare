@@ -48,6 +48,7 @@ type bridgeARI struct {
 	down      bool              // Asterisk answers no hand-over and no hang-up
 	deaf      bool              // Asterisk answers no hand-over
 	tones     map[string]string // channel → the ringing tone playing on it
+	loseTones bool              // Asterisk plays a ringing tone, but its answer is lost
 	failStops int               // how many requests to stop a playback fail first
 	mute      bool              // Asterisk hands over, but its answer is lost
 	onList    func()            // what happens once the live bridges have been read
@@ -143,6 +144,9 @@ func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) erro
 	a.pbs[ch] = append(a.pbs[ch], pb)
 	if slices.Contains(sounds, ari.RingbackTone) {
 		a.tones[ch] = pb
+		if a.loseTones {
+			return context.DeadlineExceeded
+		}
 	}
 	return nil
 }

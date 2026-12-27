@@ -25,13 +25,13 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
 	talking, ringing := uuid.NewV7(), uuid.NewV7()
 	a.channels = []ari.Channel{
-		{ID: "asked", App: "sauti-alerts", Arg: "bridge"},
-		{ID: "waiting", App: "sauti-alerts", Arg: "bridge"},
-		{ID: "talking", App: "sauti-alerts", Arg: "bridge"},
-		{ID: "leg-of-talking", App: "sauti-alerts", Arg: "bridge-leg"},
-		{ID: "an-alert", App: "sauti-alerts", Arg: "alert"},
-		{ID: "a-report", App: "sauti-ivr", Arg: "sauti-bridge"},
-		{ID: "somebody-elses-bridge", App: "another-app", Arg: "bridge"},
+		{ID: "asked", App: "sauti-alerts", Args: []string{"bridge"}},
+		{ID: "waiting", App: "sauti-alerts", Args: []string{"bridge"}},
+		{ID: "talking", App: "sauti-alerts", Args: []string{"bridge"}},
+		{ID: "leg-of-talking", App: "sauti-alerts", Args: []string{"bridge-leg"}},
+		{ID: "an-alert", App: "sauti-alerts", Args: []string{"alert"}},
+		{ID: "a-report", App: "sauti-ivr", Args: []string{"sauti-bridge"}},
+		{ID: "somebody-elses-bridge", App: "another-app", Args: []string{"bridge"}},
 		{ID: "with-a-coordinator"},
 	}
 	a.bridged = map[string][]string{
@@ -85,7 +85,7 @@ func TestACallerWhoHearsRingingIsReallyHandedOver(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				a.channels, a.failStops = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}, fails
+				a.channels, a.failStops = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}, fails
 				if err := next.Adopt(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -102,11 +102,26 @@ func TestACallerWhoHearsRingingIsReallyHandedOver(t *testing.T) {
 // The same while the caller's number was being looked up: no call is placed yet.
 func TestACallerLeftDuringTheLookUpIsReallyHandedOver(t *testing.T) {
 	b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
-	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 	a.tones["in-1"] = lookingUp("in-1")
 	if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.moved(), []string{"in-1→" + FallbackContext}) {
 		t.Fatalf("handed over %v (%v)", a.moved(), err)
 	}
+}
+
+// Asterisk plays the ringing tone, but its answer is lost. The tone has no end,
+// so it is stopped all the same before anything else is asked of the call.
+func TestAToneWhoseAnswerWasLostIsStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		a.loseTones = true
+		dialIn(b, "in-1", callerNum)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if want := []string{"in-1→" + FallbackContext}; !slices.Equal(a.moved(), want) || a.tones["in-1"] != "" {
+			t.Fatalf("handed over %v, want %v; the tone %q still plays", a.moved(), want, a.tones["in-1"])
+		}
+	})
 }
 
 // A ringing tone that Asterisk does not stop would hold up the question, the
@@ -137,7 +152,7 @@ func TestATonePlayingOnStillEndsAtACoordinator(t *testing.T) {
 func TestATonePlayingOverAConversationIsStoppedInTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
-		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}, {ID: "leg-1", App: "sauti-alerts", Arg: "bridge-leg", Up: true}}
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}, {ID: "leg-1", App: "sauti-alerts", Args: []string{"bridge-leg"}, Up: true}}
 		a.bridged = map[string][]string{bridgePrefix + uuid.NewV7().String(): {"in-1", "leg-1"}}
 		a.tones["in-1"], a.failStops = ringing("in-1"), 2
 		if err := b.Adopt(t.Context()); err != nil {
@@ -165,7 +180,7 @@ func TestAnIncidentIsEscalatedAfterItsCallerWasHandedOver(t *testing.T) {
 				st := &bridgeStore{failReads: st.failReads, failRaises: st.failRaises, placed: map[uuid.UUID]uuid.UUID{id: inc}}
 				b, a, _ := bridgeRig(t, st, 30*time.Second)
 				bridge := bridgePrefix + id.String()
-				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 				a.bridged = map[string][]string{bridge: {"in-1"}}
 				if err := b.Adopt(t.Context()); err == nil || !slices.Equal(a.moved(), []string{"in-1→" + FallbackContext}) || len(a.destroyed) != 0 {
 					t.Fatalf("%v: handed over %v, destroyed %v", err, a.moved(), a.destroyed)
@@ -210,7 +225,7 @@ func TestACallThatEndedWhileNobodyLedIsNotEscalated(t *testing.T) {
 func TestACallFoundBeforeItsEventIsServedOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
-		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 		a.deaf = true
 		if err := b.Adopt(t.Context()); err != nil {
 			t.Fatal(err)
@@ -241,7 +256,7 @@ func TestAnAnswerAtTheEndOfTheTermIsLeftToTheNextLeader(t *testing.T) {
 	if len(a.hungUp) != 0 {
 		t.Fatalf("hung up %v", a.hungUp)
 	}
-	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 	if err := b.Adopt(term); err == nil || len(a.moved()) != 0 {
 		t.Fatalf("a leader whose term has ended handed over %v (%v)", a.moved(), err)
 	}
@@ -255,7 +270,7 @@ func TestAReconnectionLeavesTheCallsBeingServed(t *testing.T) {
 		byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT), target("1234567895", responder.RoleVHT)}}}
 	b, a, _ := bridgeRig(t, st, 30*time.Second)
 	dialIn(b, "in-1", responderNum)
-	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge"}}
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}}}
 	if err := b.Adopt(context.Background()); err != nil || len(a.continued) != 0 {
 		t.Fatalf("a call being served was handed over: %v %v", a.continued, err)
 	}
@@ -271,7 +286,7 @@ func TestAnOldLeaderNeverHangsUpACallTheNextOneServes(t *testing.T) {
 			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
 		old, a, _ := bridgeRig(t, st, 30*time.Second)
 		dialIn(old, "in-1", responderNum)
-		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 		next, err := NewBridge(old.c)
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +371,7 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 					f(a)
 				}
 				a.deaf = true
-				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 				a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1"}}
 				if err := b.Adopt(t.Context()); err != nil {
 					t.Fatal(err)
@@ -393,7 +408,7 @@ func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
 		st := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {inc}}}
 		b, a, _ := bridgeRig(t, st, 30*time.Second)
 		a.deaf, a.failDial = true, true
-		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 		dialIn(b, "in-1", callerNum)
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -408,8 +423,8 @@ func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
 func TestAChannelThatEndsDuringTheAdoptionIsNotThere(t *testing.T) {
 	b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
 	id := uuid.NewV7()
-	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true},
-		{ID: "leg-1", App: "sauti-alerts", Arg: "bridge-leg", For: id.String(), Up: true}}
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true},
+		{ID: "leg-1", App: "sauti-alerts", Args: []string{"bridge-leg", id.String()}, Up: true}}
 	a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1", "leg-1"}}
 	a.onList = func() {
 		b.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "leg-1"})
@@ -426,7 +441,7 @@ func TestTheAnswerIsLoggedBeforeTheEnd(t *testing.T) {
 		st := &bridgeStore{failAnswers: failures}
 		b, a, _ := bridgeRig(t, st, 30*time.Second)
 		id := uuid.NewV7()
-		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 		a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1", "leg-1"}}
 		if err := b.Adopt(t.Context()); err != nil || st.answered != 1-failures {
 			t.Fatalf("%d answers logged at the adoption (%v)", st.answered, err)
@@ -443,12 +458,12 @@ func TestTheAnswerIsLoggedBeforeTheEnd(t *testing.T) {
 // hung up, whether or not the caller is still there.
 func TestAnAnswerThatNobodyHeardIsFound(t *testing.T) {
 	leg := func(id uuid.UUID) ari.Channel {
-		return ari.Channel{ID: "leg-1", App: "sauti-alerts", Arg: "bridge-leg", For: id.String(), Up: true}
+		return ari.Channel{ID: "leg-1", App: "sauti-alerts", Args: []string{"bridge-leg", id.String()}, Up: true}
 	}
 	t.Run("the caller waits, and nobody serves the call", func(t *testing.T) {
 		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
 		id := uuid.NewV7()
-		a.channels = []ari.Channel{leg(id), {ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.channels = []ari.Channel{leg(id), {ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
 		a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1"}}
 		if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.moved(), []string{"in-1→sauti-ivr-fallback"}) || !slices.Equal(a.hungUp, []string{"leg-1"}) {
 			t.Fatalf("handed over %v, hung up %v (%v)", a.moved(), a.hungUp, err)
@@ -497,7 +512,7 @@ func TestAnAnswerThatNobodyHeardIsFound(t *testing.T) {
 func TestAdoptionIsTriedAgainUntilAsteriskAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
-		a.channels = []ari.Channel{{ID: "asked", App: "sauti-alerts", Arg: "bridge"}}
+		a.channels = []ari.Channel{{ID: "asked", App: "sauti-alerts", Args: []string{"bridge"}}}
 		a.failLists = 2
 		done := make(chan error, 1)
 		go func() { done <- b.AdoptLost(t.Context()) }()

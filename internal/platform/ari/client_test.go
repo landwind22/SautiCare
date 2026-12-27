@@ -291,7 +291,7 @@ func TestClientListsChannelsWithTheirApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr", Arg: "sauti-bridge"}}) {
+	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr", Args: []string{"sauti-bridge"}}}) {
 		t.Fatalf("channels %+v", got)
 	}
 }
@@ -443,7 +443,7 @@ func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.ListChannels(t.Context())
-	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge-leg", For: "the-call", Up: true}) {
+	if err != nil || len(got) != calls || !reflect.DeepEqual(got[calls-1], Channel{ID: "c-1999", App: "sauti-alerts", Args: []string{"bridge-leg", "the-call"}, Up: true}) {
 		t.Fatalf("%d channels, %v", len(got), err)
 	}
 	// An answer about one thing keeps its small bound, and says so.
