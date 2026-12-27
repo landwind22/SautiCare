@@ -54,10 +54,16 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 // event stream itself waits for it.
 const laneDepth = 1024
 
+// keyGrace is how long after the end of a term a key that somebody pressed
+// before it may still take to be recorded.
+const keyGrace = 2 * time.Second
+
 // Lanes returns a Handle that gives each kind of call its own queue, so that a
 // slow database or Asterisk request for one kind (up to its own deadline)
 // never holds back another: a coordinator's key is heard while a bridge call is
-// being looked up. One kind's events stay in order. wait ends the lanes once
+// being looked up. One kind's events stay in order. Those still queued when the
+// term ends are the next leader's, except a key: the person who pressed it will
+// not press it again, and a health centre is called only once. wait ends the lanes once
 // the stream has: it returns when the event each is on is done.
 func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 	return lanesOf(ctx, o.route)
@@ -66,6 +72,8 @@ func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
 	lanes := map[outboundHandler]chan Event{}
 	var running sync.WaitGroup
+	keys, over := context.WithCancel(context.WithoutCancel(ctx))
+	context.AfterFunc(ctx, func() { time.AfterFunc(keyGrace, over) })
 	return func(e Event) {
 			for _, h := range route(e) {
 				lane := lanes[h]
@@ -74,7 +82,10 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					lanes[h] = lane
 					running.Go(func() {
 						for e := range lane {
-							if ctx.Err() == nil { // the next leader owns the calls from then on
+							switch {
+							case e.Type == EventDTMF:
+								h.Handle(keys, e)
+							case ctx.Err() == nil:
 								h.Handle(ctx, e)
 							}
 						}
@@ -87,6 +98,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 				close(lane)
 			}
 			running.Wait()
+			over()
 		}
 }
 

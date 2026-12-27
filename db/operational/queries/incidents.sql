@@ -186,10 +186,11 @@ JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = sqlc.arg(call_id)::text
 LIMIT 1;
 
--- name: BridgeCallIncident :many
+-- name: BridgeCallLeft :many
 -- The incident of a bridge call, or its survivor: ivr-controller escalates a
 -- call that an earlier leader left behind (op_ivr). None once it has closed.
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.bridge_calls b
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting
+FROM op.bridge_calls b
 JOIN op.incidents i ON i.id = b.incident_id
 WHERE b.id = sqlc.arg(id)::uuid AND i.state <> 'closed';
 
