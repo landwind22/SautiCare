@@ -28,7 +28,7 @@ The toll-free line is answered by Asterisk, which hands each call to the `sauti-
 - `SautiIVRHandoverUnrecorded`: for 1 minute the escalation of a hand-over has not been stored (`sauti_ivr_handovers_unrecorded`). **Do not restart ivr-controller while this fires:** it holds the only copy, and tries again every 5 seconds. Restore the database first. If the process has already stopped, see "A lost hand-over escalation" below.
 - `SautiAsteriskUnsupported`: Asterisk is not a 22 release from 22.10.1 on (`sauti_ivr_asterisk_unsupported`; log line `Asterisk is not a release that Sauti supports`, with the version), or it did not tell its version 5 times in a row (log line `Asterisk does not tell its version`, with the cause). See "An unsupported Asterisk" below.
 - The synthetic monitor's IVR call fails, or reaches the coordinator line instead of the language prompt (M7).
-- `curl -s 127.0.0.1:9101/readyz` is not `ok`. `ari_events` fails while the WebSocket to Asterisk is down, and within about 15 seconds after the Asterisk host is lost ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)); `operational_db` fails while the database is unreachable.
+- `curl -s --max-time 5 127.0.0.1:9101/readyz` is not `ok`. `ari_events` fails while the WebSocket to Asterisk is down, and within about 15 seconds after the Asterisk host is lost ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)); `operational_db` fails while the database is unreachable.
 - Log lines `ivr call handed to the coordinator fallback` (one per call handed over), `ivr hand-over to the fallback failed; hanging up`, `ivr answer failed`, `ivr intake failed`, `ivr play failed`, `ivr prompt failed to play`, `ivr call found without a worker; handing over`, `ivr hand-over reference not set`, `ivr hand-over escalation failed; retrying`, `ivr hand-over escalation lost`, `ivr re-adoption failed; trying again`. These lines carry the channel ID and never a number.
 - `SautiVoiceLookupFailing`: 3 or more failed lookups in 10 minutes (`sauti_ivr_lookup_failures_total`; log line `ivr caller not looked up; asking the emergency questions`, with the cause). Reports go on as normal. Callers with a helper on the way are not offered the connection. Treat it as a slow or failing database.
 - `sauti_ivr_dropped_at_door_total` counts calls that ended, or went to a coordinator, while the caller was offered the choice. They opened no report of their own.
@@ -42,8 +42,8 @@ Also stopped: coordinator escalation calls, responder voice alerts (SMS still go
 
 ## Diagnosis
 1. Process: `systemctl status ivr-controller` (Quadlet unit, P0).
-2. Readiness: `curl -s 127.0.0.1:9101/readyz` names the failing check (`operational_db` or `ari_events`).
-3. ARI: `curl -s -u sauti:<password> http://127.0.0.1:8088/ari/asterisk/info`, run on the Asterisk host. A 401 means the credential is out of sync with OpenBao.
+2. Readiness: `curl -s --max-time 5 127.0.0.1:9101/readyz` names the failing check (`operational_db` or `ari_events`).
+3. ARI: `curl -s --max-time 5 -u sauti:<password> http://127.0.0.1:8088/ari/asterisk/info`, run on the Asterisk host. A 401 means the credential is out of sync with OpenBao.
 4. Dialplan: `asterisk -rx "dialplan show sauti-ivr-fallback"` shows the fallback; `asterisk -rx "dialplan show globals"` shows `SAUTI_COORDINATOR_DIAL` (it must not be the placeholder in production).
 5. Start-up refusals: a triage bundle, gazetteer or screen check failing is the same as for intake-gw (runbooks `triage-rule-error.md` and `gazetteer-update.md`).
 

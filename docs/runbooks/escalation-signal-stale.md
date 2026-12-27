@@ -29,8 +29,8 @@ If every intake-gw is down, USSD intake is down as well ([intake-gateway-errors.
 ## Diagnosis
 1. First, list the escalations on Sauti's servers, as `op_readonly`, and hand every line to the coordinator on duty (Mitigation step 1): `sautictl escalations --dsn "$SAUTI_DSN"`.
 2. Check the processes on both sites: `systemctl status sauti-intake-gw@*`.
-3. Check readiness on each host: `curl -s 127.0.0.1:9100/readyz`. `operational_db: fail` means the database is unreachable.
-4. Find the leader. On each host, run `curl -s 127.0.0.1:9100/metrics | grep -E '^sauti_escalation'`: one host shows `sauti_escalation_gauges_leader 1`. Then, as `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347003;`
+3. Check readiness on each host: `curl -s --max-time 5 127.0.0.1:9100/readyz`. No answer within 5 seconds can mean that the process is frozen. `operational_db: fail` means the database is unreachable.
+4. Find the leader. On each host, run `curl -s --max-time 5 127.0.0.1:9100/metrics | grep -E '^sauti_escalation'`: one host shows `sauti_escalation_gauges_leader 1`. Then, as `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347003;`
 5. Read the latest errors: `journalctl -u sauti-intake-gw@* --since -15min | grep -E 'escalation gauges not updated|abandonment sweep failed|dispatch watchdog failed|stopped'`.
 6. If an instance is up and shows `sauti_escalation_gauges_leader 1`, Prometheus cannot scrape it. Check `up{job="intake-gw"}` in Prometheus.
 
