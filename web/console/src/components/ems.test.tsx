@@ -205,6 +205,15 @@ it("says that an answer from before the link started would not show", async () =
   expect(text().split("would not show here")).toHaveLength(2); // once
 });
 
+it("does not say so for a request that was published after the link started", async () => {
+  const late = { ...shared, requestedAt: ago(MIN) };
+  mocks.getEMSLink.mockResolvedValue(link({ keptSince: ago(3 * MIN), incidents: [late] }));
+  const incident = { ...red(1, { ambulanceAskedAt: ago(10 * MIN) }), t2: ago(MIN) };
+  const text = await show({ incidents: [incident] });
+  expect(text()).toContain("No answer yet");
+  expect(text()).not.toContain("would not show here");
+});
+
 it("shows what 912 decided and where its unit is, with an open request first", async () => {
   mocks.getEMSLink.mockResolvedValue(
     link({

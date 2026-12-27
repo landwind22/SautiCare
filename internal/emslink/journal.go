@@ -38,7 +38,8 @@ type Journal struct {
 	received map[receivedKey][sha256.Size]byte
 	order    []Message
 	readTo   int                // 912 has all that is before this place in out
-	taken    map[uuid.UUID]bool // the messages that 912's own address took
+	givenTo  int                // 912 was given all that is before this place
+	taken    map[uuid.UUID]bool // the messages that 912's own address took, or false if it did not answer
 }
 
 // receivedKey keeps the message IDs of two partners apart.
@@ -262,23 +263,35 @@ func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
 	return Receipt{Request: RequestOpen}, nil
 }
 
-// ReadBy912 notes that 912 asked for what follows cursor. It got that cursor
-// with the messages before it, so it has them. Giving out a page proves nothing.
-func (j *Journal) ReadBy912(cursor string) {
+// ReadBy912 notes that 912 asked for what follows after, and was given all up to
+// next. It got after with the messages before it, so it has those. The page that
+// it is given now may still be lost.
+func (j *Journal) ReadBy912(after, next string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ready()
-	if pos, err := j.position(cursor); err == nil {
+	if pos, err := j.position(after); err == nil {
 		j.readTo = max(j.readTo, pos)
+	}
+	if pos, err := j.position(next); err == nil {
+		j.givenTo = max(j.givenTo, pos)
 	}
 }
 
-// TakenBy912 notes that 912's own address took a message.
-func (j *Journal) TakenBy912(id uuid.UUID) {
+// PushedTo912 notes how sending a message to 912's own address went. An address
+// that cannot be reached has nothing, and changes nothing about an earlier try.
+func (j *Journal) PushedTo912(id uuid.UUID, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ready()
-	j.taken[id] = true
+	switch {
+	case err == nil:
+		j.taken[id] = true
+	case errors.Is(err, ErrUnanswered):
+		j.taken[id] = false
+	case errors.Is(err, ErrRefused):
+		delete(j.taken, id)
+	}
 }
 
 // Received lists what partners sent, in the order of arrival.
@@ -294,9 +307,11 @@ type Thread struct {
 	Reference   incident.Reference `json:"reference"`
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
 	RequestedAt *time.Time         `json:"requested_at,omitzero"`
-	// Received reports whether 912 has the request. Sauti may have published it
-	// and 912 not read it, not taken it, or refused it.
+	// Received reports whether 912 has shown that it has the request. Given
+	// reports whether it may have it: Sauti handed the request out. Without
+	// Given, 912 does not have it.
 	Received bool `json:"received,omitzero"`
+	Given    bool `json:"given,omitzero"`
 	// Answered reports whether 912 has said anything about RequestID. Answers may
 	// not show it: a unit can have newer news about something else.
 	Answered bool      `json:"answered,omitzero"`
@@ -382,9 +397,12 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		switch {
 		case m.AmbulanceRequest != nil:
 			id, when := m.AmbulanceRequest.RequestID, m.OccurredAt
-			out[i].RequestID, out[i].RequestedAt, out[i].Received = &id, &when, n < j.readTo || j.taken[m.ID]
+			taken, tried := j.taken[m.ID]
+			out[i].RequestID, out[i].RequestedAt = &id, &when
+			out[i].Received, out[i].Given = n < j.readTo || taken, n < max(j.readTo, j.givenTo) || tried
 		case m.Withdrawal != nil:
-			out[i].RequestID, out[i].RequestedAt, out[i].Received = nil, nil, false
+			out[i].RequestID, out[i].RequestedAt = nil, nil
+			out[i].Received, out[i].Given = false, false
 		}
 	}
 	more = max(0, len(out)-maxThreads)
@@ -405,7 +423,7 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		if a := m.Ambulance; a != nil {
 			p.unit, p.earlier = a.Unit, a.RequestID != nil && !out[i].stands(m)
 			if out[i].stands(m) { // who answers a request has it
-				out[i].Answered, out[i].Received = true, true
+				out[i].Answered, out[i].Received, out[i].Given = true, true, true
 			}
 		}
 		if n, ok := newest[p]; !ok {

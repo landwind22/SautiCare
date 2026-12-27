@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,7 +220,7 @@ func TestTheEndOfAnEmergencyTakesTheRequestBack(t *testing.T) {
 	}
 }
 
-// Only 912 can show that 912 has a request. A facility reads the same feed.
+// Only 912 can show that 912 has a request. A facility reads from the same address.
 func TestARequestReachesOnly912(t *testing.T) {
 	places := testPlaces(t)
 	c, err := newCerts()
@@ -240,10 +241,10 @@ func TestARequestReachesOnly912(t *testing.T) {
 	for _, x := range []struct {
 		who  string
 		cert emshttp.TestCert
-		want bool
-	}{{"the facility", c.facility, false}, {"912", c.desk, true}} {
+		want []bool // given and received, after each of two requests
+	}{{"the facility", c.facility, []bool{false, false, false, false}}, {"912", c.desk, []bool{true, false, true, true}}} {
 		client := egress.NewClientWithTransport([]string{"127.0.0.1"}, 5*time.Second, &http.Transport{TLSClientConfig: c.client(x.cert)})
-		next := ""
+		next, got := "", []bool(nil)
 		for range 2 { // the second request proves that the first page arrived
 			var page emslink.Page
 			res, err := client.Get(l.url + "?after=" + next)
@@ -252,16 +253,48 @@ func TestARequestReachesOnly912(t *testing.T) {
 			}
 			err = json.UnmarshalRead(res.Body, &page)
 			_ = res.Body.Close()
-			if threads, _ := conf.journal.Threads(); err != nil || len(threads) != 1 || threads[0].RequestID == nil || (next == "" && threads[0].Received) {
+			threads, _ := conf.journal.Threads()
+			if err != nil || len(threads) != 1 || threads[0].RequestID == nil {
 				t.Fatalf("%s: %v, %+v", x.who, err, threads)
 			}
-			next = page.Next
+			next, got = page.Next, append(got, threads[0].Given, threads[0].Received)
 		}
-		if threads, _ := conf.journal.Threads(); threads[0].Received != x.want {
-			t.Errorf("after %s has read it all: received %v, want %v", x.who, !x.want, x.want)
+		if !slices.Equal(got, x.want) {
+			t.Errorf("while %s reads: given and received are %v, want %v", x.who, got, x.want)
 		}
 	}
 }
+
+// What a push says about a request reaches the journal, also when it fails.
+func TestAPushIsNotedAsItWent(t *testing.T) {
+	p := &player{places: testPlaces(t), journal: &emslink.Journal{}, pace: 1}
+	at := time.Now().Add(-2 * time.Hour)
+	if err := errors.Join(p.begin(at), p.publish(at.Add(12*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	page, err := p.journal.After(t.Context(), emslink.EMS912().Reads, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := page.Messages[len(page.Messages)-1]
+	var taken atomic.Int64
+	for _, x := range []struct {
+		err             error
+		given, received bool
+	}{{errors.New("down"), false, false}, {emslink.ErrUnanswered, true, false}, {nil, true, true}} {
+		n := noting{sendFunc(func(context.Context, emslink.Message) error { return x.err }), p.journal, &taken}
+		if err := n.Send(t.Context(), ask); !errors.Is(err, x.err) || (taken.Load() != 0) != (x.err == nil) {
+			t.Errorf("%v: err = %v, last taken %d", x.err, err, taken.Load())
+		}
+		if threads, _ := p.journal.Threads(); threads[0].Given != x.given || threads[0].Received != x.received {
+			t.Errorf("%v: given %v and received %v, want %v and %v", x.err, threads[0].Given, threads[0].Received, x.given, x.received)
+		}
+	}
+}
+
+type sendFunc func(context.Context, emslink.Message) error
+
+func (f sendFunc) Send(ctx context.Context, m emslink.Message) error { return f(ctx, m) }
 
 // With the values that a partner gets without any option.
 func TestTheSandboxPlaysAMergeByDefault(t *testing.T) {

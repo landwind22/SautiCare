@@ -63,4 +63,7 @@ var (
 	ErrHandoverWithdrawn = errors.New("emslink: the handover was withdrawn")
 	// ErrRefused reports a message that the partner will not accept if it is sent again.
 	ErrRefused = errors.New("emslink: the partner refused the message")
+	// ErrUnanswered reports a message that went out to the partner without an
+	// answer. The partner may have it.
+	ErrUnanswered = errors.New("emslink: the partner did not answer")
 )

@@ -56,7 +56,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
   const delivery = requestDelivery(incident.ems, link, thread);
   const { seen, decision, units, answered, isEarlier } = readAnswers(incident.ems, thread);
   const note = (a: EMSAnswer) => (isEarlier(a) ? ", for an earlier request" : "");
-  const askedMs = tsToDate(incident.ems?.ambulanceAskedAt)?.getTime() ?? 0;
+  const requestedMs = tsToDate(thread?.requestedAt)?.getTime() ?? 0;
   const keptMs = tsToDate(link.data?.keptSince)?.getTime() ?? 0;
   const noAnswer = delivery === "delivered" && !answered;
   // 912 cannot have answered before Sauti knew that the incident is severe.
@@ -109,7 +109,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
           <Badge tone="yellow">
             {state === "old" ? "No answer when last read" : "No answer yet"}
           </Badge>
-          {askedMs < keptMs ? lost : null}
+          {requestedMs < keptMs ? lost : null}
         </li>
       ) : null}
       {seen ? (
@@ -127,7 +127,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
           {state === "old"
             ? "When last read, 912 had not confirmed that it had seen this incident."
             : "912 has not confirmed that it has seen this incident."}
-          {sharedMs < keptMs && !(noAnswer && askedMs < keptMs) ? lost : null}
+          {sharedMs < keptMs && !(noAnswer && requestedMs < keptMs) ? lost : null}
         </li>
       ) : null}
     </ul>

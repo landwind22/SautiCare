@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; superseded in part by ADR-0065 (2026-12-27)
 date: 2026-12-27
 decision-makers: Sauti engineering (repository owner)
 consulted: ADR-0051; ADR-0056; ADR-0061; ADR-0062; ADR-0063

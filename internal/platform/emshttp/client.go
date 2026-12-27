@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"time"
@@ -57,18 +59,25 @@ func refusesOne(status int) bool {
 // Send implements emslink.Sender. Any 2xx means that the partner holds the
 // message. An answer about this one message is an emslink.ErrRefused, so that
 // it does not hold up the next emergency. Everything else is about the link or
-// the partner's access: it is temporary, and the same message is sent again.
+// the partner's access: it is temporary, and the same message is sent again. It
+// is an emslink.ErrUnanswered if the partner was reached and may have the message.
 func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 	data, err := emslink.Encode(m)
 	if err != nil {
 		return fmt.Errorf("%w: %w", emslink.ErrRefused, err)
 	}
+	reached := false
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { reached = true }})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
+	// A TLS alert is an answer: the partner turned our certificate down.
+	if alert, ok := errors.AsType[*net.OpError](err); err != nil && reached && (!ok || alert.Op != "remote error") {
+		return fmt.Errorf("%w: %w", emslink.ErrUnanswered, err)
+	}
 	if err != nil {
 		return fmt.Errorf("emshttp: sending: %w", err)
 	}

@@ -193,7 +193,7 @@ func TestEachPartnerReadsOnlyItsOwnMessages(t *testing.T) {
 func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 	r := newRig(t)
 	var read []string // by whom, up to where
-	r.api.ReadTo = func(partner, cursor string) { read = append(read, partner+" "+cursor) }
+	r.api.Read = func(partner, after, next string) { read = append(read, partner+" "+after+" "+next) }
 	var want []string
 	var ids []uuid.UUID
 	cursor := ""
@@ -202,6 +202,7 @@ func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 		if a.Status != 200 {
 			t.Fatal(a.raw)
 		}
+		want = append(want, emslink.EMS912().ID+" "+cursor+" "+a.Next)
 		if len(a.Messages) == 0 {
 			break
 		}
@@ -209,7 +210,6 @@ func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 			ids = append(ids, m.ID)
 		}
 		cursor = a.Next
-		want = append(want, emslink.EMS912().ID+" "+cursor)
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, id := range ids {
@@ -223,7 +223,7 @@ func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 			t.Errorf("%s: %d %s", query, a.Status, a.raw)
 		}
 	}
-	// A partner has a page once it asks for the next one, and no wrong cursor proves that.
+	// What it asked after shows what it has, and no wrong cursor does.
 	if len(want) < 2 || !slices.Equal(read, want) {
 		t.Errorf("the partner is noted to have read to %q, want %q", read, want)
 	}
@@ -316,7 +316,11 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	status := 0
 	redirected := false
 	mux := http.NewServeMux()
-	mux.HandleFunc("/in", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/in", func(w http.ResponseWriter, r *http.Request) {
+		if status == 0 { // it reads the message, and its answer is lost
+			_, _ = io.Copy(io.Discard, r.Body)
+			panic(http.ErrAbortHandler)
+		}
 		w.Header().Set("Location", "/elsewhere")
 		w.WriteHeader(status)
 	})
@@ -328,7 +332,7 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	defer partner.Close()
 	c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(cert.TLS.Leaf)))
 	m := r.message(emslink.IncidentAcknowledged)
-	for code, want := range map[int]string{200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
+	for code, want := range map[int]string{0: "unanswered", 200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
 		413: "refused", 415: "refused", 422: "refused", 307: "later", 401: "later", 403: "later", 405: "later", 408: "later", 429: "later", 500: "later", 503: "later"} {
 		status = code
 		err := c.Send(t.Context(), m)
@@ -337,6 +341,8 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 			got = "done"
 		} else if errors.Is(err, emslink.ErrRefused) {
 			got = "refused"
+		} else if errors.Is(err, emslink.ErrUnanswered) {
+			got = "unanswered"
 		}
 		if got != want {
 			t.Errorf("%d: %s, want %s (%v)", code, got, want, err)
@@ -345,9 +351,18 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	if redirected {
 		t.Error("the client followed a redirect with an incident in its body")
 	}
+	// With TLS 1.3 the partner turns our certificate down after the connection looks open.
+	status = 200
+	stranger := must[TestCert](t)(must[*TestCA](t)(NewTestCA()).Issue("sauti"))
+	for range 20 {
+		c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(stranger.TLS), Pin(cert.TLS.Leaf)))
+		if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUnanswered) {
+			t.Fatalf("a certificate that the partner turns down: err = %v, want a temporary failure, and no doubt that it has nothing", err)
+		}
+	}
 	partner.Close()
-	if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) {
-		t.Errorf("a partner that is down: err = %v, want a temporary failure", err)
+	if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUnanswered) {
+		t.Errorf("a partner that is down: err = %v, want a temporary failure, and no doubt that it has nothing", err)
 	}
 }
 

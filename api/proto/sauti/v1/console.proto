@@ -290,9 +290,11 @@ message EMSIncident {
   int32 more_units = 5;
   // Whether 912 has said anything about this request, also if no answer above shows it.
   bool answered = 6;
-  // Whether 912 has this request. False when Sauti has published it, and 912 has
-  // not read it, not taken it, or refused it.
+  // Whether 912 has shown that it has this request.
   bool received = 7;
+  // Whether 912 may have this request: Sauti handed it out. When false, Sauti has
+  // published it, and 912 has not asked for it, could not be reached, or refused it.
+  bool given = 8;
 }
 
 // GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.

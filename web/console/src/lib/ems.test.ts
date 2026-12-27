@@ -87,6 +87,7 @@ describe("whether 912 has the request", () => {
     requestId?: string;
     requestedAt?: ReturnType<typeof ago>;
     received?: boolean;
+    given?: boolean;
   }) => create(EMSIncidentSchema, { reference: "r", received: true, ...r });
   const justNow = ago(12_000);
   const thread = has({ requestId: "q", requestedAt: ago(MIN) });
@@ -109,6 +110,42 @@ describe("whether 912 has the request", () => {
       current,
       has({ requestId: "q", requestedAt: justNow, received: false }),
       "on_its_way",
+    ],
+    [
+      "it went out, and nothing shows that it arrived",
+      asked,
+      current,
+      { ...thread, received: false, given: true },
+      "unknown",
+    ],
+    [
+      "it went out a moment ago",
+      record({ ambulanceAskedAt: justNow }),
+      current,
+      has({ requestId: "q", requestedAt: justNow, received: false, given: true }),
+      "on_its_way",
+    ],
+    [
+      "the feed stopped after it, which keeps nobody from reading it",
+      record({ ambulanceAskedAt: ago(MIN) }),
+      readLink(linkData({ feedReadAt: ago(MIN - 2_000) }), false, 0),
+      { ...thread, received: false },
+      "missing",
+    ],
+    // The incident turned red long after the responder asked.
+    [
+      "it was asked long ago, and published a moment ago",
+      record({ ambulanceAskedAt: ago(10 * MIN) }),
+      current,
+      has({ requestId: "q", requestedAt: justNow, received: false }),
+      "on_its_way",
+    ],
+    [
+      "asked before the link started again, and published after that",
+      record({ ambulanceAskedAt: ago(10 * MIN) }),
+      readLink(linkData({ keptSince: ago(5 * MIN) }), false, 0),
+      { ...thread, received: false },
+      "missing",
     ],
     // The feed is faster than 912, so its absence there says more, and sooner.
     [

@@ -214,6 +214,8 @@ When the page lists no incident, it says one of these. The second is for an old 
 
 > The console cannot tell what 912 has answered.
 
+> The console cannot tell whether 912 has this request.
+
 > The 912 link does not answer, and nothing has been read from it. The console cannot tell what 912 has answered.
 
 > The 912 link has not been read since {time}. What 912 has answered since then is missing here.

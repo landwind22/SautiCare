@@ -3,6 +3,7 @@ package emslink
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -259,31 +260,52 @@ func TestARequestIsReceivedOnlyWithProof(t *testing.T) {
 	for _, x := range []struct {
 		name string
 		do   func(j *Journal, ask Message)
-		want bool
+		want string
 	}{
-		{"published only", func(*Journal, Message) {}, false},
-		{"given out, and no sign that it arrived", func(j *Journal, _ Message) { _, _ = j.After(ctx, reads, "", 100) }, false},
-		{"read up to the message before it", func(j *Journal, _ Message) {
+		{"published only", func(*Journal, Message) {}, "no"},
+		{"given out, and no sign that it arrived", func(j *Journal, _ Message) {
+			page, _ := j.After(ctx, reads, "", 100)
+			j.ReadBy912("", page.Next)
+		}, "maybe"},
+		{"the page before it given out", func(j *Journal, _ Message) {
 			all, _ := j.After(ctx, reads, "", 100)
 			page, _ := j.After(ctx, reads, "", len(all.Messages)-1)
-			j.ReadBy912(page.Next)
-		}, false},
+			j.ReadBy912("", page.Next)
+		}, "no"},
+		{"read up to the message before it, and given it", func(j *Journal, _ Message) {
+			all, _ := j.After(ctx, reads, "", 100)
+			page, _ := j.After(ctx, reads, "", len(all.Messages)-1)
+			j.ReadBy912(page.Next, all.Next)
+		}, "maybe"},
 		{"read past it", func(j *Journal, _ Message) {
 			page, _ := j.After(ctx, reads, "", 100)
-			j.ReadBy912(page.Next)
+			j.ReadBy912(page.Next, page.Next)
 			first, _ := j.After(ctx, reads, "", 1)
-			j.ReadBy912(first.Next) // 912 reads again from the beginning, and still has it
-		}, true},
-		{"a cursor that is none", func(j *Journal, _ Message) { j.ReadBy912("nonsense") }, false},
-		{"taken at its own address", func(j *Journal, ask Message) { j.TakenBy912(ask.ID) }, true},
-		{"another message taken", func(j *Journal, _ Message) { j.TakenBy912(uuid.NewV7()) }, false},
+			j.ReadBy912(first.Next, first.Next) // 912 reads again from the beginning, and still has it
+		}, "yes"},
+		{"a cursor that is none", func(j *Journal, _ Message) { j.ReadBy912("nonsense", "nonsense") }, "no"},
+		{"taken at its own address", func(j *Journal, ask Message) { j.PushedTo912(ask.ID, nil) }, "yes"},
+		{"another message taken", func(j *Journal, _ Message) { j.PushedTo912(uuid.NewV7(), nil) }, "no"},
+		{"its own address is down", func(j *Journal, ask Message) { j.PushedTo912(ask.ID, errors.New("down")) }, "no"},
+		{"its own address did not answer", func(j *Journal, ask Message) {
+			j.PushedTo912(ask.ID, fmt.Errorf("%w: gone", ErrUnanswered))
+			j.PushedTo912(ask.ID, errors.New("down")) // which does not take back the first try
+		}, "maybe"},
+		{"no answer, and taken at the next try", func(j *Journal, ask Message) {
+			j.PushedTo912(ask.ID, ErrUnanswered)
+			j.PushedTo912(ask.ID, nil)
+		}, "yes"},
+		{"no answer, and refused at the next try", func(j *Journal, ask Message) {
+			j.PushedTo912(ask.ID, ErrUnanswered)
+			j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused))
+		}, "no"},
 		{"answered", func(j *Journal, ask Message) {
 			m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: ask.Reference, OccurredAt: begin.Add(30 * time.Minute),
 				Ambulance: &Ambulance{RequestID: &ask.AmbulanceRequest.RequestID, Status: "accepted"}}
 			if _, err := j.Record(ctx, "912", reads, m); err != nil {
 				t.Error(err)
 			}
-		}, true},
+		}, "yes"},
 	} {
 		j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
 		events := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
@@ -300,12 +322,23 @@ func TestARequestIsReceivedOnlyWithProof(t *testing.T) {
 		if ask.AmbulanceRequest == nil {
 			t.Fatalf("the last message is %s, want the request", ask.Type)
 		}
-		if x.do(j, ask); threadsOf(j)[0].Received != x.want {
-			t.Errorf("%s: received %v, want %v", x.name, !x.want, x.want)
+		has := func() string {
+			switch got := threadsOf(j)[0]; {
+			case got.Received && got.Given:
+				return "yes"
+			case got.Received:
+				return "received and not given"
+			case got.Given:
+				return "maybe"
+			}
+			return "no"
+		}
+		if x.do(j, ask); has() != x.want {
+			t.Errorf("%s: 912 has it: %s, want %s", x.name, has(), x.want)
 		}
 		// Neither the withdrawal nor a new request has the proof of the old one.
 		for _, flag := range []string{incident.FlagAmbulanceNotNeeded, incident.FlagAmbulanceNeeded} {
-			if publish(flag); threadsOf(j)[0].Received {
+			if publish(flag); has() != "no" {
 				t.Errorf("%s: after %s the old proof still counts", x.name, flag)
 			}
 		}

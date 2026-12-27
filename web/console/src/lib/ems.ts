@@ -97,16 +97,21 @@ export function requestDelivery(
   thread: EMSIncident | undefined,
 ): "none" | "delivered" | "on_its_way" | "missing" | "unknown" {
   if (!ems?.ambulanceAskedAt) return "none";
-  const published = standing(ems, thread) !== "";
-  if (published && thread?.received) return "delivered";
+  const published = standing(ems, thread) ? thread : undefined;
+  if (published?.received) return "delivered";
   if (link.state !== "current") return "unknown";
   // The link leaves out some incidents when there are very many. This may be one.
   if (!thread && (link.data?.moreIncidents ?? 0) > 0) return "unknown";
+  if (!published) {
+    const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
+    return link.feedStopped || readSince > FEED_LAG_MS ? "missing" : "on_its_way";
+  }
+  // It can be published long after the responder asked, when the incident turns red.
+  const at = ms(published.requestedAt);
   // What 912 had read is lost when the link starts again, so it may have this one.
-  if (published && ms(ems.ambulanceAskedAt) < ms(link.data?.keptSince)) return "unknown";
-  const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
-  const lag = published ? RECEIPT_LAG_MS : FEED_LAG_MS;
-  return link.feedStopped || readSince > lag ? "missing" : "on_its_way";
+  if (at < ms(link.data?.keptSince)) return "unknown";
+  if (ms(link.data?.readAt) - at <= RECEIPT_LAG_MS) return "on_its_way";
+  return published.given ? "unknown" : "missing";
 }
 
 export interface Answers {
