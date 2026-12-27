@@ -2,10 +2,13 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 )
 
 // RunAsLeader keeps this process campaigning for the session advisory lock
@@ -19,6 +22,11 @@ import (
 // It returns only when ctx ends, or when fn returns on its own while still
 // leader (e.g. a poison row that needs a human).
 //
+// A term that lifecycle.StepDownOnStall ended gives way (F-20): the lock is
+// released, a standby has two tries at it, and then this process campaigns
+// again. If fn ignored its context and is still running, this process stays out
+// until it returns: one process never runs fn twice at a time.
+//
 // Every call on the lock connection has a deadline (leaderOpTimeout): pool
 // acquisition, the lock attempt, each ping (at most retry), and the unlock
 // and close on the way out, which run on a fresh bounded context so shutdown
@@ -31,6 +39,12 @@ func RunAsLeader(ctx context.Context, pool *pgxpool.Pool, key int64, retry time.
 		}
 		if conn := campaign(ctx, pool, key); conn != nil {
 			lost, ferr := lead(ctx, pooledSession{conn}, key, retry, fn)
+			if s, ok := errors.AsType[*lifecycle.Stalled](ferr); ok {
+				if err := giveWay(ctx, s, 2*retry); err != nil {
+					return err
+				}
+				continue
+			}
 			if !lost || ctx.Err() != nil {
 				return ferr
 			}
@@ -41,6 +55,21 @@ func RunAsLeader(ctx context.Context, pool *pgxpool.Pool, key int64, retry time.
 			return ctx.Err()
 		case <-time.After(retry):
 		}
+	}
+}
+
+// giveWay waits until the stalled term has ended, and then as long as wait.
+func giveWay(ctx context.Context, s *lifecycle.Stalled, wait time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.Ended():
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
 	}
 }
 

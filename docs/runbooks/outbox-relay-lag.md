@@ -33,7 +33,7 @@ Audit outbox rows are not reaching the ledger quickly. The outbox keeps every ro
 
 1. Find the current leader from the lock itself, not from the logs (role `op_readonly`):
    `SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND l.classid = 0 AND l.objid = 7347002 AND l.objsubid = 1 AND l.granted;`
-   One row with `application_name` `outbox-relay` means an instance is leading. No row means no instance leads. To see which host leads, add `a.client_addr` and run it as a role with `pg_read_all_stats`; for other roles' sessions PostgreSQL shows it as NULL. `curl -s 127.0.0.1:9101/readyz` on a relay host shows only that the process is up and reaches the operational store, not that it leads.
+   One row with `application_name` `outbox-relay` means an instance is leading. No row means no instance leads. To see which host leads, add `a.client_addr` and run it as a role with `pg_read_all_stats`; for other roles' sessions PostgreSQL shows it as NULL. `curl -sS --max-time 5 127.0.0.1:9103/readyz` on a relay host shows only that the process is up and reaches the operational store, not that it leads. The address is `SAUTI_ADMIN_ADDR`, or, if that is not set, the older `SAUTI_HTTP_ADDR`; 9103 is for neither.
 2. Check the audit database: `pg_isready` and the Patroni leader.
 3. Count pending rows (role `op_readonly`): `SELECT count(*), min(created_at) FROM op.outbox WHERE delivered_at IS NULL;`
 4. If `sauti_outbox_poison_total` increased, follow `docs/runbooks/outbox-poison-row.md` instead.

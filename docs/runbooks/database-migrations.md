@@ -5,7 +5,7 @@
 | Owner | Platform engineering |
 | Severity | SEV-3 (deploy blocker) |
 | Alert / trigger | Deploy step `sautictl migrate` fails, or reports `applied migration file has changed` |
-| Last reviewed: | 2026-11-16 |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -17,10 +17,13 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
 
 * Deploy pipeline output from `sautictl migrate --store <store> --dsn <owner DSN>`.
 * Error text `migrate: applied migration file has changed: <store>/<version>`.
+* Error text `canceling statement due to lock timeout (SQLSTATE 55P03) (tried 4 times; in its way was pid <n> (<application>))`: another session held a table that the file needs. It may have let go since.
+* Error text `deadlock detected (SQLSTATE 40P01) (tried 4 times; …)`: PostgreSQL ended the migration each time, because it and another session waited for each other. Follow item 8.
 
 ## Impact
 
 * A failing migration rolls back entirely and the old schema keeps serving. Services are deployed after their migrations.
+* A file waits at most 3 seconds for each lock. While it waits, every write to that table waits behind it. Then the file rolls back and is tried again after 1, 2 and 4 seconds, so a forgotten transaction holds intake up for about 3 seconds at a time, not until somebody ends it ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). A statement that runs for longer than 1 minute is stopped, unless its file sets its own `statement_timeout`.
 * A file that creates an index blocks writes to that table until the file commits: the migrator runs each file in one transaction, where PostgreSQL refuses `CREATE INDEX CONCURRENTLY`. Runtime statements time out after 5 s (`statement_timeout`). Measured on PostgreSQL 18.6 on a development machine, migration 0026's partial index on `op.incidents` builds in about 0.25 s over 1,000,000 incidents (411 MB) and in under 20 ms over 100,000, so at pilot volumes such a file is applied with intake running. Before applying a file that indexes a table far larger than that, check the table's size (`SELECT pg_size_pretty(pg_total_relation_size('op.incidents'));`) and apply it outside busy hours.
 * A checksum mismatch blocks every further migration on that store until resolved.
 * Before applying anything, the migrator checks the whole recorded history: an applied migration missing from the repository (`ErrMissingMigration`) or edited (`ErrChecksumMismatch`) stops the run with nothing applied.
@@ -31,6 +34,8 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
 2. On a SQL error, re-run against a fresh development cluster (`sautictl dev-bootstrap --migrate`) to reproduce it.
 3. On a SQL error, find out whether the failing file has been applied anywhere. It counts as applied once it is merged, or once any deployment of the store (staging, another site, a shared test server) has run it. Run this as the store owner on each deployment, with the file name minus `.sql`:
    `SELECT version, sha256, applied_at FROM public.schema_migrations WHERE version = '<NNNN_name>';`
+4. On a lock timeout, see what the session named in the error is doing. Run this as a role with `pg_read_all_stats`; other roles see only the pid and the application name:
+   `SELECT pid, usename, application_name, state, xact_start, client_addr FROM pg_stat_activity WHERE pid = <n>;`
 
 ## Mitigation
 
@@ -55,6 +60,22 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
    ```
 
    If the count is not 0, stop the release and treat those incidents as in item 6, by an approved correction under a deviation record.
+8. Lock timeout or deadlock: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits. Connect to the database that is being migrated, as a role with `pg_read_all_stats`. In `psql`, set `\set AUTOCOMMIT on` and run the two statements of this item one at a time, outside a transaction: inside one, the second would see the sessions as they were at the first.
+
+   ```sql
+   SELECT m.pid AS waits, left(m.query, 80) AS for_this, a.pid, a.application_name, a.client_addr, a.state, a.xact_start
+     FROM pg_stat_activity m, unnest(pg_blocking_pids(m.pid)) AS b(pid) JOIN pg_stat_activity a USING (pid)
+    WHERE m.application_name = 'sautictl' AND m.datname = current_database() AND m.wait_event_type = 'Lock';
+   ```
+
+   Other work of `sautictl`, such as `gazetteer load`, can wait too: go on only with the row whose `for_this` is your migration. Ask the owner of the session in its way to end its transaction. If nobody answers and it is `idle in transaction`, end it as a role with `pg_signal_backend`, with `<n>` and `<xact_start>` from the query. PostgreSQL looks at the session first and ends it a moment later. If it begins another transaction in that moment, it loses that one:
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE pid = <n> AND state = 'idle in transaction' AND xact_start = '<xact_start>';
+   ```
+
+   No row means that it has gone on: run the migration again. Do not end a session of a Sauti service: its transactions are short, so try again.
 
 ## Escalation
 
@@ -66,4 +87,4 @@ Platform lead. For `db/analytic` changes the PI must have approved the pull requ
 
 ## References
 
-ADR-0010; `internal/platform/pg/migrate/migrate.go`; `docs/how-to/add-a-migration.md`.
+ADR-0010; [ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md); `internal/platform/pg/migrate/migrate.go`; `docs/how-to/add-a-migration.md`.

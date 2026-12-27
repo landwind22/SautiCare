@@ -170,3 +170,71 @@ func TestPassDeadlineAndLastPass(t *testing.T) {
 		}
 	})
 }
+
+// crowdStore claims ten incidents at once, and every one of them hangs.
+type crowdStore struct{ hangStore }
+
+func (c *crowdStore) ClaimDueDispatch(context.Context, int, time.Duration) ([]Due, error) {
+	return make([]Due, 10), nil
+}
+
+// F-20: a pass can take longer than dispatch-worker's stall limit (2 minutes)
+// when a crowd reports at once and every step is slow. It still makes progress,
+// so its leader does not step down.
+func TestASlowPassMakesProgress(t *testing.T) {
+	longestGap := func(e *Engine, during time.Duration) (gap time.Duration) {
+		for range during / time.Second {
+			time.Sleep(time.Second)
+			synctest.Wait()
+			gap = max(gap, time.Since(e.LastProgress()))
+		}
+		return gap
+	}
+	t.Run("plans", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &crowdStore{}
+			e := &Engine{store: s, suspension: s, passTimeout: 20 * time.Second}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- e.Run(ctx, time.Second, 10, time.Minute, func(uuid.UUID, error) {}) }()
+			if gap := longestGap(e, 10*time.Minute); gap >= 20*time.Second || !e.LastPass().IsZero() {
+				t.Errorf("%v without progress, last pass %v; want less than one plan's deadline and no whole pass", gap, e.LastPass())
+			}
+			cancel()
+			<-done
+		})
+	})
+	t.Run("sends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := &Engine{workers: 1}
+			p := e.newPipeline(t.Context())
+			sends := make([]func(context.Context) error, 100)
+			for i := range sends {
+				sends[i] = func(context.Context) error { time.Sleep(5 * time.Second); return errors.New("refused") }
+			}
+			e.progressed()
+			p.add(sends, func(error) {})
+			if gap := longestGap(e, 500*time.Second); gap >= 5*time.Second {
+				t.Errorf("%v without progress while sends of 5 s are made", gap)
+			}
+			p.wait()
+		})
+	})
+}
+
+// A step that hangs, whatever its deadline, is not progress.
+func TestAHungPlanMakesNoProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &hangStore{}
+		e := &Engine{store: s, suspension: s, passTimeout: time.Hour}
+		ctx, cancel := context.WithCancel(t.Context())
+		done, start := make(chan error, 1), time.Now()
+		go func() { done <- e.Run(ctx, time.Second, 10, time.Minute, func(uuid.UUID, error) {}) }()
+		time.Sleep(3 * time.Minute)
+		if !e.LastProgress().Equal(start) {
+			t.Errorf("last progress %v after the start, want none since", e.LastProgress().Sub(start))
+		}
+		cancel()
+		<-done
+	})
+}

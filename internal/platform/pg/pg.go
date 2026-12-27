@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -57,6 +59,34 @@ func (s Store) RuntimeRoles() []string {
 	return nil
 }
 
+// serverKeepalives make the server probe this session's client. A host that
+// loses power closes nothing, so the server would keep its session, with the
+// leader lock or the table locks it holds, for about two hours (F-15). With
+// these it gives up after about 11 s. An ordinary role may set them in the
+// startup packet; over a Unix socket the server ignores them.
+var serverKeepalives = map[string]string{
+	"tcp_keepalives_idle":     "5",     // seconds
+	"tcp_keepalives_interval": "2",     // seconds
+	"tcp_keepalives_count":    "3",     // probes
+	"tcp_user_timeout":        "10000", // milliseconds
+}
+
+// Dial opens one connection outside a pool, for work that holds locks but is
+// not a service (a migration, a gazetteer load).
+func Dial(ctx context.Context, dsn, appName string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, HideDSN(err)
+	}
+	cfg.RuntimeParams["application_name"] = appName
+	maps.Copy(cfg.RuntimeParams, serverKeepalives)
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("pg: connect: %w", err)
+	}
+	return conn, nil
+}
+
 // ErrDSN is what a connection string that does not parse is reported as.
 var ErrDSN = errors.New("pg: the connection string is not valid (it is not shown: it may hold a password)")
 
@@ -82,6 +112,7 @@ func Connect(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool
 	cfg.ConnConfig.RuntimeParams["application_name"] = appName
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
 	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "30000"
+	maps.Copy(cfg.ConnConfig.RuntimeParams, serverKeepalives)
 	cfg.HealthCheckPeriod = 10 * time.Second
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

@@ -26,6 +26,8 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 - `SautiDispatchOverdueUnreadable`: `min(sauti_dispatch_overdue_read_ok) < 1` for 2 minutes. Each instance reads the overdue wakes every 5 seconds. After a failed read, `sauti_dispatch_overdue_read_ok` is 0, `sauti_dispatch_oldest_overdue_seconds` keeps its last value, and the log shows `overdue dispatch not read`. The overdue age is stale, so use the backlog query instead.
 - `SautiDispatchPassStale`: `max(sauti_dispatch_last_pass_age_seconds) > 120` for 1 minute. The leader has not completed a successful pass inside the stall limit.
 - `SautiDispatchPassFailing`: 3 or more failed passes in 10 minutes (`sauti_dispatch_pass_failures_total`). Other incidents are still dispatched, and each failed one is escalated (`dispatch_error`). The log line `dispatch pass failed` names the incident and the cause.
+- `SautiDispatchStalled`: `sauti_dispatch_stalls_total` rose in the last 30 minutes. The leader's loop hung: no turn, plan or send ended for 2 minutes. The leader stepped down, and a standby takes over within about 15 seconds ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The new leader's gauges look healthy, so use Diagnosis step 8.
+- `SautiDispatchLoopStuck`: `sauti_dispatch_loop_stuck` was 1 on an instance for 1 minute. The loop that stalled there still runs, so the instance cannot lead. If the other instance stalls as well, nobody leads. Restart the named instance (Mitigation step 2).
 - `SautiDispatchOverdueHigh`: `max(sauti_dispatch_oldest_overdue_seconds) > 120` for 2 minutes. Pair this with `SautiDispatchOverdueUnreadable`: a high overdue age is trusted only while the last read succeeded.
 
 ## Impact
@@ -43,7 +45,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
    ```
 
    List them, oldest first, to hand to the coordinators: `SELECT incident_id, due_at, lease_until FROM op.dispatch_timers WHERE due_at < now() - interval '30 seconds' ORDER BY due_at;`. The metric `sauti_dispatch_oldest_overdue_seconds` also counts leased wakes.
-3. Is there a leader? As `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347004;`. On each host, `curl -s 127.0.0.1:9102/metrics | grep -E '^sauti_dispatch_(leader|overdue_read_ok)'` shows which instance believes it leads and whether its read works.
+3. Is there a leader? As `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 7347004 AND objsubid = 1;`. Then ask each instance on the address that its `SAUTI_ADMIN_ADDR` sets, here and in all steps below; 9102 is the default. "Connection refused" means that nothing listens there: compare the address with the setting before you do anything. `curl -sS --max-time 5 127.0.0.1:9102/metrics | grep -E '^sauti_dispatch_(leader|overdue_read_ok)'` shows which instance believes it leads and whether its read works.
 4. Read the latest errors: `journalctl -u sauti-dispatch-worker@* --since -15min | grep -E 'dispatch pass failed|stopped'`.
 5. Startup refusals:
    - configuration or ranking order invalid (a stopping-rule rate must be a number strictly between 0 and 1);
@@ -58,6 +60,17 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
      FROM op.alert_attempts x JOIN op.alerts a ON a.id = x.alert_id
     WHERE x.status = 'claimed' AND x.claimed_at < now() - interval '1 minute';
    ```
+8. After `SautiDispatchStalled`: for each instance, on its own address (step 3), run `curl -sS --max-time 5 127.0.0.1:9102/metrics | grep sauti_dispatch_loop_stuck`. No line at all means that this instance was not checked. If it is 1, a stalled loop is still running, and that instance cannot lead until it is restarted. `/readyz` shows the same as `"dispatch_loop":"fail"` on an instance that does not lead. The log line `DISPATCH LOOP STALLED` gives the time. Then run the queries of steps 2 and 7: they show who is still without an alert.
+9. Does the lock belong to a host that is gone? PostgreSQL probes every session and closes one whose host is lost within about 11 seconds, so this should not last. To check, run this on the operational database, as a role with `pg_read_all_stats`. In `psql`, set `\set AUTOCOMMIT on` first, and run this statement and the one of Mitigation step 7 one at a time, outside a transaction: inside one, the second would see the sessions as they were at the first, and could end a leader that is alive again:
+
+   ```sql
+   SELECT l.pid, a.usename, a.client_addr, now() - a.state_change AS quiet
+     FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+    WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND l.classid = 0 AND l.objid = 7347004 AND l.objsubid = 1 AND l.granted;
+   ```
+
+   A live leader uses this session every 5 seconds. If `quiet` is more than 30 seconds, the process is lost or frozen: use Mitigation step 7.
 
 ## Mitigation
 1. **First, tell the coordinators** (by voice, ISP §5.6) that automatic dispatch is down. They alert responders by phone, from the console's incident list, until it is back. The console shows no responder's number, and where coordinators get the numbers is still open ([P-12](../reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down)). If the store itself is down, there is no list to load: use the steps below.
@@ -66,6 +79,18 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 4. If the operational database failed over, the pool reconnects by itself. Leases expire after 30 s and the work is retried.
 5. If two instances show `sauti_dispatch_leader 1` for more than a minute, one has lost its lock without noticing yet. Restart the instance whose backend does not hold lock 7347004 (Diagnosis step 3).
 6. Never insert or update `op.alerts`, `op.assignments` or `op.dispatch_timers` by hand.
+7. If the lock's session has been quiet for more than 30 seconds (Diagnosis step 9), end it with this, on the operational database, as a role with `pg_signal_backend` and `pg_read_all_stats`. It looks at the lock and the quiet time again, because a frozen process can wake up after you looked. Run it outside a transaction (Diagnosis step 9), or it sees what you saw before:
+
+   ```sql
+   SELECT a.pid, pg_terminate_backend(a.pid) AS ended
+     FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+    WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND l.classid = 0 AND l.objid = 7347004 AND l.objsubid = 1 AND l.granted
+      AND now() - a.state_change > interval '30 seconds';
+   ```
+
+   No row means that the leader is alive again, or that the lock is free: go back to Diagnosis step 3. If `ended` is true, a standby leads within 5 seconds. A frozen process that wakes up later finds its lock gone and stops its work.
+8. If a stalled loop is still running (Diagnosis step 8), restart that instance, so that there is a standby again.
 
 ### If the operational store is down
 The console, intake and this worker share the store, so the incident list and the backlog query do not work either. No approved procedure for manual dispatch covers this case yet (P-12), and these steps have not been drilled. They use only what works without the store:
@@ -83,6 +108,7 @@ The technical operator lead, by voice, within 15 minutes for SEV-1. The Medical 
 - The backlog query (Diagnosis step 2) returns `overdue = 0` within a minute and stays at 0.
 - No unfinished claim is left (Diagnosis step 7), or the coordinators have covered each one.
 - **Simulated delivery proves nothing about phones.** Outside production the worker only logs `simulated delivery`, and production refuses to start until the M2 Part B channel exists. A dev or test incident (`TestEngineYellowCascadeDepthThree` describes the expected sequence) shows that the planner and the store work, not that a responder received an alert. Keep manual dispatch in place until a real alert is confirmed: on a live incident or a drill, the responder's acceptance (T4) is recorded.
+- **Drill (P0, R-13):** pull the power of the host that leads, not only its process. The other instance must then show `sauti_dispatch_leader 1`: within about 16 seconds if Sauti connects to PostgreSQL itself, and within HAProxy's client timeout and 5 seconds more if HAProxy is between them (35 seconds with a timeout of 30). If it does not, the session of the lost host is still open: check that HAProxy's client and server timeouts are 30 seconds or less, and that it closes the session to PostgreSQL when it loses the client.
 
 ## References
 [ADR-0024](../adr/ADR-0024-dispatch-planners-and-postgresql-scheduler.md), [ADR-0025](../adr/ADR-0025-dispatch-store-and-first-accept-wins.md), [no-eligible-responders.md](no-eligible-responders.md), Build Prompt §3 rule 14, ISP §5.6.

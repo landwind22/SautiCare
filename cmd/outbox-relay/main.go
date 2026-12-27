@@ -12,7 +12,7 @@
 //	SAUTI_DEVKEYS_DIR  development key directory (refused in production)
 //	SAUTI_WITNESS_DIR  write-once checkpoint witness directory
 //	SAUTI_CONFIG_DIR   configuration directory (config/)
-//	SAUTI_HTTP_ADDR    health and metrics listener (default 127.0.0.1:9101)
+//	SAUTI_ADMIN_ADDR   health and metrics (default 127.0.0.1:9103)
 //	SAUTI_ORIGIN       ledger origin name (default sauti-dispatch)
 package main
 
@@ -23,8 +23,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"sautihealth.com/sauti/internal/audit"
@@ -32,6 +30,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/devkeys"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -100,9 +99,20 @@ func main() {
 	}
 }
 
+// adminAddr is where health and metrics are served. SAUTI_HTTP_ADDR named it
+// until F-17, and names a public listener in every other process: a deployment
+// that still sets only that one keeps its address, and is told.
+func adminAddr(log *slog.Logger) string {
+	if old := env.Default("SAUTI_HTTP_ADDR", ""); old != "" && env.Default("SAUTI_ADMIN_ADDR", "") == "" {
+		log.Warn("SAUTI_HTTP_ADDR is deprecated for outbox-relay: set SAUTI_ADMIN_ADDR", "addr", old)
+		return old
+	}
+	return env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9103")
+}
+
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {
@@ -110,6 +120,9 @@ func run(log *slog.Logger) error {
 	}
 	cfg, err := config.Load(os.DirFS(env.Default("SAUTI_CONFIG_DIR", "config")))
 	if err != nil {
+		return err
+	}
+	if err := cfg.Platform.Validate(); err != nil {
 		return err
 	}
 	if senv == "production" {
@@ -134,12 +147,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer opPool.Close()
+	defer lifecycle.Close(opPool.Close)
 	auditPool, err := pg.Connect(ctx, auditDSN, "outbox-relay", 4)
 	if err != nil {
 		return err
 	}
-	defer auditPool.Close()
+	defer lifecycle.Close(auditPool.Close)
 
 	reg := metrics.NewRegistry()
 	pg.ExportPool(reg, opPool)
@@ -161,21 +174,11 @@ func run(log *slog.Logger) error {
 	// the relay out of rotation; the outbox simply grows (rule 3.14).
 	mux.Handle("/readyz", health.Handler(nil, map[string]health.Check{"operational_db": opPool.Ping}))
 	mux.Handle("/metrics", reg.Handler())
-	srv := &http.Server{Addr: env.Default("SAUTI_HTTP_ADDR", "127.0.0.1:9101"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("health listener", "err", err)
-			stop()
-		}
-	}()
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
+	srv := &http.Server{Addr: adminAddr(log), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	adminErr := make(chan error, 1)
+	go func() { adminErr <- srv.ListenAndServe() }()
 
-	log.Info("outbox-relay waiting for leadership", "env", senv, "config", cfg.Fingerprint)
-	return pg.RunAsLeader(ctx, opPool, leaderKey, 5*time.Second, func(lctx context.Context) error {
+	term := func(lctx context.Context) error {
 		m.leader.Set(1)
 		defer m.leader.Set(0)
 		log.Info("outbox-relay is the active leader")
@@ -216,7 +219,16 @@ func run(log *slog.Logger) error {
 		return m.relayPastPoison(lctx, log, poisonRetry, func(c context.Context) error {
 			return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
 		})
-	})
+	}
+	leader := make(chan error, 1)
+	go func() { leader <- pg.RunAsLeader(ctx, opPool, leaderKey, 5*time.Second, term) }()
+	log.Info("outbox-relay waiting for leadership", "env", senv, "config", cfg.Fingerprint)
+
+	err = lifecycle.Await(ctx, stop, adminErr, leader)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	return err
 }
 
 // poisonRetry is how often a relay held by a poison row reads it again.

@@ -490,6 +490,50 @@ tests:
               summary: The dispatch leader has not completed a successful pass within the stall limit.
               runbook: docs/runbooks/dispatch-worker-down.md
 
+  - name: a dispatch leader that stalled and stepped down pages, although its successor is healthy
+    input_series:
+      - series: 'sauti_dispatch_stalls_total{instance="dispatch-worker-a"}'
+        values: '0x4 1x40'
+      - series: 'sauti_dispatch_stalls_total{instance="dispatch-worker-b"}'
+        values: '0x45'
+      - series: 'sauti_dispatch_last_pass_age_seconds{instance="dispatch-worker-b"}'
+        values: '1x45'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SautiDispatchStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchPassStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchStalled
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: A dispatch leader's loop stalled, so it stepped down; incidents may have waited more than 2 minutes for an alert.
+              runbook: docs/runbooks/dispatch-worker-down.md
+      - eval_time: 40m
+        alertname: SautiDispatchStalled
+        exp_alerts: []
+
+  - name: an instance that cannot lead again until it is restarted pages, and one whose loop returned does not
+    input_series:
+      - series: 'sauti_dispatch_loop_stuck{instance="dispatch-worker-a"}'
+        values: '0 1x5'
+      - series: 'sauti_dispatch_loop_stuck{instance="dispatch-worker-b"}'
+        values: '0x2 1 0x4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiDispatchLoopStuck
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SautiDispatchLoopStuck
+        exp_alerts:
+          - exp_labels: { severity: page, instance: dispatch-worker-a }
+            exp_annotations:
+              summary: "dispatch-worker-a cannot lead dispatch: a stalled loop still runs in it. Restart it."
+              runbook: docs/runbooks/dispatch-worker-down.md
+
   - name: a dispatch wake overdue more than 2 minutes pages
     input_series:
       - series: 'sauti_dispatch_oldest_overdue_seconds{instance="dispatch-worker-a"}'

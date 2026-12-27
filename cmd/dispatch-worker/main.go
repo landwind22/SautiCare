@@ -28,10 +28,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"uuid"
 
@@ -45,6 +43,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/egress"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -71,8 +70,8 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {
@@ -98,7 +97,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer lifecycle.Close(pool.Close)
 	store := opstore.New(pool)
 	reg := metrics.NewRegistry()
 	pg.ExportPool(reg, pool)
@@ -127,6 +126,9 @@ func run(log *slog.Logger) error {
 	admin.Handle("/readyz", health.Handler(nil, map[string]health.Check{
 		"operational_db": pool.Ping,
 		"dispatch_loop": func(context.Context) error {
+			if err := gauges.canTakeOver(); err != nil {
+				return err
+			}
 			return dispatchLoopReady(leading.Load(), built.Engine.LastPass(), time.Now())
 		},
 	}))
@@ -157,8 +159,6 @@ func run(log *slog.Logger) error {
 	adminErr := make(chan error, 1)
 	go func() { adminErr <- adminSrv.ListenAndServe() }()
 
-	log.Info("dispatch-worker starting", "env", senv, "config", cfg.Fingerprint, "mode", built.Params.Mode,
-		"dispatch_logic", built.LogicVersion, "gazetteer", built.Gazetteer.Version)
 	onErr := func(id uuid.UUID, err error) {
 		if errors.Is(err, dispatch.ErrStoppingRuleBreached) {
 			// O6: an alarm for the coordinator and the PI; resuming is a
@@ -174,7 +174,7 @@ func run(log *slog.Logger) error {
 		leaderErr <- pg.RunAsLeader(ctx, pool, leaderKey, 5*time.Second, func(lctx context.Context) error {
 			leading.Store(true)
 			defer leading.Store(false)
-			return lead(lctx, gauges, func(lctx context.Context) error {
+			err := lead(lctx, gauges, built.Engine.LastProgress, func(lctx context.Context) error {
 				// The availability-expiry reminders (review focus 4) run with the
 				// leader, each period once.
 				go func() {
@@ -183,63 +183,69 @@ func run(log *slog.Logger) error {
 				}()
 				return built.Engine.Run(lctx, poll, batch, lease, onErr)
 			})
+			if s, ok := errors.AsType[*lifecycle.Stalled](err); ok {
+				log.Error("DISPATCH LOOP STALLED; this instance steps down for a standby", "after", stallLimit, "still_running", s.Running())
+			}
+			return err
 		})
 	}()
 
-	err = await(ctx, stop, adminErr, leaderErr)
+	log.Info("dispatch-worker starting", "env", senv, "config", cfg.Fingerprint, "mode", built.Params.Mode,
+		"dispatch_logic", built.LogicVersion, "gazetteer", built.Gazetteer.Version)
+
+	err = lifecycle.Await(ctx, stop, adminErr, leaderErr)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = adminSrv.Shutdown(sctx)
 	return err
 }
 
-// await waits for a signal, or the first failure of the admin listener or
-// the leader. On every path it cancels the leader (stop) and waits for
-// RunAsLeader to return before run's deferred pool.Close: the leader holds
-// its lock connection until its context ends, and pool.Close waits for every
-// connection, so returning first would hang the worker with the lock held
-// (CodeRabbit PR #10). RunAsLeader's own calls are bounded, so the wait is.
-func await(ctx context.Context, stop context.CancelFunc, adminErr, leaderErr <-chan error) error {
-	var err error
-	leaderDone := false
-	select {
-	case <-ctx.Done():
-	case err = <-adminErr:
-	case err = <-leaderErr:
-		leaderDone = true
+// dispatchGauges let an alert tell a silent dispatch from a healthy one
+// (V-01): which instance leads, whether the overdue age is fresh, and how often
+// a leader stalled. stalled is the last such term.
+type dispatchGauges struct {
+	leader, overdue, overdueReadOK *metrics.Gauge
+	stalls                         *metrics.Counter
+	stalled                        atomic.Pointer[lifecycle.Stalled]
+}
+
+func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
+	g := &dispatchGauges{
+		leader:        reg.Gauge("sauti_dispatch_leader", "1 while this instance leads dispatch."),
+		overdue:       reg.Gauge("sauti_dispatch_oldest_overdue_seconds", "How late the most overdue dispatch wake is."),
+		overdueReadOK: reg.Gauge("sauti_dispatch_overdue_read_ok", "1 after a successful read of the overdue dispatch wakes, 0 after a failed one."),
+		stalls:        reg.Counter("sauti_dispatch_stalls_total", "Leader terms that ended because the dispatch loop had stalled."),
 	}
-	stop()
-	if !leaderDone {
-		// Cancelled, the leader returns context.Canceled; anything else is
-		// reported unless an earlier failure is.
-		if lerr := <-leaderErr; err == nil && !errors.Is(lerr, context.Canceled) {
-			err = lerr
+	reg.GaugeFunc("sauti_dispatch_loop_stuck", "1 while a stalled dispatch loop still runs, so that this instance cannot lead until it is restarted.", func() float64 {
+		if g.canTakeOver() != nil {
+			return 1
 		}
-	}
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled) {
-		return nil
+		return 0
+	})
+	return g
+}
+
+// lead runs one leader term with the leader gauge at 1, and 0 again however
+// the term ends. A term without progress for stallLimit ends (F-20), so that
+// the standby takes over.
+func lead(ctx context.Context, g *dispatchGauges, lastProgress func() time.Time, run func(context.Context) error) error {
+	g.leader.Set(1)
+	defer g.leader.Set(0)
+	err := lifecycle.StepDownOnStall(ctx, lastProgress, stallLimit, run)
+	if s, ok := errors.AsType[*lifecycle.Stalled](err); ok {
+		g.stalled.Store(s)
+		g.stalls.Add(1)
 	}
 	return err
 }
 
-// dispatchGauges let an alert tell a silent dispatch from a healthy one
-// (V-01): which instance leads, and whether the overdue age is fresh.
-type dispatchGauges struct{ leader, overdue, overdueReadOK *metrics.Gauge }
-
-func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
-	return &dispatchGauges{
-		leader:        reg.Gauge("sauti_dispatch_leader", "1 while this instance leads dispatch."),
-		overdue:       reg.Gauge("sauti_dispatch_oldest_overdue_seconds", "How late the most overdue dispatch wake is."),
-		overdueReadOK: reg.Gauge("sauti_dispatch_overdue_read_ok", "1 after a successful read of the overdue dispatch wakes, 0 after a failed one."),
+// canTakeOver fails while a stalled loop that ignored its context is still
+// running: until it returns, pg.RunAsLeader does not campaign.
+func (g *dispatchGauges) canTakeOver() error {
+	if s := g.stalled.Load(); s != nil && s.Running() {
+		return errors.New("a stalled dispatch loop is still running: this instance cannot lead until it is restarted")
 	}
-}
-
-// lead runs one leader term with the leader gauge at 1, and 0 again however
-// the term ends.
-func lead(ctx context.Context, g *dispatchGauges, run func(context.Context) error) error {
-	g.leader.Set(1)
-	defer g.leader.Set(0)
-	return run(ctx)
+	return nil
 }
 
 // overdueReader reads how late the most overdue dispatch wake is.
@@ -391,7 +397,8 @@ func (s simMessenger) Remind(_ context.Context, r dispatch.Reminder) (string, er
 }
 
 // stallLimit is how old the leader's last successful pass may be before it
-// reports not ready (review I8).
+// reports not ready (review I8), and its last progress before it steps down
+// (F-20).
 const stallLimit = 2 * time.Minute
 
 // dispatchLoopReady fails for a leader whose loop has not completed a pass
