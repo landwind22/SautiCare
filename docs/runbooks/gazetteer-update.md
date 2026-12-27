@@ -16,7 +16,7 @@ Ward menus (screen 6), landmark menus (screen 7) and free-text matching come fro
 - Mobilisation delivers the agreed per-ward landmark lists and GPS points.
 - A ward reports a wrong or missing landmark.
 - intake-gw fails at start-up because no version is loaded.
-- A new release spells aliases in another way (`ng'`, `ng’` and `ŋ` are one letter since migration 0052). After such a release, load the same file once with `--dry-run`. If it says that aliases are stored in an older spelling, give the file a new version and load it. Until then, those names are matched less well, and more callers are rung back about the place.
+- A new release spells aliases in another way (`ng'`, `ng’` and `ŋ` are one letter since migration 0052). After such a release, load the same file once with `--dry-run`. If it says that aliases are stored in an older spelling, give the file a new version and load it. Until then, those names are matched less well, and more callers are rung back about the place. The same holds the other way: an older release that takes over again matches the names of the new version less well. Load the version that was in force before, under a new version name, with the `sautictl` of that release.
 
 ## Impact
 No dispatch-path impact while the version in force stays loaded. A wrong landmark sends responders to the wrong zone. The `needs_location_callback` fallback covers free text only, not a wrong menu entry.

@@ -106,7 +106,7 @@ func Main(args []string, out, errOut io.Writer) int {
 	if err := commands[args[0]].run(ctx, args[1:], out); asked || errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
-		fmt.Fprintln(errOut, "sautictl "+args[0]+":", err)
+		fmt.Fprintln(errOut, "sautictl "+args[0]+":", pg.HideDSN(err))
 		return 1
 	}
 	return 0

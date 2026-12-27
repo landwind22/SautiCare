@@ -40,7 +40,7 @@ func loadGaz(t *testing.T, c *pgtest.TestCluster, doc string) (location.File, bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := opstore.LoadGazetteer(context.Background(), c.Owner(t, pg.StoreOperational), f, []byte(doc))
+	loaded, err := opstore.LoadGazetteer(pgtest.Context(t), c.Owner(t, pg.StoreOperational), f, []byte(doc))
 	return f, loaded, err
 }
 
@@ -67,7 +67,7 @@ func TestAliasesStoredInAnOlderSpellingAreReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Landmarks[0].Aliases = []string{"kawempemarket"}
-	if _, err := opstore.LoadGazetteer(t.Context(), c.Owner(t, pg.StoreOperational), f, []byte(gazYAML)); err != nil {
+	if _, err := opstore.LoadGazetteer(pgtest.Context(t), c.Owner(t, pg.StoreOperational), f, []byte(gazYAML)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := loadGaz(t, c, gazYAML); !errors.Is(err, opstore.ErrGazetteerVersionExists) || !strings.Contains(err.Error(), "older spelling") {
