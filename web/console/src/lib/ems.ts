@@ -108,13 +108,13 @@ export interface Answers {
   /** Accepted or declined, for the request that 912 has. */
   decision: EMSAnswer | undefined;
   units: EMSAnswer[];
-  /** Whether 912 has said anything about the request that stands. */
+  /** Whether 912 has said anything about the request that stands. The link decides, because it has every answer. */
   answered: boolean;
   /** Whether an answer is about a request that no longer stands. */
   isEarlier: (a: EMSAnswer) => boolean;
 }
 
-/** The server sends only what still counts: one answer for each request, and one status for each unit. */
+/** The server sends only what still counts: the answer to the request that stands, and the news of each unit. */
 export function readAnswers(ems: EMSRecord | undefined, thread: EMSIncident | undefined): Answers {
   const request = standing(ems, thread);
   const answers = thread?.answers ?? [];
@@ -122,7 +122,7 @@ export function readAnswers(ems: EMSRecord | undefined, thread: EMSIncident | un
     seen: answers.find((a) => a.status === "seen"),
     decision: answers.find((a) => !a.unit && a.requestId && a.requestId === thread?.requestId),
     units: answers.filter((a) => a.unit),
-    answered: request !== "" && answers.some((a) => a.requestId === request),
+    answered: request !== "" && thread?.answered === true,
     isEarlier: (a) => a.requestId !== "" && a.requestId !== request,
   };
 }

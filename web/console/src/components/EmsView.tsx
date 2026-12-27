@@ -177,6 +177,7 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
   const rows = answerRows(active, link);
   const readable = link.state === "current" || link.state === "old";
   const withheld = readable ? (link.data?.withheld ?? 0) : 0;
+  const unread = readable ? (link.data?.moreIncidents ?? 0) : 0;
 
   return (
     <div className="min-w-0 space-y-5">
@@ -219,10 +220,10 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
                 share it.
               </Notice>
             ) : null}
-            {readable && link.data && link.data.moreIncidents > 0 ? (
+            {unread > 0 ? (
               <Notice tone="warning">
-                Too many incidents are open to read them all. For {link.data.moreIncidents} of them
-                the console cannot tell what 912 has answered.
+                Too many incidents are open to read them all. For {unread} of them the console
+                cannot tell what 912 has answered.
               </Notice>
             ) : null}
             {snapshot === null ? (
@@ -235,7 +236,13 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
                 rowKey={(i) => i.id}
               />
             ) : readable ? (
-              <p className="text-muted">Sauti has shared no incident on the board with 912.</p>
+              <p className="text-muted">
+                {unread > 0
+                  ? "The console cannot tell whether Sauti has shared an incident on the board with 912."
+                  : link.state === "old"
+                    ? "When last read, Sauti had shared no incident on the board with 912."
+                    : "Sauti has shared no incident on the board with 912."}
+              </p>
             ) : null}
             {readable ? (
               <p className="text-muted">

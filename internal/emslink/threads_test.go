@@ -179,3 +179,75 @@ func TestOneIncidentCannotFillTheReply(t *testing.T) {
 		t.Errorf("one incident takes %d bytes (%v)", len(data), err)
 	}
 }
+
+// "No answer yet" must be true. What 912 said about the request that stands
+// counts, whatever it says later about its units or about an earlier request.
+func TestAnAnswerToTheRequestThatStandsIsNeverLost(t *testing.T) {
+	type report struct {
+		minute  int
+		unit    string
+		status  string
+		request int // 1 was taken back, 2 stands, 0 is none
+	}
+	crowd := []report{{30, "u0", "dispatched", 2}}
+	for i := range maxUnits + 5 {
+		crowd = append(crowd, report{31, fmt.Sprintf("old%02d", i), "cancelled", 1})
+	}
+	for _, x := range []struct {
+		name     string
+		say      []report
+		answered bool
+		shown    []string // units, in the order in which they came
+		more     int
+	}{
+		{"nothing", nil, false, nil, 0},
+		{"news of the earlier request only", []report{{30, "u1", "cancelled", 1}}, false, []string{"u1 cancelled"}, 0},
+		{"a unit that answers no request", []report{{30, "u1", "standby", 0}}, false, []string{"u1 standby"}, 0},
+		{"the answer is older than many others", crowd, true, append([]string{"u0 dispatched"}, slices.Repeat([]string{"old"}, maxUnits-1)...), 6},
+		{"the unit is freed from the earlier request later", []report{{30, "u1", "dispatched", 2}, {31, "u1", "cancelled", 1}}, true, []string{"u1 dispatched", "u1 cancelled"}, 0},
+		{"the same, but it arrives in the other order", []report{{31, "u1", "cancelled", 1}, {30, "u1", "dispatched", 2}}, true, []string{"u1 cancelled", "u1 dispatched"}, 0},
+		{"the unit has newer news without a request", []report{{30, "u1", "dispatched", 2}, {31, "u1", "standby", 0}}, true, []string{"u1 standby"}, 0},
+	} {
+		j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
+		events := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
+		ids := []*uuid.UUID{nil}
+		for _, f := range []string{incident.FlagAmbulanceNeeded, incident.FlagAmbulanceNotNeeded, incident.FlagAmbulanceNeeded} {
+			events = add(t, events, incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": f})
+			if err := j.Publish(build(t, redOnly(t), events)...); err != nil {
+				t.Fatal(err)
+			}
+			if id := threadsOf(j)[0].RequestID; id != nil {
+				ids = append(ids, id)
+			}
+		}
+		for _, r := range x.say {
+			m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: threadsOf(j)[0].Reference,
+				OccurredAt: begin.Add(time.Duration(r.minute) * time.Minute), Ambulance: &Ambulance{RequestID: ids[r.request], Status: r.status, Unit: r.unit}}
+			if _, err := j.Record(context.Background(), "912", EMS912().Reads, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := threadsOf(j)[0]
+		var shown []string
+		for _, m := range got.Answers {
+			if s := m.Ambulance.Unit + " " + m.Ambulance.Status; strings.HasPrefix(s, "old") {
+				shown = append(shown, "old")
+			} else {
+				shown = append(shown, s)
+			}
+		}
+		if got.Answered != x.answered || got.MoreUnits != x.more || !slices.Equal(shown, x.shown) {
+			t.Errorf("%s: answered %v, %d more, %q; want %v, %d, %q", x.name, got.Answered, got.MoreUnits, shown, x.answered, x.more, x.shown)
+		}
+		// Once the request is taken back, no answer to it counts for the next one.
+		for _, f := range []string{incident.FlagAmbulanceNotNeeded, incident.FlagAmbulanceNeeded} {
+			events = add(t, events, incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": f})
+			if err := j.Publish(build(t, redOnly(t), events)...); err != nil {
+				t.Fatal(err)
+			}
+			if threadsOf(j)[0].Answered {
+				t.Errorf("%s: after %s an old answer still counts", x.name, f)
+			}
+		}
+	}
+}

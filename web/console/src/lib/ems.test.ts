@@ -150,26 +150,23 @@ it("sorts what 912 said into seen, its decision and its units", () => {
   expect(readAnswers(asked, create(EMSIncidentSchema, { answers })).decision).toBeUndefined();
 });
 
-it.each([
-  ["nothing", [], false],
-  ["it has seen the incident", [{ status: "seen" }], false],
-  ["it accepts", [{ status: "accepted", requestId: "second" }], true],
-  ["it names a unit at once", [{ status: "dispatched", unit: "u1", requestId: "second" }], true],
-  [
-    "a unit of the request taken back",
-    [{ status: "cancelled", unit: "u1", requestId: "first" }],
-    false,
-  ],
-  ["a unit that answers no request", [{ status: "standby", unit: "u1" }], false],
-])("knows whether 912 has answered the request that stands: %s", (_name, answers, want) => {
-  const thread = create(EMSIncidentSchema, { requestId: "second", requestedAt: ago(MIN), answers });
-  const got = readAnswers(record({ ambulanceAskedAt: ago(MIN) }), thread);
-  expect(got.answered).toBe(want);
-  expect(thread.answers.some(got.isEarlier)).toBe(thread.answers[0]?.requestId === "first");
+it("counts what 912 said only for the request that stands", () => {
+  const said = { status: "dispatched", unit: "u1" };
+  const answers = [{ ...said, requestId: "second" }, { ...said, requestId: "first" }, said];
+  const about = { requestId: "second", requestedAt: ago(MIN), answers };
+  const asked = record({ ambulanceAskedAt: ago(MIN) });
+  // The link knows every answer, and this list may be shortened. So the link decides.
+  for (const answered of [true, false]) {
+    const got = readAnswers(asked, create(EMSIncidentSchema, { ...about, answered }));
+    expect(got.answered).toBe(answered);
+    expect(got.units.map(got.isEarlier)).toEqual([false, true, false]);
+  }
   // The responder has asked again since, or has taken the request back.
+  const thread = create(EMSIncidentSchema, { ...about, answered: true });
   for (const ems of [record({ ambulanceAskedAt: ago(0) }), record({}), undefined]) {
     const later = readAnswers(ems, thread);
     expect(later.answered).toBe(false);
-    expect(thread.answers.every((a) => !a.requestId || later.isEarlier(a))).toBe(true);
+    expect(later.units.map(later.isEarlier)).toEqual([true, true, false]);
   }
+  expect(readAnswers(asked, undefined).answered).toBe(false);
 });

@@ -159,11 +159,41 @@ it("says so when the link had to leave incidents out", async () => {
   expect(text()).not.toContain("912 has not been given this request");
 });
 
+it("says that nothing was shared only when it has read everything", async () => {
+  for (const [name, answer, want] of [
+    ["all", () => link(), "Sauti has shared no incident on the board with 912."],
+    ["old", () => link({ reachable: false }), "When last read, Sauti had shared no incident"],
+    ["some", () => link({ moreIncidents: 3 }), "The console cannot tell whether Sauti has shared"],
+  ] as const) {
+    mocks.getEMSLink.mockResolvedValue(answer());
+    const text = await show({ incidents: [red(1)] });
+    expect(text(), name).toContain(want);
+    if (name !== "all") expect(text(), name).not.toContain("Sauti has shared no incident");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+  }
+});
+
+it("says that 912 may have seen an incident before the link started", async () => {
+  const incidents = [{ reference: "ref-1" }];
+  for (const [kept, want] of [
+    [ago(MIN), 1],
+    [ago(60 * MIN), 0],
+  ] as const) {
+    mocks.getEMSLink.mockResolvedValue(link({ keptSince: kept, incidents }));
+    const text = await show({ incidents: [{ ...red(1), t2: ago(5 * MIN) }] });
+    expect(text()).toContain("912 has not confirmed that it has seen this incident.");
+    expect(text().split("would not show here").length - 1).toBe(want);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+  }
+});
+
 it("says that an answer from before the link started would not show", async () => {
   mocks.getEMSLink.mockResolvedValue(link({ keptSince: ago(MIN), incidents: [shared] }));
   const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
   expect(text()).toContain("No answer yet");
-  expect(text()).toContain("would not show here");
+  expect(text().split("would not show here")).toHaveLength(2); // once
 });
 
 it("shows what 912 decided and where its unit is, with an open request first", async () => {
@@ -177,6 +207,7 @@ it("shows what 912 decided and where its unit is, with an open request first", a
             { status: "accepted", requestId: "q", at: ago(3 * MIN) },
             { status: "dispatched", unit: "unit-4", requestId: "q", at: ago(2 * MIN) },
           ],
+          answered: true,
           moreUnits: 2,
         },
         { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
@@ -194,7 +225,7 @@ it("shows what 912 decided and where its unit is, with an open request first", a
   expect(rows).toHaveLength(2);
   expect(rows[0]).toContain("ref-2");
   expect(rows[1]).toMatch(
-    /ref-1.*Accepted.*unit-4.*Dispatched.*And 2 more units, with older news.*Seen by 912.*TEST-7/,
+    /ref-1.*Accepted.*unit-4.*Dispatched.*And 2 more reports on units, not shown here.*Seen by 912.*TEST-7/,
   );
   expect(text()).not.toContain("912 has not been given this request");
 });
@@ -207,6 +238,18 @@ it("does not take a unit of an earlier request for an answer to the new one", as
   expect(text()).toContain("No answer yet");
   // Its answer shows that it knows of the incident.
   expect(text()).not.toContain("912 has not confirmed that it has seen this incident");
+});
+
+it("shows both what a unit does now and what it did for an earlier request", async () => {
+  const unit = { unit: "unit-4", status: "cancelled", requestId: "old", at: ago(2 * MIN) };
+  const answers = [{ ...unit, status: "dispatched", requestId: "q", at: ago(3 * MIN) }, unit];
+  mocks.getEMSLink.mockResolvedValue(link({ incidents: [{ ...shared, answered: true, answers }] }));
+  const errors = vi.spyOn(console, "error");
+  const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
+  expect(text()).toMatch(/unit-4: Dispatched, .*unit-4: Cancelled, for an earlier request/);
+  expect(text()).not.toContain("No answer");
+  expect(errors).not.toHaveBeenCalled(); // React warns when two rows have the same key
+  errors.mockRestore();
 });
 
 it("does not take the answer to a request that was taken back for one to the new request", async () => {

@@ -831,7 +831,7 @@ threats:
       - An answer that is old, was never read or cannot be read is never shown as "no answer", and a lost link shows since when
       - A request that is not in the feed, a feed that has stopped and a silent 912 are each named
       - An answer counts only for the request that stands, by the database's times, and every message is checked against the contract again
-      - The reply holds 500 open incidents at most, the newest answer of each kind and 20 units for each incident, so what 912 says about one cannot hide the others
+      - The reply holds 500 open incidents at most, the newest answer of each kind and 20 reports on units for each incident, so what 912 says about one cannot hide the others
       - The roles of GetIncident; the browser never reaches ems-link
       - The address must be a loopback IP and production refuses it. Which program answers there is not proved, so before live use the answers are stored or the two programs identify each other
       - Nothing that 912 sends is stored, and an erased incident leaves the answers too
@@ -845,5 +845,6 @@ threats:
       - internal/emslink/threads_test.go::TestAThreadHasTheRequestThatStandsAndTheAnswersOf912
       - internal/emslink/threads_test.go::TestThreadsHoldOnlyIncidentsThatAreOpen
       - internal/emslink/threads_test.go::TestOneIncidentCannotFillTheReply
+      - internal/emslink/threads_test.go::TestAnAnswerToTheRequestThatStandsIsNeverLost
       - cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction
       - "planned:P0 stored answers, or proof between console-api and ems-link of who answers"

@@ -2221,8 +2221,10 @@ type EMSIncident struct {
 	RequestedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=requested_at,json=requestedAt,proto3" json:"requested_at,omitempty"`
 	// The newest of each kind: seen, the answer to this request, and each unit's status.
 	Answers []*EMSAnswer `protobuf:"bytes,4,rep,name=answers,proto3" json:"answers,omitempty"`
-	// Units that are left out above, those with the oldest news.
-	MoreUnits     int32 `protobuf:"varint,5,opt,name=more_units,json=moreUnits,proto3" json:"more_units,omitempty"`
+	// Reports on units that are left out above. Those on this request stay longest.
+	MoreUnits int32 `protobuf:"varint,5,opt,name=more_units,json=moreUnits,proto3" json:"more_units,omitempty"`
+	// Whether 912 has said anything about this request, also if no answer above shows it.
+	Answered      bool `protobuf:"varint,6,opt,name=answered,proto3" json:"answered,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2290,6 +2292,13 @@ func (x *EMSIncident) GetMoreUnits() int32 {
 		return x.MoreUnits
 	}
 	return 0
+}
+
+func (x *EMSIncident) GetAnswered() bool {
+	if x != nil {
+		return x.Answered
+	}
+	return false
 }
 
 // GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.
@@ -6902,7 +6911,7 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\x13expected_arrival_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x11expectedArrivalAt\x12\x1f\n" +
 	"\vfacility_id\x18\x06 \x01(\tR\n" +
 	"facilityId\x12.\n" +
-	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\xd7\x01\n" +
+	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\xf3\x01\n" +
 	"\vEMSIncident\x12\x1c\n" +
 	"\treference\x18\x01 \x01(\tR\treference\x12\x1d\n" +
 	"\n" +
@@ -6910,7 +6919,8 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\frequested_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12-\n" +
 	"\aanswers\x18\x04 \x03(\v2\x13.sauti.v1.EMSAnswerR\aanswers\x12\x1d\n" +
 	"\n" +
-	"more_units\x18\x05 \x01(\x05R\tmoreUnits\"\xe0\x03\n" +
+	"more_units\x18\x05 \x01(\x05R\tmoreUnits\x12\x1a\n" +
+	"\banswered\x18\x06 \x01(\bR\banswered\"\xe0\x03\n" +
 	"\x12GetEMSLinkResponse\x12\"\n" +
 	"\rdesk_calls_on\x18\x01 \x01(\bR\vdeskCallsOn\x12\x1e\n" +
 	"\n" +

@@ -198,6 +198,18 @@ An answer to a request that was taken back ends with:
 
 > When last read, 912 had not confirmed that it had seen this incident.
 
+> An answer from before {time} would not show here.
+
+> And {number of more reports} on units, not shown here.
+
+When the page lists no incident, it says one of these. The second is for an old reading, and the third for a reading that is not complete.
+
+> Sauti has shared no incident on the board with 912.
+
+> When last read, Sauti had shared no incident on the board with 912.
+
+> The console cannot tell whether Sauti has shared an incident on the board with 912.
+
 **What the console cannot know.**
 
 > The console cannot tell what 912 has answered.

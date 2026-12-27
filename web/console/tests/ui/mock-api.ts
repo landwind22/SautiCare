@@ -97,6 +97,7 @@ function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSche
         reference: "103-204-7713",
         requestId: REQUEST,
         requestedAt: ago(8 * MIN),
+        answered: true,
         answers: [
           { status: "seen", partnerIncidentId: "TEST-2026-000417", at: ago(20 * MIN) },
           { status: "accepted", requestId: REQUEST, at: ago(7 * MIN) },

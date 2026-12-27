@@ -272,8 +272,11 @@ type Thread struct {
 	Reference   incident.Reference `json:"reference"`
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
 	RequestedAt *time.Time         `json:"requested_at,omitzero"`
-	Answers     []Message          `json:"answers"`
-	// MoreUnits counts the units that Answers leaves out, beyond maxUnits.
+	// Answered reports whether 912 has said anything about RequestID. Answers may
+	// not show it: a unit can have newer news about something else.
+	Answered bool      `json:"answered,omitzero"`
+	Answers  []Message `json:"answers"`
+	// MoreUnits counts the reports on units that Answers leaves out, beyond maxUnits.
 	MoreUnits int `json:"more_units,omitzero"`
 }
 
@@ -285,16 +288,19 @@ const (
 	maxThreads = 500
 )
 
+// stands reports whether a message names the request that stands.
+func (t *Thread) stands(m Message) bool {
+	return t.RequestID != nil && m.Ambulance != nil && m.Ambulance.RequestID != nil && *m.Ambulance.RequestID == *t.RequestID
+}
+
 // counts reports whether an answer is about the incident as it stands: 912 has
 // seen it, it decides on the request that it has now, or it tells of a unit.
 func (t *Thread) counts(m Message) bool {
-	if a := m.Ambulance; a != nil {
-		return a.Unit != "" || (t.RequestID != nil && a.RequestID != nil && *a.RequestID == *t.RequestID)
-	}
-	return m.Acknowledgement != nil
+	return m.Acknowledgement != nil || (m.Ambulance != nil && m.Ambulance.Unit != "") || t.stands(m)
 }
 
-// trim leaves out the units with the oldest news, beyond maxUnits.
+// trim keeps maxUnits reports on units: first those on the request that stands,
+// then the newest.
 func (t *Thread) trim() {
 	var units []int // places in Answers
 	for i, m := range t.Answers {
@@ -305,19 +311,30 @@ func (t *Thread) trim() {
 	if len(units) <= maxUnits {
 		return
 	}
-	slices.SortStableFunc(units, func(a, b int) int { return t.Answers[b].OccurredAt.Compare(t.Answers[a].OccurredAt) })
+	slices.SortStableFunc(units, func(a, b int) int {
+		x, y := t.Answers[a], t.Answers[b]
+		if first := t.stands(x); first != t.stands(y) {
+			if first {
+				return -1
+			}
+			return 1
+		}
+		return y.OccurredAt.Compare(x.OccurredAt)
+	})
 	t.MoreUnits = len(units) - maxUnits
-	old := units[maxUnits:]
-	slices.Sort(old)
-	for _, i := range slices.Backward(old) {
+	rest := units[maxUnits:]
+	slices.Sort(rest)
+	for _, i := range slices.Backward(rest) {
 		t.Answers = slices.Delete(t.Answers, i, i+1)
 	}
 }
 
 // Threads lists the incidents that were shared and are neither over nor erased,
 // the first one first. Of several answers about the same thing only the newest
-// is there, by 912's own time, as the contract says. More counts the incidents
-// beyond maxThreads, which are left out.
+// is there, by 912's own time, as the contract says. News of a unit about an
+// earlier request is a thing of its own: 912 may free a unit from that request
+// after it sent the unit for the new one. More counts the incidents beyond
+// maxThreads, which are left out.
 func (j *Journal) Threads() (threads []Thread, more int) {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
@@ -348,9 +365,10 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 	more = max(0, len(out)-maxThreads)
 	out = out[:len(out)-more]
 	type place struct {
-		thread int
-		kind   Type
-		unit   string
+		thread  int
+		kind    Type
+		unit    string
+		earlier bool
 	}
 	newest := map[place]int{}
 	for _, m := range j.order {
@@ -359,8 +377,9 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 			continue
 		}
 		p := place{thread: i, kind: m.Type}
-		if m.Ambulance != nil {
-			p.unit = m.Ambulance.Unit
+		if a := m.Ambulance; a != nil {
+			p.unit, p.earlier = a.Unit, a.RequestID != nil && !out[i].stands(m)
+			out[i].Answered = out[i].Answered || out[i].stands(m)
 		}
 		if n, ok := newest[p]; !ok {
 			newest[p] = len(out[i].Answers)

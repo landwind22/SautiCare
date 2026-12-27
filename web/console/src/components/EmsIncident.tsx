@@ -58,6 +58,16 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
   const note = (a: EMSAnswer) => (isEarlier(a) ? ", for an earlier request" : "");
   const askedMs = tsToDate(incident.ems?.ambulanceAskedAt)?.getTime() ?? 0;
   const keptMs = tsToDate(link.data?.keptSince)?.getTime() ?? 0;
+  const noAnswer = delivery === "delivered" && !answered;
+  // 912 cannot have answered before Sauti knew that the incident is severe.
+  const sharedMs = tsToDate(incident.t2)?.getTime() ?? 0;
+  const moreReports =
+    thread?.moreUnits === 1 ? "1 more report" : `${thread?.moreUnits ?? 0} more reports`;
+  const lost = (
+    <span className="block">
+      An answer from before {formatEAT(link.data?.keptSince)} would not show here.
+    </span>
+  );
   return (
     <ul className="space-y-1">
       {decision ? (
@@ -74,7 +84,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
         </li>
       ) : null}
       {units.map((u) => (
-        <li key={u.unit}>
+        <li key={`${u.unit} ${u.requestId}`}>
           Unit <span className="font-mono [overflow-wrap:anywhere]">{u.unit}</span>:{" "}
           <strong className="font-semibold">{labelFor(u.status)}</strong>
           {note(u)}
@@ -84,9 +94,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
           ) : null}
         </li>
       ))}
-      {thread && thread.moreUnits > 0 ? (
-        <li>And {thread.moreUnits} more units, with older news.</li>
-      ) : null}
+      {thread && thread.moreUnits > 0 ? <li>And {moreReports} on units, not shown here.</li> : null}
       {delivery === "missing" ? (
         <li>
           <Badge tone="red">Not received</Badge> 912 has not been given this request.
@@ -96,16 +104,12 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
       {delivery === "unknown" ? (
         <li>The console cannot tell whether 912 has this request.</li>
       ) : null}
-      {delivery === "delivered" && !answered ? (
+      {noAnswer ? (
         <li>
           <Badge tone="yellow">
             {state === "old" ? "No answer when last read" : "No answer yet"}
           </Badge>
-          {askedMs < keptMs ? (
-            <span className="block">
-              An answer from before {formatEAT(link.data?.keptSince)} would not show here.
-            </span>
-          ) : null}
+          {askedMs < keptMs ? lost : null}
         </li>
       ) : null}
       {seen ? (
@@ -123,6 +127,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
           {state === "old"
             ? "When last read, 912 had not confirmed that it had seen this incident."
             : "912 has not confirmed that it has seen this incident."}
+          {sharedMs < keptMs && !(noAnswer && askedMs < keptMs) ? lost : null}
         </li>
       ) : null}
     </ul>
