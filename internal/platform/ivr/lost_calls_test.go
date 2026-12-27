@@ -165,7 +165,7 @@ func TestACallThatEndedWhileNobodyLedIsNotEscalated(t *testing.T) {
 	id := uuid.NewV7()
 	st := &bridgeStore{placed: map[uuid.UUID]uuid.UUID{id: uuid.NewV7()}, talked: true}
 	b, a, _ := bridgeRig(t, st, 30*time.Second)
-	a.bridged = map[string][]string{bridgePrefix + id.String(): {}, "somebody-elses": {}, bridgePrefix + "somebody-elses": {}}
+	a.bridged = map[string][]string{bridgePrefix + id.String(): {}, "somebody-elses": {}, bridgePrefix + "somebody-elses": {}, uuid.NewV7().String(): {}}
 	if err := b.Adopt(t.Context()); err != nil || len(st.escalations()) != 0 || !slices.Equal(a.destroyed, []string{bridgePrefix + id.String()}) {
 		t.Fatalf("escalated %v, destroyed %v (%v)", st.escalations(), a.destroyed, err)
 	}
