@@ -114,6 +114,7 @@ func TestNormalise(t *testing.T) {
 		"Eŋŋanda":           "engnganda",
 		"Eng'ng’anda":       "engnganda", // how intake keeps it (F-41)
 		"Ng'oma ring":       "ngoma ring",
+		"Ng‘oma ring":       "ngoma ring",
 		"":                  "",
 		"***":               "",
 		"Kawempe*Mkt":       "kawempe mkt",

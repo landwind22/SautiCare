@@ -28,6 +28,31 @@ import (
 	"sautihealth.com/sauti/internal/platform/egress"
 )
 
+// The preview menu has a code of its own. An emergency code equal to it would
+// answer "not registered" to a caller, so the demo does not start.
+func TestTheEmergencyCodeIsNotThePreviewMenus(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the demo refuses to run as root before it reads the configuration")
+	}
+	dir := filepath.Join(t.TempDir(), "config")
+	if err := os.CopyFS(dir, os.DirFS("../../config")); err != nil {
+		t.Fatal(err)
+	}
+	door := "ussd_code: \"" + incidentCode + "\"\nfree_number: 0800-XXX-XXX\n"
+	if err := os.WriteFile(filepath.Join(dir, "front-door.yaml"), []byte(door), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range append([]string{"initdb", "postgres"}, services...) { // asked for their version at most
+		if err := os.WriteFile(filepath.Join(dir, program), []byte("#!/bin/sh\necho postgres 18.7\n"), 0o700); err != nil { //nolint:gosec // executable
+			t.Fatal(err)
+		}
+	}
+	err := run(slog.New(slog.DiscardHandler), []string{"--config-dir", dir, "--pg-bin", dir, "--bin-dir", dir}, []string{"PATH=/usr/bin"})
+	if err == nil || !strings.Contains(err.Error(), "preview menu") {
+		t.Fatalf("run = %v", err)
+	}
+}
+
 // ADR-0039: the public demo never runs in production and never reaches a
 // real provider or store. It refuses before it starts anything.
 func TestRefusesProductionAndRealProviders(t *testing.T) {

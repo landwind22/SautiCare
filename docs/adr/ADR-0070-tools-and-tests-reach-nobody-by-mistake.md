@@ -28,11 +28,11 @@ How does Sauti make each of these either impossible or plain to see, without new
 
 **What people dial is in one file.** `config/front-door.yaml` holds the USSD code and the free number. A text names them as `{code}` and `{number}`. A text with a typed code or number is refused. intake-gw does not start if it does not serve that code. In production, ivr-controller does not start if it shows another number to the people it calls. The file is not gated, because a network assigns the code. The wording around it is gated.
 
-**A test system reaches nobody.** Outside production, SMS goes only to Africa's Talking's sandbox, as its `sandbox` user, or to a fake on the same machine. In production the opposite holds: dispatch-worker does not start with an SMS account that reaches nobody, or without a sender ID. ivr-controller does not start with a recording missing.
+**A test system reaches nobody.** Outside production, SMS goes only to Africa's Talking's sandbox, as its `sandbox` user, or to a fake on the same machine. In production the opposite holds: dispatch-worker does not start with the settings of the sandbox or a fake, or without a key or a sender ID. Only a real message can show that the account delivers. ivr-controller does not start with a recording missing.
 
-**Secrets and numbers never cross a network in clear.** The one HTTP client that Sauti uses refuses plain `http`, except to the same machine. It checks each hop, so a redirect cannot get around it. Every `--dsn` of `sautictl` falls back to `SAUTI_DSN`, so that no password has to be on a command line. The development commands' `--admin-dsn`, and the `--lookup-dsn` of `responder import`, do not.
+**Outbound HTTP never carries a secret or a number in clear.** The one HTTP client that Sauti uses refuses plain `http`, except to the same machine. It checks each hop, so a redirect cannot get around it. TLS for the stores is a separate item, and still open (P0). Every `--dsn` of `sautictl` falls back to `SAUTI_DSN`, so that no password has to be on a command line. The development commands' `--admin-dsn`, and the `--lookup-dsn` of `responder import`, do not.
 
-**The operator confirms.** `dispatch suspend`, `dispatch resume` and `incident split` ask for the word to be typed. Where nobody is at a terminal, they need `--yes`. If dispatch is already in that state, the command says so, says whose decision stands, and says that this one is not in the register. `gazetteer load --dry-run` does every write and check, and takes them back.
+**The operator confirms.** `dispatch suspend`, `dispatch resume` and `incident split` ask for the word to be typed. Where nobody is at a terminal, they need `--yes`. If dispatch is already in that state, the command says so, says whose decision stands, and says that this one is not in the register. A confirmation counts for the decision that the operator was shown: if another came while they typed, nothing changes, so an approval never clears a later suspension. `gazetteer load --dry-run` does every write and check, and takes them back.
 
 **The responder's menu tells the truth.** Its first screen says until when the responder is on duty, that they are off duty, or that no alert reaches them because a certificate, insurance or the kit check has lapsed (`alerts_paused`, a placeholder text). It does not say that dispatch as a whole is suspended. A responder refused for a lapsed certificate reads the same. Before, they read "no longer needed", which was false.
 
@@ -49,6 +49,8 @@ How does Sauti make each of these either impossible or plain to see, without new
 
 * Good: a new code or number is one line in `front-door.yaml`, and `SAUTI_USSD_SERVICE_CODES` or the caller ID with it. A process that disagrees with the texts does not start.
 * Good: a monitor can read `sautictl dispatch status --json`.
+* Bad: binaries and configuration are one release, and go back together. A new binary needs `front-door.yaml`, and an old one refuses `{code}` and `{number}` in a text message.
+* Bad: an error in `front-door.yaml` stops every process at its next start, the audit relay included, as an error in any other configuration file does. CI loads the files of every change.
 * Bad: a script that calls `dispatch suspend`, `dispatch resume` or `incident split` must now pass `--yes`.
 * Bad: an Asterisk on another host needs `https` for ARI. On the same host nothing changes.
 * Bad: Sauti cannot text a real phone at all until production is approved. A test with real phones and an approved text would need a new decision.

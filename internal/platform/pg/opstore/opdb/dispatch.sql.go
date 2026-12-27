@@ -551,6 +551,30 @@ func (q *Queries) DatabaseNow(ctx context.Context) (pgtype.Timestamptz, error) {
 	return now, err
 }
 
+const decideDispatch = `-- name: DecideDispatch :one
+SELECT op.decide_dispatch($1::boolean, $2::text, $3::uuid,
+                          $4::timestamptz)::boolean AS changed
+`
+
+type DecideDispatchParams struct {
+	Suspend bool
+	Reason  string
+	StaffID pgtype.UUID
+	Seen    pgtype.Timestamptz
+}
+
+func (q *Queries) DecideDispatch(ctx context.Context, arg DecideDispatchParams) (bool, error) {
+	row := q.db.QueryRow(ctx, decideDispatch,
+		arg.Suspend,
+		arg.Reason,
+		arg.StaffID,
+		arg.Seen,
+	)
+	var changed bool
+	err := row.Scan(&changed)
+	return changed, err
+}
+
 const declineAlert = `-- name: DeclineAlert :one
 SELECT op.decline_alert($1::uuid, $2::uuid, $3::text)::text AS outcome
 `
@@ -642,6 +666,31 @@ func (q *Queries) DispatchAssignments(ctx context.Context, incidentID pgtype.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const dispatchControl = `-- name: DispatchControl :one
+SELECT suspended, reason, staff_id, changed_at FROM op.dispatch_control
+`
+
+type DispatchControlRow struct {
+	Suspended bool
+	Reason    string
+	StaffID   pgtype.UUID
+	ChangedAt pgtype.Timestamptz
+}
+
+// The state and the decision behind it, in one read: from two, a decision in
+// between would be reported with the other's reason.
+func (q *Queries) DispatchControl(ctx context.Context) (DispatchControlRow, error) {
+	row := q.db.QueryRow(ctx, dispatchControl)
+	var i DispatchControlRow
+	err := row.Scan(
+		&i.Suspended,
+		&i.Reason,
+		&i.StaffID,
+		&i.ChangedAt,
+	)
+	return i, err
 }
 
 const dispatchEscalate = `-- name: DispatchEscalate :one

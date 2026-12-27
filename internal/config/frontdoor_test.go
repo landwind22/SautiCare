@@ -29,6 +29,28 @@ func TestTextsNameWhatPeopleDial(t *testing.T) {
 	}
 }
 
+// The questions and the visit form name neither today. A text that does later
+// is filled in like the others.
+func TestTheQuestionsMayNameWhatPeopleDial(t *testing.T) {
+	fs := minimalFS()
+	for file, c := range map[string][3]string{"gated/tool1.yaml": {approvedTool1, "Q2 en", "Ring {number}"},
+		"gated/tool2.yaml": {strings.Replace(approvedTool2, "outcome, lg", "'Kuba {code}', lg", 1), "{en: a,", "{en: '{number}',"}} {
+		changed := strings.Replace(c[0], c[1], c[2], 1)
+		if changed == c[0] {
+			t.Fatalf("%s: the case changes nothing", file)
+		}
+		fs[file] = &fstest.MapFile{Data: []byte(changed)}
+	}
+	b, err := Load(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Tool1.Danger.Prompt["en"] != "Ring 0800 100 200" || b.Tool2.Outcomes[0].Label["en"] != "0800 100 200" ||
+		b.Tool2.Prompt["en"] != "Kuba *284*77#" {
+		t.Fatalf("%q, %+v", b.Tool1.Danger.Prompt["en"], b.Tool2)
+	}
+}
+
 func TestATypedCodeOrNumberIsRefused(t *testing.T) {
 	for name, change := range map[string]struct{ file, data, want string }{
 		"a code in a text message": {"gated/sms.yaml", strings.Replace(approvedSMS, "{code}", "*384*1#", 1), "use {code}"},
