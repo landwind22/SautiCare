@@ -126,3 +126,66 @@ $$;
 
 REVOKE ALL ON FUNCTION op.bridge_targets_for_caller(bytea[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.bridge_targets_for_caller(bytea[]) TO op_ivr;
+
+-- 4. An acknowledgement ends the rings that it answers, and no others. It set the
+--    count of rings to 0 also when a newer escalation had begun to ring: a call
+--    that a new leader takes over can be acknowledged late, or once more. The
+--    newer one then rang again at once, and the backup line later than it should.
+--    rung_seq is the newest escalation that the last ring announced. The claim is
+--    0051's in all else.
+ALTER TABLE op.coordinator_calls ADD COLUMN rung_seq bigint;
+
+CREATE OR REPLACE FUNCTION op.claim_coordinator_calls(p_retry interval, p_limit int)
+RETURNS TABLE (incident_id uuid, seq bigint, reasons text[], roles text[], reference text, calls int, severity text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE
+    r       record;
+    v_calls int;
+BEGIN
+    FOR r IN
+        SELECT i.id AS inc, l.seq AS s, l.reasons AS why, l.roles AS rl, i.reference AS ref, i.severity AS sev
+          FROM op.incidents i
+          LEFT JOIN op.coordinator_calls c ON c.incident_id = i.id
+          CROSS JOIN LATERAL (
+              SELECT max(d.seq) AS seq, min(d.oldest_at) AS oldest_at,
+                     array_agg(d.reason ORDER BY d.seq) AS reasons, array_agg(d.role ORDER BY d.seq) AS roles
+                FROM (SELECT DISTINCT ON (e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''))
+                             e.payload ->> 'reason' AS reason, coalesce(e.payload ->> 'role', '') AS role, e.seq,
+                             min(e.recorded_at) OVER () AS oldest_at
+                        FROM op.incident_events e
+                       WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.seq > coalesce(c.acked_seq, 0)
+                       ORDER BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''), e.seq DESC) d) l
+         WHERE i.state NOT IN ('closed', 'merged')
+           AND l.seq IS NOT NULL
+           AND (c.last_call_at IS NULL OR c.last_call_at < clock_timestamp() - p_retry)
+         ORDER BY op.coordinator_rank(i.severity, i.danger), l.oldest_at
+         LIMIT p_limit
+    LOOP
+        INSERT INTO op.coordinator_calls AS cc (incident_id, calls, last_call_at, rung_seq) VALUES (r.inc, 1, clock_timestamp(), r.s)
+        ON CONFLICT (incident_id) DO UPDATE SET calls = cc.calls + 1, last_call_at = clock_timestamp(), rung_seq = r.s
+        RETURNING cc.calls INTO v_calls;
+        incident_id := r.inc;
+        seq := r.s;
+        reasons := r.why;
+        roles := r.rl;
+        reference := r.ref;
+        calls := v_calls;
+        severity := coalesce(r.sev, '');
+        RETURN NEXT;
+    END LOOP;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION op.acknowledge_coordinator_call(p_incident uuid, p_seq bigint) RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+    UPDATE op.coordinator_calls c
+       SET acked_seq = greatest(c.acked_seq, p_seq), acknowledged_at = clock_timestamp(),
+           calls = CASE WHEN c.rung_seq > p_seq THEN c.calls ELSE 0 END,
+           last_call_at = CASE WHEN c.rung_seq > p_seq THEN c.last_call_at END
+     WHERE c.incident_id = p_incident
+$$;

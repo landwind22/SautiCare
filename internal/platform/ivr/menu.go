@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 	"uuid"
@@ -13,10 +15,10 @@ import (
 	"sautihealth.com/sauti/internal/platform/ari"
 )
 
-// An answered forwarding or coordinator call says one menu: 1 acknowledges,
-// 3 repeats (ADR-0029 rule 2; ADR-0069). Without a key the menu is heard again
-// and then Sauti hangs up. Nothing is acknowledged, so the forward or the
-// escalation goes on as for a call that nobody answered.
+// An answered forwarding, coordinator or 912 desk call says one menu: 1
+// acknowledges, 3 repeats (ADR-0029 rule 2; ADR-0069). Without a key the menu is
+// heard again and then Sauti hangs up. Nothing is acknowledged, so the forward,
+// the escalation or the desk's round goes on as for a call that nobody answered.
 const (
 	// menuWait is how long after the prompt Sauti waits for a key.
 	menuWait = 10 * time.Second
@@ -38,7 +40,7 @@ type menuCall struct {
 
 	plays    int
 	replays  int
-	done     bool      // acknowledged: the closing prompt plays, then the call ends
+	done     bool      // acknowledged, perhaps before start: the closing prompt plays, then the call ends
 	current  string    // the prompt being heard: a key cuts it
 	until    time.Time // no key it offers by then: hang up
 	refused  time.Time // when Asterisk first refused the hang-up
@@ -54,6 +56,7 @@ type menuCalls struct {
 	tag       string // the kind's letter in playback IDs
 	opTimeout time.Duration
 	limit     time.Duration   // the longest a call goes without a key it offers
+	fixed     bool            // limit is the call's whole time: no key moves it
 	freed     func(ch string) // the call is over
 
 	run   sync.Mutex // serialises the calls' events and their timers
@@ -62,12 +65,18 @@ type menuCalls struct {
 }
 
 // start answers a call and says its menu. A call that is already served is
-// left alone: Adopt may find it before its event comes.
-func (m *menuCalls) start(ctx context.Context, e Event, st *menuCall) {
+// left alone: Adopt may find it before its event comes, or while that event is
+// being handled. So prepare, which reads what the call is about, runs under the
+// same lock. It returns nil for a call that it has ended or left.
+func (m *menuCalls) start(ctx context.Context, e Event, prepare func() *menuCall) {
 	m.run.Lock()
 	defer m.run.Unlock()
 	ch := e.ChannelID
 	if m.call(ch) != nil {
+		return
+	}
+	st := prepare()
+	if st == nil {
 		return
 	}
 	if e.Found {
@@ -79,6 +88,10 @@ func (m *menuCalls) start(ctx context.Context, e Event, st *menuCall) {
 	m.mu.Unlock()
 	if _, err := bounded(ctx, m.opTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, m.ari.Answer(c, ch) }); err != nil {
 		m.log.Error(m.kind+" call not answered", "incident", st.incident, "err", err) // a menu that then cannot play is tried again
+	}
+	if st.done {
+		m.say(ctx, ch, st, []string{st.closing})
+		return
 	}
 	m.say(ctx, ch, st, st.menu(ctx))
 }
@@ -126,7 +139,9 @@ func (m *menuCalls) handle(ctx context.Context, e Event) {
 func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit string) {
 	op, cancel := context.WithTimeout(ctx, m.opTimeout)
 	defer cancel()
-	st.replays, st.until = 0, time.Now().Add(m.limit)
+	if st.replays = 0; !m.fixed {
+		st.until = time.Now().Add(m.limit)
+	}
 	cut(op, m.ari, &st.current)
 	if digit == "1" {
 		err := st.acknowledge(op)
@@ -153,10 +168,11 @@ func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit stri
 
 // silent runs when nobody has pressed a key the call offers. A process that no
 // longer leads does nothing: the next leader serves the call (Outbound.Adopt).
+// A key's own context lasts longer than the term, and may have armed the timer.
 func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int) {
 	m.run.Lock()
 	defer m.run.Unlock()
-	if m.call(ch) != st || st.timerGen != gen || ctx.Err() != nil {
+	if m.call(ch) != st || st.timerGen != gen || termEnded(ctx) {
 		return
 	}
 	if st.done || st.replays == menuReplays || !time.Now().Before(st.until) {
@@ -209,8 +225,8 @@ func (m *menuCalls) arm(ctx context.Context, ch string, st *menuCall, d time.Dur
 	st.timer = time.AfterFunc(d, func() { m.silent(ctx, ch, st, gen) })
 }
 
-// hangUp ends a call. The line is free once Asterisk has taken the hang-up (reported), because the
-// StasisEnd may never reach this process. A refused hang-up is tried again for
+// hangUp ends a call. The line is free once Asterisk has taken the hang-up
+// (reported), because the StasisEnd may never reach this process. A refused hang-up is tried again for
 // hangupGiveUp; then the line stays held until the call's end or the next
 // reconcile.
 func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
@@ -242,8 +258,9 @@ func (m *menuCalls) call(ch string) *menuCall {
 	return m.calls[ch]
 }
 
-// forget leaves every call to the next leader, which finds them in Asterisk.
-func (m *menuCalls) forget() {
+// forget leaves every call to the next leader, which finds them in Asterisk. It
+// returns their channels.
+func (m *menuCalls) forget() []string {
 	m.run.Lock()
 	defer m.run.Unlock()
 	m.mu.Lock()
@@ -253,7 +270,9 @@ func (m *menuCalls) forget() {
 			st.timer.Stop()
 		}
 	}
+	left := slices.Collect(maps.Keys(m.calls))
 	clear(m.calls)
+	return left
 }
 
 // release forgets a call that is over. Its timer then finds nothing to do.

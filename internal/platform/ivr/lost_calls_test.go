@@ -111,6 +111,47 @@ func TestACallerLeftDuringTheLookUpIsReallyHandedOver(t *testing.T) {
 	}
 }
 
+// The bridge of a call that was not answered is destroyed, and the leader ends
+// before the ringing has stopped. The caller is in no bridge then, but the tone
+// they hear is not that of a look-up.
+func TestACallerWhoseBridgeIsGoneIsReallyHandedOver(t *testing.T) {
+	for name, fails := range map[string]int{"Asterisk stops the tone": 0, "at the third request": 2} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
+				a.tones["in-1"], a.failStops = ringing("in-1"), fails
+				if err := b.Adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				after(time.Minute)
+				if !slices.Equal(a.moved(), []string{"in-1→" + FallbackContext}) {
+					t.Fatalf("handed over %v; the tone %q still plays", a.moved(), a.tones["in-1"])
+				}
+			})
+		})
+	}
+}
+
+// The term ends while a number is looked up. The next leader may be an older
+// release, which does not know that tone: it does not play on.
+func TestTheToneOfALookUpEndsWithTheTerm(t *testing.T) {
+	resp := uuid.NewV7()
+	for name, st := range map[string]*bridgeStore{
+		"nobody to connect": {},
+		"a call to place": {responders: map[string]uuid.UUID{responderNum: resp},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}},
+	} {
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		term, end := context.WithCancel(t.Context())
+		st.onLookup = end
+		b.Handle(term, Event{Type: EventStasisStart, ChannelID: "in-1", CallerNumber: responderNum, Args: []string{"bridge"}})
+		if a.tones["in-1"] != "" || len(a.moved()) != 0 || len(a.hungUp) != 0 {
+			t.Errorf("%s: the tone %q plays on, handed over %v, hung up %v", name, a.tones["in-1"], a.moved(), a.hungUp)
+		}
+	}
+}
+
 // Asterisk plays the ringing tone, but its answer is lost. The tone has no end,
 // so it is stopped all the same before anything else is asked of the call.
 func TestAToneWhoseAnswerWasLostIsStopped(t *testing.T) {
@@ -874,27 +915,6 @@ func TestAnAnswerAndItsKeyQueuedWhenTheTermEndsStillCount(t *testing.T) {
 		wait()
 		if len(fs.acked) != 1 {
 			t.Fatalf("recorded %v", fs.acked)
-		}
-	})
-}
-
-// A key waits behind a slow event when the call's time runs out. The call is hung
-// up, and the key still counts: it was pressed before.
-func TestAKeyThatWaitsWhenTheTimeRunsOutStillCounts(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		d, a, st := desk(t, gazetteer(t))
-		d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "desk", Args: []string{"ems-desk", st.id.String()}})
-		after(DefaultDeskTalk)
-		if a.hangups("desk") != 1 {
-			t.Fatalf("hung up %v, want the call once", a.hungUp)
-		}
-		d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
-		if st.count(incident.FlagDeskSeen) != 1 {
-			t.Errorf("flags %v: the key is lost", st.keys)
-		}
-		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "desk"})
-		if len(d.calls) != 0 {
-			t.Error("the call is remembered after it ended")
 		}
 	})
 }

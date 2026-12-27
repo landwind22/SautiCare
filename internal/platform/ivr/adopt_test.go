@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"testing"
@@ -10,7 +11,6 @@ import (
 	"uuid"
 
 	"sautihealth.com/sauti/internal/dispatch"
-	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/ari"
 )
 
@@ -55,6 +55,17 @@ func foundRigs(t *testing.T, f func(t *testing.T, r foundRig)) {
 				}
 				return o
 			}
+		case *DeskCalls:
+			c.live.forget()
+			args = []string{"ems-desk", c.c.Store.(*deskStore).id.String()}
+			process = func() Outbound {
+				o := out(r.ari)
+				var err error
+				if o.Desk, err = NewDeskCalls(c.c); err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
 		}
 		r.ari.channels = []ari.Channel{{ID: r.ch, App: "sauti-alerts", Args: args, Up: true}}
 		f(t, foundRig{ari: r.ari, ch: r.ch, process: process, first: r.ari.played()[0], recorded: r.acked})
@@ -73,24 +84,6 @@ func foundRigs(t *testing.T, f func(t *testing.T, r foundRig)) {
 				}
 				return o
 			}})
-		})
-	})
-	t.Run("912 desk", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			d, a, st := desk(t, gazetteer(t))
-			process := func() Outbound {
-				o := out(&a.alertARI)
-				var err error
-				if o.Desk, err = NewDeskCalls(d.c); err != nil {
-					t.Fatal(err)
-				}
-				return o
-			}
-			args := []string{"ems-desk", st.id.String()}
-			process().Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: args})
-			a.channels = []ari.Channel{{ID: "c", App: "sauti-alerts", Args: args, Up: true}}
-			f(t, foundRig{ari: &a.alertARI, ch: "c", process: process, first: a.played()[0],
-				recorded: func() int { return st.count(incident.FlagDeskSeen) }})
 		})
 	})
 }
@@ -132,8 +125,12 @@ func TestALeaderServesTheCallsItLeftBehind(t *testing.T) {
 		}
 		end()
 		p.Forget()
+		after(time.Millisecond)
 		if err := p.Adopt(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		if played, _ := r.ari.names(); len(played) != 3 || played[1] == played[2] {
+			t.Fatalf("played %v: the end of the one before would be taken for the end of this one", played)
 		}
 		after(time.Hour) // nobody presses a key: the call ends
 		if n := r.ari.hangups(r.ch); len(r.ari.played()) != 5 || n != 1 {
@@ -186,6 +183,119 @@ func TestTheNextLeaderKnowsBothTiersOfAnEscalation(t *testing.T) {
 		k.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "second", Digit: "1"})
 		if cs.acked[inc] != 9 || a.hangups("line") != 1 || a.hangups("second") != 0 {
 			t.Fatalf("acknowledged %v, hung up %v", cs.acked, a.hungUp)
+		}
+	})
+}
+
+// The leader ended just after a coordinator pressed 1, before the call said so or
+// the other tier's phone was told. The next one does not say an escalation as
+// open that somebody has: it says that it is acknowledged, and ends the call. If
+// the store does not tell, the call begins again.
+func TestAnEscalationAcknowledgedBeforeIsNotSaidAsOpen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		acked int64
+		err   error
+		known bool
+	}{"this one": {9, nil, true}, "a later one": {12, nil, true}, "an earlier one": {8, nil, false}, "the store does not tell": {9, errors.New("db down"), false}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				inc := uuid.NewV7()
+				a, cs := &alertARI{}, &coordStore{acked: map[uuid.UUID]int64{inc: tc.acked}, failKnown: tc.err}
+				k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.channels = []ari.Channel{{ID: "line", App: "sauti-alerts", Up: true,
+					Args: []string{"escalation", inc.String(), "9", reasonPairs([]string{"no_eligible_responder"}, []string{"vht"}), "1234567894"}}}
+				if err := (Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}).Adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				closing := []string{"sauti/en/escalation-acknowledged"}
+				if p := a.played(); len(p) != 1 || slices.Equal(p[0], closing) != tc.known {
+					t.Fatalf("heard %v, want only the end: %v", p, tc.known)
+				}
+				a.finish(t, k, "line")
+				after(time.Second)
+				if hung := a.hangups("line") == 1; hung != tc.known {
+					t.Fatalf("hung up: %v, want %v", hung, tc.known)
+				}
+			})
+		})
+	}
+}
+
+// Asterisk does not say which calls it holds, so a coordinator may be on the
+// line about another incident. It is not rung until Asterisk has said so, or
+// until lineUnknownFor has passed: then ringing twice is the smaller harm.
+func TestALineThatMayBeInUseIsNotRungAtOnce(t *testing.T) {
+	for name, fails := range map[string]int{"Asterisk answers the second time": 1, "it never answers": 100} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a, cs := &alertARI{failList: fails}, &coordStore{calls: []dispatch.CoordinatorCall{escalation(2)}, acked: map[uuid.UUID]int64{}}
+				k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}
+				began := time.Now()
+				for range 100 {
+					adopted := o.Adopt(t.Context()) == nil
+					n, _ := k.RunOnce(t.Context())
+					if waited := time.Since(began); (n == 1) != (adopted || waited >= lineUnknownFor) {
+						t.Fatalf("rang %d after %s, Asterisk has answered: %v", n, waited, adopted)
+					}
+					if n == 1 {
+						return
+					}
+					after(time.Second)
+				}
+				t.Fatal("the line was never rung")
+			})
+		})
+	}
+}
+
+// Asterisk's list and the call's own event come at the same time, and the
+// database is slow. The call is served once, and nobody hangs up on it because
+// the second look at the database failed.
+func TestACallFoundWhileItsEventIsHandledIsServedOnce(t *testing.T) {
+	a, reading := &alertARI{}, make(chan struct{})
+	fs := &forwardStore{claimed: map[string]bool{}, slowReads: 1, reading: reading}
+	fc, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: fs, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t),
+		OpTimeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"forward", uuid.NewV7().String(), "hc_test_1"}
+	a.channels = []ari.Channel{{ID: "fwd-1", App: "sauti-alerts", Args: args, Up: true}}
+	o := Outbound{ARI: a, App: "sauti-alerts", Forwards: fc, Log: slog.New(slog.DiscardHandler)}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		o.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "fwd-1", Args: args})
+	}()
+	<-reading // the event's handling asks the database
+	if err := o.Adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-served
+	if n := len(a.played()); n != 1 || a.hangups("fwd-1") != 0 {
+		t.Fatalf("plays %d hangups %d", n, a.hangups("fwd-1"))
+	}
+}
+
+// Asterisk refuses the first words of a call that was answered. They are tried
+// again: the person who picked up does not stay in silence.
+func TestAnAnsweredCallWhoseFirstWordsFailIsTriedAgain(t *testing.T) {
+	foundRigs(t, func(t *testing.T, r foundRig) {
+		r.ari.set(func() { r.ari.failPlay, r.ari.failAnswer = true, true })
+		o := r.process()
+		o.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: r.ch, Args: r.ari.channels[0].Args})
+		before := len(r.ari.played())
+		r.ari.set(func() { r.ari.failPlay, r.ari.failAnswer = false, false })
+		after(menuWait)
+		if p := r.ari.played(); len(p) != before+1 || !slices.Equal(p[before], r.first) {
+			t.Fatalf("%d prompts after Asterisk works again, want one more", len(p)-before)
 		}
 	})
 }

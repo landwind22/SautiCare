@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 	"uuid"
 
@@ -63,21 +62,12 @@ const (
 	deskMaxAge = time.Hour
 )
 
-type deskCall struct {
-	incident uuid.UUID
-	facts    dispatch.MessageFacts
-	plays    int
-	done     bool
-	current  string
-	hangupOn string
-	timer    *time.Timer // set under DeskCalls.mu
-}
-
 // DeskCalls rings the 912 desk: press 1 to confirm, 3 to hear it again.
 type DeskCalls struct {
-	c     DeskCallsConfig
-	mu    sync.Mutex
-	calls map[string]*deskCall
+	c DeskCallsConfig
+	// live ends each call after Talk, whatever is pressed: the next one relies
+	// on it.
+	live *menuCalls
 }
 
 // NewDeskCalls validates the wiring.
@@ -99,7 +89,8 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	if c.Retry < c.Ring+c.Talk+deskMargin {
 		return nil, fmt.Errorf("ivr: desk calls need at least %s between two calls", c.Ring+c.Talk+deskMargin)
 	}
-	return &DeskCalls{c: c, calls: map[string]*deskCall{}}, nil
+	return &DeskCalls{c: c, live: &menuCalls{ari: c.ARI, log: c.Log, kind: "912 desk", tag: "d", opTimeout: c.OpTimeout, limit: c.Talk, fixed: true,
+		calls: map[string]*menuCall{}}}, nil
 }
 
 // RunOnce rings about every incident that is due. The flag is recorded before
@@ -205,112 +196,36 @@ func (d *DeskCalls) Run(ctx context.Context, every time.Duration, onErr func(err
 
 // Handle runs answered desk calls.
 func (d *DeskCalls) Handle(ctx context.Context, e Event) {
-	op, cancel := context.WithTimeout(ctx, d.c.OpTimeout)
-	defer cancel()
-	d.mu.Lock()
-	st := d.calls[e.ChannelID]
-	d.mu.Unlock()
-	if e.Type == EventStasisStart {
-		if st == nil { // else Adopt found the call before its event came
-			d.answered(ctx, op, e)
-		}
+	if e.Type != EventStasisStart {
+		d.live.handle(ctx, e)
 		return
 	}
-	if st == nil {
-		return
-	}
-	switch e.Type {
-	case EventDTMF:
-		if st.done || !outboundKey(e.Digit) {
-			return
-		}
-		cut(op, d.c.ARI, &st.current)
-		if e.Digit == "3" {
-			d.play(op, e.ChannelID, st, d.sounds(st.facts))
-			return
-		}
-		_, err := d.c.Store.FlagIncident(op, st.incident, 0, incident.FlagDeskSeen, "ems-desk:seen")
-		if errors.Is(err, incident.ErrIllegalTransition) {
-			// Sauti has ended the incident during the call. Nothing is stored, so
-			// the desk must not hear that it is.
-			d.c.Log.Info("the desk confirmed an incident that is over", "incident", st.incident)
-			_ = hangupFresh(op, d.c.ARI, e.ChannelID)
-			return
-		}
-		if err != nil {
-			d.c.Log.Error("the desk's confirmation was not recorded", "incident", st.incident, "err", err)
-			return // no closing words: the desk may press again
-		}
-		st.done = true
-		st.plays++
-		st.hangupOn = endAfter(op, d.c.ARI, e.ChannelID, fmt.Sprintf("%s-d%d", e.ChannelID, st.plays), []string{base(d.c.Language) + "ems-desk-confirmed"})
-		st.current = st.hangupOn
-	case EventPlaybackFinished:
-		current := st.current == e.PlaybackID
-		if current {
-			st.current = ""
-		}
-		if (st.hangupOn != "" && st.hangupOn == e.PlaybackID) || (current && failed(e)) {
-			_ = hangupFresh(op, d.c.ARI, e.ChannelID)
-		}
-	case EventStasisEnd, EventHangupRequest:
-		d.mu.Lock()
-		if st.timer != nil {
-			st.timer.Stop()
-		}
-		delete(d.calls, e.ChannelID)
-		d.mu.Unlock()
-	}
-}
-
-func (d *DeskCalls) answered(ctx, op context.Context, e Event) {
+	id, err := uuid.UUID{}, errors.New("no incident")
 	if len(e.Args) == 2 {
-		if id, err := uuid.Parse(e.Args[1]); err == nil {
-			if facts, err := d.c.Store.MessageFacts(op, id); err == nil {
-				st := &deskCall{incident: id, facts: facts, plays: firstPlay(e)}
-				d.mu.Lock()
-				d.calls[e.ChannelID] = st
-				d.mu.Unlock()
-				d.limit(ctx, e.ChannelID, st)
-				if d.c.ARI.Answer(op, e.ChannelID) == nil {
-					d.play(op, e.ChannelID, st, d.sounds(facts))
-				}
-				return
-			}
-		}
+		id, err = uuid.Parse(e.Args[1])
 	}
-	_ = hangupFresh(op, d.c.ARI, e.ChannelID)
-}
-
-// limit ends the call after Talk, whatever is pressed. The next call relies on
-// it. The end of the call removes its state: a key that was pressed before the
-// hang-up may still wait in the lane, ahead of that event.
-func (d *DeskCalls) limit(ctx context.Context, ch string, st *deskCall) {
-	bg := context.WithoutCancel(ctx)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	st.timer = time.AfterFunc(d.c.Talk, func() {
-		d.mu.Lock()
-		live := d.calls[ch] == st
-		d.mu.Unlock()
-		if live {
-			d.c.Log.Warn("a desk call reached its time limit", "incident", st.incident)
-			_ = hangupFresh(bg, d.c.ARI, ch)
+	if err != nil {
+		_ = hangupFresh(ctx, d.c.ARI, e.ChannelID)
+		return
+	}
+	d.live.start(ctx, e, func() *menuCall {
+		facts, ok := factsOrEnd(ctx, d.c.ARI, d.c.Store, d.c.Log, d.c.OpTimeout, e.ChannelID, id)
+		if !ok {
+			return nil
 		}
+		return &menuCall{incident: id, closing: base(d.c.Language) + "ems-desk-confirmed",
+			menu: func(context.Context) []string { return d.sounds(facts) },
+			acknowledge: func(c context.Context) error {
+				_, err := d.c.Store.FlagIncident(c, id, 0, incident.FlagDeskSeen, "ems-desk:seen")
+				return err
+			}}
 	})
 }
 
-// HangUpAll ends the calls of this process when its term ends: the next leader
-// does not know them, and could not hear their keys.
+// HangUpAll ends the calls of this process when its term ends: the desk is rung
+// again about an incident that nobody has confirmed.
 func (d *DeskCalls) HangUpAll(ctx context.Context) {
-	d.mu.Lock()
-	calls := d.calls
-	d.calls = map[string]*deskCall{}
-	d.mu.Unlock()
-	for ch, st := range calls {
-		if st.timer != nil {
-			st.timer.Stop()
-		}
+	for _, ch := range d.live.forget() {
 		_ = hangupFresh(ctx, d.c.ARI, ch)
 	}
 }
@@ -323,12 +238,4 @@ func (d *DeskCalls) sounds(f dispatch.MessageFacts) []string {
 	out = append(out, spokenCondition(d.c.Language, f)...)
 	out = append(out, spokenPlace(d.c.Language, d.c.Gazetteer, f)...)
 	return append(out, b+"ems-desk-options")
-}
-
-func (d *DeskCalls) play(ctx context.Context, ch string, st *deskCall, sounds []string) {
-	st.plays++
-	pb := fmt.Sprintf("%s-d%d", ch, st.plays)
-	if d.c.ARI.Play(ctx, ch, pb, sounds) == nil {
-		st.current = pb
-	}
 }
