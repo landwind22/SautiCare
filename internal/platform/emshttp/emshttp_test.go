@@ -332,8 +332,8 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	defer partner.Close()
 	c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(cert.TLS.Leaf)))
 	m := r.message(emslink.IncidentAcknowledged)
-	for code, want := range map[int]string{0: "unanswered", 200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
-		413: "refused", 415: "refused", 422: "refused", 307: "later", 401: "later", 403: "later", 405: "later", 408: "later", 429: "later", 500: "later", 503: "later"} {
+	for code, want := range map[int]string{0: "uncertain", 200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
+		413: "refused", 415: "refused", 422: "refused", 307: "later", 401: "later", 403: "later", 405: "later", 408: "later", 429: "later", 500: "uncertain", 502: "uncertain", 503: "later", 504: "uncertain"} {
 		status = code
 		err := c.Send(t.Context(), m)
 		got := "later"
@@ -341,8 +341,8 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 			got = "done"
 		} else if errors.Is(err, emslink.ErrRefused) {
 			got = "refused"
-		} else if errors.Is(err, emslink.ErrUnanswered) {
-			got = "unanswered"
+		} else if errors.Is(err, emslink.ErrUncertain) {
+			got = "uncertain"
 		}
 		if got != want {
 			t.Errorf("%d: %s, want %s (%v)", code, got, want, err)
@@ -356,12 +356,17 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	stranger := must[TestCert](t)(must[*TestCA](t)(NewTestCA()).Issue("sauti"))
 	for range 20 {
 		c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(stranger.TLS), Pin(cert.TLS.Leaf)))
-		if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUnanswered) {
+		if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUncertain) {
 			t.Fatalf("a certificate that the partner turns down: err = %v, want a temporary failure, and no doubt that it has nothing", err)
 		}
 	}
 	partner.Close()
-	if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUnanswered) {
+	// On a connection from before, the message can go out before the close shows.
+	if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) {
+		t.Errorf("a partner that just went down: err = %v, want a temporary failure", err)
+	}
+	c = must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(cert.TLS.Leaf)))
+	if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUncertain) {
 		t.Errorf("a partner that is down: err = %v, want a temporary failure, and no doubt that it has nothing", err)
 	}
 }

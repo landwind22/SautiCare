@@ -60,7 +60,7 @@ func refusesOne(status int) bool {
 // message. An answer about this one message is an emslink.ErrRefused, so that
 // it does not hold up the next emergency. Everything else is about the link or
 // the partner's access: it is temporary, and the same message is sent again. It
-// is an emslink.ErrUnanswered if the partner was reached and may have the message.
+// is an emslink.ErrUncertain if the partner was reached and may have the message.
 func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 	data, err := emslink.Encode(m)
 	if err != nil {
@@ -76,7 +76,7 @@ func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 	res, err := c.http.Do(req)
 	// A TLS alert is an answer: the partner turned our certificate down.
 	if alert, ok := errors.AsType[*net.OpError](err); err != nil && reached && (!ok || alert.Op != "remote error") {
-		return fmt.Errorf("%w: %w", emslink.ErrUnanswered, err)
+		return fmt.Errorf("%w: %w", emslink.ErrUncertain, err)
 	}
 	if err != nil {
 		return fmt.Errorf("emshttp: sending: %w", err)
@@ -88,6 +88,8 @@ func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 		return nil
 	case refusesOne(code):
 		return fmt.Errorf("%w: status %d", emslink.ErrRefused, res.StatusCode)
+	case code >= 500 && code != http.StatusServiceUnavailable: // it may have failed after it kept the message
+		return fmt.Errorf("%w: status %d", emslink.ErrUncertain, res.StatusCode)
 	}
 	return fmt.Errorf("emshttp: the partner answered %d", res.StatusCode)
 }

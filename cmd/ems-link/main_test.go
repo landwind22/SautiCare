@@ -241,8 +241,8 @@ func TestARequestReachesOnly912(t *testing.T) {
 	for _, x := range []struct {
 		who  string
 		cert emshttp.TestCert
-		want []bool // given and received, after each of two requests
-	}{{"the facility", c.facility, []bool{false, false, false, false}}, {"912", c.desk, []bool{true, false, true, true}}} {
+		want []bool // not given and received, after each of two requests
+	}{{"the facility", c.facility, []bool{true, false, true, false}}, {"912", c.desk, []bool{false, false, false, true}}} {
 		client := egress.NewClientWithTransport([]string{"127.0.0.1"}, 5*time.Second, &http.Transport{TLSClientConfig: c.client(x.cert)})
 		next, got := "", []bool(nil)
 		for range 2 { // the second request proves that the first page arrived
@@ -257,10 +257,10 @@ func TestARequestReachesOnly912(t *testing.T) {
 			if err != nil || len(threads) != 1 || threads[0].RequestID == nil {
 				t.Fatalf("%s: %v, %+v", x.who, err, threads)
 			}
-			next, got = page.Next, append(got, threads[0].Given, threads[0].Received)
+			next, got = page.Next, append(got, threads[0].NotGiven, threads[0].Received)
 		}
 		if !slices.Equal(got, x.want) {
-			t.Errorf("while %s reads: given and received are %v, want %v", x.who, got, x.want)
+			t.Errorf("while %s reads: not given and received are %v, want %v", x.who, got, x.want)
 		}
 	}
 }
@@ -279,15 +279,15 @@ func TestAPushIsNotedAsItWent(t *testing.T) {
 	ask := page.Messages[len(page.Messages)-1]
 	var taken atomic.Int64
 	for _, x := range []struct {
-		err             error
-		given, received bool
-	}{{errors.New("down"), false, false}, {emslink.ErrUnanswered, true, false}, {nil, true, true}} {
+		err                error
+		notGiven, received bool
+	}{{errors.New("down"), true, false}, {emslink.ErrUncertain, false, false}, {nil, false, true}} {
 		n := noting{sendFunc(func(context.Context, emslink.Message) error { return x.err }), p.journal, &taken}
 		if err := n.Send(t.Context(), ask); !errors.Is(err, x.err) || (taken.Load() != 0) != (x.err == nil) {
 			t.Errorf("%v: err = %v, last taken %d", x.err, err, taken.Load())
 		}
-		if threads, _ := p.journal.Threads(); threads[0].Given != x.given || threads[0].Received != x.received {
-			t.Errorf("%v: given %v and received %v, want %v and %v", x.err, threads[0].Given, threads[0].Received, x.given, x.received)
+		if threads, _ := p.journal.Threads(); threads[0].NotGiven != x.notGiven || threads[0].Received != x.received {
+			t.Errorf("%v: not given %v and received %v, want %v and %v", x.err, threads[0].NotGiven, threads[0].Received, x.notGiven, x.received)
 		}
 	}
 }

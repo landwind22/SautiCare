@@ -23,16 +23,25 @@ Chosen: three states, decided by `ems-link` for each request, in memory only.
 | What `ems-link` knows | What the console says |
 |---|---|
 | **Received.** 912 asked for what follows the request, its own address took it, or it answered it | "No answer yet", or the answer |
-| **Given.** Sauti handed the request out, and nothing shows that it arrived | "The console cannot tell whether 912 has this request." |
-| **Neither.** 912 has not asked for it, could not be reached, turned Sauti's certificate down, answered with an error, or refused it | "912 has not been given this request." in red |
+| **Not given.** 912 has not asked for it, could not be reached, or turned away the only copies that Sauti sent | "912 has not been given this request." in red |
+| **Neither.** Sauti handed the request out, and nothing shows whether it arrived | "The console cannot tell whether 912 has this request." |
 
-A published request has 15 seconds from its publication, by the clock of the server, before the console says one of the last two. Until then it is "on its way". A request that `ems-link` published before it last started counts as unknown, because the proof is lost with a restart.
+**The red words need a positive statement.** `ems-link` says `not_given`. If that is absent for a request in the feed, the console cannot tell. An older `ems-link` or `console-api` does not send it.
+
+**A later refusal does not take back an earlier copy.** If 912 did not answer the first try and refuses the second, it may have kept the first.
+
+**Not every error means that 912 has nothing.** A 500, 502 or 504 can follow after 912 kept the message, so nobody can tell. A 503, a refusal, a refused connection and a certificate that 912 turns down mean that it did not take the message.
+
+**The 15 seconds start when 912 can first read the request.** That is `published_at`, the moment at which `ems-link` puts the request in the feed. It can be later than the event, when the incident turns red late or when the feed is behind. For those 15 seconds the request is "on its way".
+
+**A restart loses the proof.** A request that is older than the last start of `ems-link` counts as unknown until 912 shows that it has it.
 
 This replaces the row "912 does not have the request" and the paragraph about proof in ADR-0064. The rest of ADR-0064 stands.
 
 ## Considered Options
 
-* **Three states** (chosen).
+* **Three states, with "not given" as the one that must be stated** (chosen).
+* **Three states, with "given" as the one that must be stated.** Rejected: a service that does not know the field then causes the red words.
 * **Two states, and a longer wait.** Rejected: a link that fails stays failed for longer than any wait, and the statement stays untrue.
 * **Say "cannot tell" whenever there is no proof.** Rejected: it hides the case that needs a person most, a 912 address that is down or that refuses the request.
 
@@ -48,4 +57,4 @@ No table, column, event or flag is added. The words are on the [list for sign-of
 
 ## Confirmation
 
-`internal/emslink/threads_test.go::TestARequestIsReceivedOnlyWithProof`; `internal/platform/emshttp/emshttp_test.go::TestClientSortsAnswersIntoDoneRefusedAndLater`, `::TestReadingInPagesLosesAndRepeatsNothing`; `cmd/ems-link/main_test.go::TestARequestReachesOnly912`, `::TestAPushIsNotedAsItWent`; `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays`; `web/console/src/lib/ems.test.ts`, `web/console/src/components/ems.test.tsx`.
+`internal/emslink/threads_test.go::TestARequestIsReceivedOnlyWithProof`, `::TestARequestIsTimedFromWhenItCanBeRead`; `internal/platform/emshttp/emshttp_test.go::TestClientSortsAnswersIntoDoneRefusedAndLater`, `::TestReadingInPagesLosesAndRepeatsNothing`; `cmd/ems-link/main_test.go::TestARequestReachesOnly912`, `::TestAPushIsNotedAsItWent`; `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays`; `web/console/src/lib/ems.test.ts`, `web/console/src/components/ems.test.tsx`.

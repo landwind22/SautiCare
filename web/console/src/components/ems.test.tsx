@@ -153,11 +153,20 @@ it("says no answer only when it can tell", async () => {
 
 it("does not say that 912 has yet to answer a request that it does not have", async () => {
   // It is published, and 912 has not read it, or has refused it.
-  const incidents = [{ ...shared, received: false }];
+  const incidents = [{ ...shared, received: false, notGiven: true }];
   mocks.getEMSLink.mockResolvedValue(link({ incidents }));
   const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
   expect(text()).toContain("912 has not been given this request");
   expect(text()).not.toContain("No answer");
+});
+
+it("does not say that 912 lacks a request that it may have", async () => {
+  const incidents = [{ ...shared, received: false }];
+  mocks.getEMSLink.mockResolvedValue(link({ incidents }));
+  const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
+  expect(text()).toContain("The console cannot tell whether 912 has this request.");
+  expect(text()).not.toContain("912 has not been given this request");
+  expect(text()).not.toContain("Not received");
 });
 
 it("says so when the link had to leave incidents out", async () => {

@@ -192,7 +192,7 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 		a.Incidents[0].Answers[0].Acknowledgement.PartnerIncidentID != "TEST-7" {
 		t.Errorf("console-api reads %+v", a.Incidents)
 	}
-	if a.LastContact == nil || time.Since(*a.LastContact) > 30*time.Second || time.Since(a.FeedReadAt) > 30*time.Second || a.KeptSince.After(*a.LastContact) || a.Withheld != 0 {
+	if a.LastContact == nil || time.Since(*a.LastContact) > 30*time.Second || time.Since(a.FeedReadAt) > 30*time.Second || time.Since(a.KeptSince) > time.Minute || a.KeptSince.After(*a.LastContact) || a.Withheld != 0 {
 		t.Errorf("console-api reads contact %v, feed %v, kept since %v, withheld %d", a.LastContact, a.FeedReadAt, a.KeptSince, a.Withheld)
 	}
 	// The responder asks for an ambulance. 912 has the request once its address
@@ -205,7 +205,7 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if x := threads.Incidents[0]; x.RequestID != nil && x.Received && !x.Answered {
+		if x := threads.Incidents[0]; x.RequestID != nil && x.PublishedAt != nil && x.Received && !x.NotGiven && !x.Answered {
 			break
 		}
 		if time.Now().After(end) {

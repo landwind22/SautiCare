@@ -348,7 +348,8 @@ func (s *Service) GetEMSLink(ctx context.Context, _ *v1.GetEMSLinkRequest) (*v1.
 	out.ReadAt, out.KeptSince, out.FeedReadAt = tsPB(readAt), tsPB(a.KeptSince), tsPB(a.FeedReadAt)
 	out.LastContactAt, out.Withheld, out.MoreIncidents = tsOptPB(a.LastContact), toInt32(a.Withheld), toInt32(a.MoreIncidents)
 	for _, x := range a.Incidents {
-		in := &v1.EMSIncident{Reference: string(x.Reference), RequestId: idStr(x.RequestID), RequestedAt: tsOptPB(x.RequestedAt), Received: x.Received, Given: x.Given, Answered: x.Answered, MoreUnits: toInt32(x.MoreUnits)}
+		in := &v1.EMSIncident{Reference: string(x.Reference), RequestId: idStr(x.RequestID), RequestedAt: tsOptPB(x.RequestedAt), PublishedAt: tsOptPB(x.PublishedAt),
+			Received: x.Received, NotGiven: x.NotGiven, Answered: x.Answered, MoreUnits: toInt32(x.MoreUnits)}
 		for _, m := range x.Answers {
 			in.Answers = append(in.Answers, toEMSAnswerPB(m))
 		}

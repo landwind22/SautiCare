@@ -288,17 +288,22 @@ func TestARequestIsReceivedOnlyWithProof(t *testing.T) {
 		{"another message taken", func(j *Journal, _ Message) { j.PushedTo912(uuid.NewV7(), nil) }, "no"},
 		{"its own address is down", func(j *Journal, ask Message) { j.PushedTo912(ask.ID, errors.New("down")) }, "no"},
 		{"its own address did not answer", func(j *Journal, ask Message) {
-			j.PushedTo912(ask.ID, fmt.Errorf("%w: gone", ErrUnanswered))
+			j.PushedTo912(ask.ID, fmt.Errorf("%w: gone", ErrUncertain))
 			j.PushedTo912(ask.ID, errors.New("down")) // which does not take back the first try
 		}, "maybe"},
 		{"no answer, and taken at the next try", func(j *Journal, ask Message) {
-			j.PushedTo912(ask.ID, ErrUnanswered)
+			j.PushedTo912(ask.ID, ErrUncertain)
 			j.PushedTo912(ask.ID, nil)
 		}, "yes"},
 		{"no answer, and refused at the next try", func(j *Journal, ask Message) {
-			j.PushedTo912(ask.ID, ErrUnanswered)
-			j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused))
-		}, "no"},
+			j.PushedTo912(ask.ID, ErrUncertain)
+			j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused)) // the second copy, not the first
+		}, "maybe"},
+		{"refused at once", func(j *Journal, ask Message) { j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused)) }, "no"},
+		{"taken, and no answer when it goes out again", func(j *Journal, ask Message) {
+			j.PushedTo912(ask.ID, nil)
+			j.PushedTo912(ask.ID, ErrUncertain)
+		}, "yes"},
 		{"answered", func(j *Journal, ask Message) {
 			m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: ask.Reference, OccurredAt: begin.Add(30 * time.Minute),
 				Ambulance: &Ambulance{RequestID: &ask.AmbulanceRequest.RequestID, Status: "accepted"}}
@@ -324,23 +329,52 @@ func TestARequestIsReceivedOnlyWithProof(t *testing.T) {
 		}
 		has := func() string {
 			switch got := threadsOf(j)[0]; {
-			case got.Received && got.Given:
-				return "yes"
+			case got.Received && got.NotGiven:
+				return "both yes and no"
 			case got.Received:
-				return "received and not given"
-			case got.Given:
-				return "maybe"
+				return "yes"
+			case got.NotGiven:
+				return "no"
 			}
-			return "no"
+			return "maybe"
 		}
 		if x.do(j, ask); has() != x.want {
 			t.Errorf("%s: 912 has it: %s, want %s", x.name, has(), x.want)
 		}
 		// Neither the withdrawal nor a new request has the proof of the old one.
-		for _, flag := range []string{incident.FlagAmbulanceNotNeeded, incident.FlagAmbulanceNeeded} {
-			if publish(flag); has() != "no" {
-				t.Errorf("%s: after %s the old proof still counts", x.name, flag)
+		for _, y := range []struct{ flag, want string }{{incident.FlagAmbulanceNotNeeded, "maybe"}, {incident.FlagAmbulanceNeeded, "no"}} {
+			if publish(y.flag); has() != y.want {
+				t.Errorf("%s: after %s 912 has it: %s, want %s", x.name, y.flag, has(), y.want)
 			}
 		}
+	}
+}
+
+// A request can come into the feed long after the responder asked. 912 gets its
+// time from then on. What 912 was given before the journal began is not known.
+func TestARequestIsTimedFromWhenItCanBeRead(t *testing.T) {
+	now := begin.Add(time.Hour)
+	j := &Journal{Now: func() time.Time { return now }}
+	events := add(t, upTo(sampleOf(t, incident.SevRed), incident.EvArrived), incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": incident.FlagAmbulanceNeeded})
+	ms := build(t, redOnly(t), events)
+	for range 2 { // to publish it again changes nothing
+		if err := j.Publish(ms...); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	asked := ms[len(ms)-1].OccurredAt
+	got := threadsOf(j)[0]
+	if got.RequestedAt == nil || !got.RequestedAt.Equal(asked) || got.PublishedAt == nil || !got.PublishedAt.Equal(begin.Add(time.Hour)) {
+		t.Fatalf("asked %v and published %v, want %v and %v", got.RequestedAt, got.PublishedAt, asked, begin.Add(time.Hour))
+	}
+	for since, want := range map[time.Time]bool{asked: true, asked.Add(time.Second): false} {
+		if j.Since = since; threadsOf(j)[0].NotGiven != want {
+			t.Errorf("a request from %v, noted since %v: not given is %v, want %v", asked, since, !want, want)
+		}
+	}
+	events = add(t, events, incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": incident.FlagAmbulanceNotNeeded})
+	if err := j.Publish(build(t, redOnly(t), events)...); err != nil || threadsOf(j)[0].PublishedAt != nil {
+		t.Errorf("a request that was taken back keeps its time: %v", err)
 	}
 }

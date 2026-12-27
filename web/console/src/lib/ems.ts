@@ -106,12 +106,11 @@ export function requestDelivery(
     const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
     return link.feedStopped || readSince > FEED_LAG_MS ? "missing" : "on_its_way";
   }
-  // It can be published long after the responder asked, when the incident turns red.
-  const at = ms(published.requestedAt);
   // What 912 had read is lost when the link starts again, so it may have this one.
-  if (at < ms(link.data?.keptSince)) return "unknown";
-  if (ms(link.data?.readAt) - at <= RECEIPT_LAG_MS) return "on_its_way";
-  return published.given ? "unknown" : "missing";
+  if (ms(published.requestedAt) < ms(link.data?.keptSince)) return "unknown";
+  // It can be published long after the responder asked, when the incident turns red.
+  if (ms(link.data?.readAt) - ms(published.publishedAt) <= RECEIPT_LAG_MS) return "on_its_way";
+  return published.notGiven ? "missing" : "unknown";
 }
 
 export interface Answers {

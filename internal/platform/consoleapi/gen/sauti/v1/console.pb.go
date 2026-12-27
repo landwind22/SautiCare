@@ -2227,9 +2227,12 @@ type EMSIncident struct {
 	Answered bool `protobuf:"varint,6,opt,name=answered,proto3" json:"answered,omitempty"`
 	// Whether 912 has shown that it has this request.
 	Received bool `protobuf:"varint,7,opt,name=received,proto3" json:"received,omitempty"`
-	// Whether 912 may have this request: Sauti handed it out. When false, Sauti has
-	// published it, and 912 has not asked for it, could not be reached, or refused it.
-	Given         bool `protobuf:"varint,8,opt,name=given,proto3" json:"given,omitempty"`
+	// Whether 912 cannot have this request: Sauti never handed it out, or 912
+	// turned it away. When both are false, or the sender does not know this field,
+	// nobody can tell.
+	NotGiven bool `protobuf:"varint,8,opt,name=not_given,json=notGiven,proto3" json:"not_given,omitempty"`
+	// When 912 could first read this request. It can be long after requested_at.
+	PublishedAt   *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=published_at,json=publishedAt,proto3" json:"published_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2313,11 +2316,18 @@ func (x *EMSIncident) GetReceived() bool {
 	return false
 }
 
-func (x *EMSIncident) GetGiven() bool {
+func (x *EMSIncident) GetNotGiven() bool {
 	if x != nil {
-		return x.Given
+		return x.NotGiven
 	}
 	return false
+}
+
+func (x *EMSIncident) GetPublishedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PublishedAt
+	}
+	return nil
 }
 
 // GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.
@@ -6930,7 +6940,7 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\x13expected_arrival_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x11expectedArrivalAt\x12\x1f\n" +
 	"\vfacility_id\x18\x06 \x01(\tR\n" +
 	"facilityId\x12.\n" +
-	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\xa5\x02\n" +
+	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\xeb\x02\n" +
 	"\vEMSIncident\x12\x1c\n" +
 	"\treference\x18\x01 \x01(\tR\treference\x12\x1d\n" +
 	"\n" +
@@ -6940,8 +6950,9 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\n" +
 	"more_units\x18\x05 \x01(\x05R\tmoreUnits\x12\x1a\n" +
 	"\banswered\x18\x06 \x01(\bR\banswered\x12\x1a\n" +
-	"\breceived\x18\a \x01(\bR\breceived\x12\x14\n" +
-	"\x05given\x18\b \x01(\bR\x05given\"\xe0\x03\n" +
+	"\breceived\x18\a \x01(\bR\breceived\x12\x1b\n" +
+	"\tnot_given\x18\b \x01(\bR\bnotGiven\x12=\n" +
+	"\fpublished_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\vpublishedAt\"\xe0\x03\n" +
 	"\x12GetEMSLinkResponse\x12\"\n" +
 	"\rdesk_calls_on\x18\x01 \x01(\bR\vdeskCallsOn\x12\x1e\n" +
 	"\n" +
@@ -7568,144 +7579,145 @@ var file_sauti_v1_console_proto_depIdxs = []int32{
 	94,  // 50: sauti.v1.EMSAnswer.expected_arrival_at:type_name -> google.protobuf.Timestamp
 	94,  // 51: sauti.v1.EMSIncident.requested_at:type_name -> google.protobuf.Timestamp
 	31,  // 52: sauti.v1.EMSIncident.answers:type_name -> sauti.v1.EMSAnswer
-	94,  // 53: sauti.v1.GetEMSLinkResponse.read_at:type_name -> google.protobuf.Timestamp
-	94,  // 54: sauti.v1.GetEMSLinkResponse.kept_since:type_name -> google.protobuf.Timestamp
-	94,  // 55: sauti.v1.GetEMSLinkResponse.last_contact_at:type_name -> google.protobuf.Timestamp
-	94,  // 56: sauti.v1.GetEMSLinkResponse.feed_read_at:type_name -> google.protobuf.Timestamp
-	32,  // 57: sauti.v1.GetEMSLinkResponse.incidents:type_name -> sauti.v1.EMSIncident
-	94,  // 58: sauti.v1.LocationCallbackTask.t1:type_name -> google.protobuf.Timestamp
-	21,  // 59: sauti.v1.ListTasksResponse.escalations:type_name -> sauti.v1.EscalationItem
-	35,  // 60: sauti.v1.ListTasksResponse.location_callbacks:type_name -> sauti.v1.LocationCallbackTask
-	63,  // 61: sauti.v1.ListTasksResponse.follow_ups:type_name -> sauti.v1.FollowUpRecord
-	68,  // 62: sauti.v1.ListTasksResponse.dsrs:type_name -> sauti.v1.DSRRecord
-	73,  // 63: sauti.v1.ListTasksResponse.breaches:type_name -> sauti.v1.BreachRecord
-	54,  // 64: sauti.v1.ListTasksResponse.expiring_responders:type_name -> sauti.v1.ResponderSummary
-	94,  // 65: sauti.v1.ControlLogEntry.recorded_at:type_name -> google.protobuf.Timestamp
-	38,  // 66: sauti.v1.ListControlLogResponse.entries:type_name -> sauti.v1.ControlLogEntry
-	94,  // 67: sauti.v1.RevealLogEntry.revealed_at:type_name -> google.protobuf.Timestamp
-	41,  // 68: sauti.v1.ListRevealLogResponse.entries:type_name -> sauti.v1.RevealLogEntry
-	0,   // 69: sauti.v1.RevealCallerPhoneRequest.reason:type_name -> sauti.v1.RevealReason
-	94,  // 70: sauti.v1.RevealCallerPhoneResponse.revealed_at:type_name -> google.protobuf.Timestamp
-	94,  // 71: sauti.v1.ResponderSummary.certified_at:type_name -> google.protobuf.Timestamp
-	94,  // 72: sauti.v1.ResponderSummary.certified_until:type_name -> google.protobuf.Timestamp
-	94,  // 73: sauti.v1.ResponderSummary.insured_until:type_name -> google.protobuf.Timestamp
-	94,  // 74: sauti.v1.ResponderSummary.available_from:type_name -> google.protobuf.Timestamp
-	94,  // 75: sauti.v1.ResponderSummary.available_until:type_name -> google.protobuf.Timestamp
-	54,  // 76: sauti.v1.ListRespondersResponse.responders:type_name -> sauti.v1.ResponderSummary
-	94,  // 77: sauti.v1.ResponderAlertHistoryItem.sent_at:type_name -> google.protobuf.Timestamp
-	94,  // 78: sauti.v1.ResponderAlertHistoryItem.responded_at:type_name -> google.protobuf.Timestamp
-	57,  // 79: sauti.v1.GetResponderHistoryResponse.items:type_name -> sauti.v1.ResponderAlertHistoryItem
-	94,  // 80: sauti.v1.SetResponderGatesRequest.certified_at:type_name -> google.protobuf.Timestamp
-	94,  // 81: sauti.v1.SetResponderGatesRequest.insured_until:type_name -> google.protobuf.Timestamp
-	94,  // 82: sauti.v1.SetResponderQualificationsRequest.certified_until:type_name -> google.protobuf.Timestamp
-	94,  // 83: sauti.v1.FollowUpRecord.t1:type_name -> google.protobuf.Timestamp
-	94,  // 84: sauti.v1.FollowUpRecord.last_attempt_at:type_name -> google.protobuf.Timestamp
-	94,  // 85: sauti.v1.FollowUpRecord.next_attempt_at:type_name -> google.protobuf.Timestamp
-	94,  // 86: sauti.v1.FollowUpRecord.updated_at:type_name -> google.protobuf.Timestamp
-	63,  // 87: sauti.v1.ListFollowUpsResponse.records:type_name -> sauti.v1.FollowUpRecord
-	94,  // 88: sauti.v1.DSRRecord.received_at:type_name -> google.protobuf.Timestamp
-	94,  // 89: sauti.v1.DSRRecord.due_at:type_name -> google.protobuf.Timestamp
-	94,  // 90: sauti.v1.DSRRecord.resolved_at:type_name -> google.protobuf.Timestamp
-	94,  // 91: sauti.v1.DSRRecord.updated_at:type_name -> google.protobuf.Timestamp
-	68,  // 92: sauti.v1.ListDSRsResponse.records:type_name -> sauti.v1.DSRRecord
-	94,  // 93: sauti.v1.BreachRecord.detected_at:type_name -> google.protobuf.Timestamp
-	94,  // 94: sauti.v1.BreachRecord.due_24h:type_name -> google.protobuf.Timestamp
-	94,  // 95: sauti.v1.BreachRecord.due_48h:type_name -> google.protobuf.Timestamp
-	94,  // 96: sauti.v1.BreachRecord.due_72h:type_name -> google.protobuf.Timestamp
-	94,  // 97: sauti.v1.BreachRecord.due_7d:type_name -> google.protobuf.Timestamp
-	94,  // 98: sauti.v1.BreachRecord.due_immediate:type_name -> google.protobuf.Timestamp
-	94,  // 99: sauti.v1.BreachRecord.contained_at:type_name -> google.protobuf.Timestamp
-	94,  // 100: sauti.v1.BreachRecord.notified_authority_at:type_name -> google.protobuf.Timestamp
-	94,  // 101: sauti.v1.BreachRecord.notified_subjects_at:type_name -> google.protobuf.Timestamp
-	94,  // 102: sauti.v1.BreachRecord.closed_at:type_name -> google.protobuf.Timestamp
-	94,  // 103: sauti.v1.BreachRecord.updated_at:type_name -> google.protobuf.Timestamp
-	73,  // 104: sauti.v1.ListBreachesResponse.records:type_name -> sauti.v1.BreachRecord
-	78,  // 105: sauti.v1.GetGazetteerResponse.dispatch_hubs:type_name -> sauti.v1.DispatchHubView
-	79,  // 106: sauti.v1.GetGazetteerResponse.wards:type_name -> sauti.v1.WardView
-	80,  // 107: sauti.v1.GetGazetteerResponse.landmarks:type_name -> sauti.v1.LandmarkView
-	81,  // 108: sauti.v1.GetGazetteerResponse.facilities:type_name -> sauti.v1.FacilityView
-	94,  // 109: sauti.v1.GetMoHReportResponse.window_start_utc:type_name -> google.protobuf.Timestamp
-	94,  // 110: sauti.v1.GetMoHReportResponse.window_end_utc:type_name -> google.protobuf.Timestamp
-	91,  // 111: sauti.v1.GetMoHReportResponse.caseload_by_severity:type_name -> sauti.v1.GetMoHReportResponse.CaseloadBySeverityEntry
-	92,  // 112: sauti.v1.GetMoHReportResponse.caseload_by_category:type_name -> sauti.v1.GetMoHReportResponse.CaseloadByCategoryEntry
-	93,  // 113: sauti.v1.GetMoHReportResponse.caseload_by_age_band:type_name -> sauti.v1.GetMoHReportResponse.CaseloadByAgeBandEntry
-	85,  // 114: sauti.v1.GetMoHReportResponse.call_to_dispatch:type_name -> sauti.v1.IntervalStatsView
-	85,  // 115: sauti.v1.GetMoHReportResponse.dispatch_to_alert:type_name -> sauti.v1.IntervalStatsView
-	85,  // 116: sauti.v1.GetMoHReportResponse.dispatch_to_accept:type_name -> sauti.v1.IntervalStatsView
-	85,  // 117: sauti.v1.GetMoHReportResponse.dispatch_to_scene:type_name -> sauti.v1.IntervalStatsView
-	85,  // 118: sauti.v1.GetMoHReportResponse.scene_care:type_name -> sauti.v1.IntervalStatsView
-	85,  // 119: sauti.v1.GetMoHReportResponse.scene_to_facility:type_name -> sauti.v1.IntervalStatsView
-	85,  // 120: sauti.v1.GetMoHReportResponse.call_to_facility:type_name -> sauti.v1.IntervalStatsView
-	84,  // 121: sauti.v1.GetMoHReportResponse.maternal_deaths:type_name -> sauti.v1.CellValueView
-	84,  // 122: sauti.v1.GetMoHReportResponse.stillbirths:type_name -> sauti.v1.CellValueView
-	84,  // 123: sauti.v1.GetMoHReportResponse.neonatal_deaths:type_name -> sauti.v1.CellValueView
-	88,  // 124: sauti.v1.GetFinancingSummaryResponse.by_funding_source:type_name -> sauti.v1.FundingSliceView
-	89,  // 125: sauti.v1.GetFinancingSummaryResponse.rbf_claims:type_name -> sauti.v1.RBFClaimLineView
-	15,  // 126: sauti.v1.ConsoleService.GetBoardSnapshot:input_type -> sauti.v1.GetBoardSnapshotRequest
-	16,  // 127: sauti.v1.ConsoleService.WatchBoard:input_type -> sauti.v1.WatchBoardRequest
-	24,  // 128: sauti.v1.ConsoleService.GetIncident:input_type -> sauti.v1.GetIncidentRequest
-	30,  // 129: sauti.v1.ConsoleService.GetEMSLink:input_type -> sauti.v1.GetEMSLinkRequest
-	34,  // 130: sauti.v1.ConsoleService.ListTasks:input_type -> sauti.v1.ListTasksRequest
-	37,  // 131: sauti.v1.ConsoleService.ListControlLog:input_type -> sauti.v1.ListControlLogRequest
-	40,  // 132: sauti.v1.ConsoleService.ListRevealLog:input_type -> sauti.v1.ListRevealLogRequest
-	43,  // 133: sauti.v1.ConsoleService.SuspendDispatch:input_type -> sauti.v1.SuspendDispatchRequest
-	44,  // 134: sauti.v1.ConsoleService.ResumeDispatch:input_type -> sauti.v1.ResumeDispatchRequest
-	45,  // 135: sauti.v1.ConsoleService.SplitIncident:input_type -> sauti.v1.SplitIncidentRequest
-	49,  // 136: sauti.v1.ConsoleService.AcknowledgeEscalation:input_type -> sauti.v1.AcknowledgeEscalationRequest
-	51,  // 137: sauti.v1.ConsoleService.RevealCallerPhone:input_type -> sauti.v1.RevealCallerPhoneRequest
-	47,  // 138: sauti.v1.ConsoleService.CloseIncident:input_type -> sauti.v1.CloseIncidentRequest
-	53,  // 139: sauti.v1.ConsoleService.ListResponders:input_type -> sauti.v1.ListRespondersRequest
-	56,  // 140: sauti.v1.ConsoleService.GetResponderHistory:input_type -> sauti.v1.GetResponderHistoryRequest
-	59,  // 141: sauti.v1.ConsoleService.SetResponderGates:input_type -> sauti.v1.SetResponderGatesRequest
-	60,  // 142: sauti.v1.ConsoleService.SetResponderQualifications:input_type -> sauti.v1.SetResponderQualificationsRequest
-	61,  // 143: sauti.v1.ConsoleService.SetResponderAvailability:input_type -> sauti.v1.SetResponderAvailabilityRequest
-	62,  // 144: sauti.v1.ConsoleService.ListFollowUps:input_type -> sauti.v1.ListFollowUpsRequest
-	65,  // 145: sauti.v1.ConsoleService.SetFollowUpConsent:input_type -> sauti.v1.SetFollowUpConsentRequest
-	66,  // 146: sauti.v1.ConsoleService.RecordFollowUpAttempt:input_type -> sauti.v1.RecordFollowUpAttemptRequest
-	67,  // 147: sauti.v1.ConsoleService.ListDSRs:input_type -> sauti.v1.ListDSRsRequest
-	70,  // 148: sauti.v1.ConsoleService.CreateDSR:input_type -> sauti.v1.CreateDSRRequest
-	71,  // 149: sauti.v1.ConsoleService.AdvanceDSR:input_type -> sauti.v1.AdvanceDSRRequest
-	72,  // 150: sauti.v1.ConsoleService.ListBreaches:input_type -> sauti.v1.ListBreachesRequest
-	75,  // 151: sauti.v1.ConsoleService.RecordBreach:input_type -> sauti.v1.RecordBreachRequest
-	76,  // 152: sauti.v1.ConsoleService.UpdateBreachStage:input_type -> sauti.v1.UpdateBreachStageRequest
-	77,  // 153: sauti.v1.ConsoleService.GetGazetteer:input_type -> sauti.v1.GetGazetteerRequest
-	83,  // 154: sauti.v1.ConsoleService.GetMoHReport:input_type -> sauti.v1.GetMoHReportRequest
-	87,  // 155: sauti.v1.ConsoleService.GetFinancingSummary:input_type -> sauti.v1.GetFinancingSummaryRequest
-	1,   // 156: sauti.v1.ConsoleService.GetBoardSnapshot:output_type -> sauti.v1.GetBoardSnapshotResponse
-	2,   // 157: sauti.v1.ConsoleService.WatchBoard:output_type -> sauti.v1.WatchBoardResponse
-	3,   // 158: sauti.v1.ConsoleService.GetIncident:output_type -> sauti.v1.GetIncidentResponse
-	33,  // 159: sauti.v1.ConsoleService.GetEMSLink:output_type -> sauti.v1.GetEMSLinkResponse
-	36,  // 160: sauti.v1.ConsoleService.ListTasks:output_type -> sauti.v1.ListTasksResponse
-	39,  // 161: sauti.v1.ConsoleService.ListControlLog:output_type -> sauti.v1.ListControlLogResponse
-	42,  // 162: sauti.v1.ConsoleService.ListRevealLog:output_type -> sauti.v1.ListRevealLogResponse
-	4,   // 163: sauti.v1.ConsoleService.SuspendDispatch:output_type -> sauti.v1.SuspendDispatchResponse
-	5,   // 164: sauti.v1.ConsoleService.ResumeDispatch:output_type -> sauti.v1.ResumeDispatchResponse
-	46,  // 165: sauti.v1.ConsoleService.SplitIncident:output_type -> sauti.v1.SplitIncidentResponse
-	50,  // 166: sauti.v1.ConsoleService.AcknowledgeEscalation:output_type -> sauti.v1.AcknowledgeEscalationResponse
-	52,  // 167: sauti.v1.ConsoleService.RevealCallerPhone:output_type -> sauti.v1.RevealCallerPhoneResponse
-	48,  // 168: sauti.v1.ConsoleService.CloseIncident:output_type -> sauti.v1.CloseIncidentResponse
-	55,  // 169: sauti.v1.ConsoleService.ListResponders:output_type -> sauti.v1.ListRespondersResponse
-	58,  // 170: sauti.v1.ConsoleService.GetResponderHistory:output_type -> sauti.v1.GetResponderHistoryResponse
-	6,   // 171: sauti.v1.ConsoleService.SetResponderGates:output_type -> sauti.v1.SetResponderGatesResponse
-	7,   // 172: sauti.v1.ConsoleService.SetResponderQualifications:output_type -> sauti.v1.SetResponderQualificationsResponse
-	8,   // 173: sauti.v1.ConsoleService.SetResponderAvailability:output_type -> sauti.v1.SetResponderAvailabilityResponse
-	64,  // 174: sauti.v1.ConsoleService.ListFollowUps:output_type -> sauti.v1.ListFollowUpsResponse
-	9,   // 175: sauti.v1.ConsoleService.SetFollowUpConsent:output_type -> sauti.v1.SetFollowUpConsentResponse
-	10,  // 176: sauti.v1.ConsoleService.RecordFollowUpAttempt:output_type -> sauti.v1.RecordFollowUpAttemptResponse
-	69,  // 177: sauti.v1.ConsoleService.ListDSRs:output_type -> sauti.v1.ListDSRsResponse
-	11,  // 178: sauti.v1.ConsoleService.CreateDSR:output_type -> sauti.v1.CreateDSRResponse
-	12,  // 179: sauti.v1.ConsoleService.AdvanceDSR:output_type -> sauti.v1.AdvanceDSRResponse
-	74,  // 180: sauti.v1.ConsoleService.ListBreaches:output_type -> sauti.v1.ListBreachesResponse
-	13,  // 181: sauti.v1.ConsoleService.RecordBreach:output_type -> sauti.v1.RecordBreachResponse
-	14,  // 182: sauti.v1.ConsoleService.UpdateBreachStage:output_type -> sauti.v1.UpdateBreachStageResponse
-	82,  // 183: sauti.v1.ConsoleService.GetGazetteer:output_type -> sauti.v1.GetGazetteerResponse
-	86,  // 184: sauti.v1.ConsoleService.GetMoHReport:output_type -> sauti.v1.GetMoHReportResponse
-	90,  // 185: sauti.v1.ConsoleService.GetFinancingSummary:output_type -> sauti.v1.GetFinancingSummaryResponse
-	156, // [156:186] is the sub-list for method output_type
-	126, // [126:156] is the sub-list for method input_type
-	126, // [126:126] is the sub-list for extension type_name
-	126, // [126:126] is the sub-list for extension extendee
-	0,   // [0:126] is the sub-list for field type_name
+	94,  // 53: sauti.v1.EMSIncident.published_at:type_name -> google.protobuf.Timestamp
+	94,  // 54: sauti.v1.GetEMSLinkResponse.read_at:type_name -> google.protobuf.Timestamp
+	94,  // 55: sauti.v1.GetEMSLinkResponse.kept_since:type_name -> google.protobuf.Timestamp
+	94,  // 56: sauti.v1.GetEMSLinkResponse.last_contact_at:type_name -> google.protobuf.Timestamp
+	94,  // 57: sauti.v1.GetEMSLinkResponse.feed_read_at:type_name -> google.protobuf.Timestamp
+	32,  // 58: sauti.v1.GetEMSLinkResponse.incidents:type_name -> sauti.v1.EMSIncident
+	94,  // 59: sauti.v1.LocationCallbackTask.t1:type_name -> google.protobuf.Timestamp
+	21,  // 60: sauti.v1.ListTasksResponse.escalations:type_name -> sauti.v1.EscalationItem
+	35,  // 61: sauti.v1.ListTasksResponse.location_callbacks:type_name -> sauti.v1.LocationCallbackTask
+	63,  // 62: sauti.v1.ListTasksResponse.follow_ups:type_name -> sauti.v1.FollowUpRecord
+	68,  // 63: sauti.v1.ListTasksResponse.dsrs:type_name -> sauti.v1.DSRRecord
+	73,  // 64: sauti.v1.ListTasksResponse.breaches:type_name -> sauti.v1.BreachRecord
+	54,  // 65: sauti.v1.ListTasksResponse.expiring_responders:type_name -> sauti.v1.ResponderSummary
+	94,  // 66: sauti.v1.ControlLogEntry.recorded_at:type_name -> google.protobuf.Timestamp
+	38,  // 67: sauti.v1.ListControlLogResponse.entries:type_name -> sauti.v1.ControlLogEntry
+	94,  // 68: sauti.v1.RevealLogEntry.revealed_at:type_name -> google.protobuf.Timestamp
+	41,  // 69: sauti.v1.ListRevealLogResponse.entries:type_name -> sauti.v1.RevealLogEntry
+	0,   // 70: sauti.v1.RevealCallerPhoneRequest.reason:type_name -> sauti.v1.RevealReason
+	94,  // 71: sauti.v1.RevealCallerPhoneResponse.revealed_at:type_name -> google.protobuf.Timestamp
+	94,  // 72: sauti.v1.ResponderSummary.certified_at:type_name -> google.protobuf.Timestamp
+	94,  // 73: sauti.v1.ResponderSummary.certified_until:type_name -> google.protobuf.Timestamp
+	94,  // 74: sauti.v1.ResponderSummary.insured_until:type_name -> google.protobuf.Timestamp
+	94,  // 75: sauti.v1.ResponderSummary.available_from:type_name -> google.protobuf.Timestamp
+	94,  // 76: sauti.v1.ResponderSummary.available_until:type_name -> google.protobuf.Timestamp
+	54,  // 77: sauti.v1.ListRespondersResponse.responders:type_name -> sauti.v1.ResponderSummary
+	94,  // 78: sauti.v1.ResponderAlertHistoryItem.sent_at:type_name -> google.protobuf.Timestamp
+	94,  // 79: sauti.v1.ResponderAlertHistoryItem.responded_at:type_name -> google.protobuf.Timestamp
+	57,  // 80: sauti.v1.GetResponderHistoryResponse.items:type_name -> sauti.v1.ResponderAlertHistoryItem
+	94,  // 81: sauti.v1.SetResponderGatesRequest.certified_at:type_name -> google.protobuf.Timestamp
+	94,  // 82: sauti.v1.SetResponderGatesRequest.insured_until:type_name -> google.protobuf.Timestamp
+	94,  // 83: sauti.v1.SetResponderQualificationsRequest.certified_until:type_name -> google.protobuf.Timestamp
+	94,  // 84: sauti.v1.FollowUpRecord.t1:type_name -> google.protobuf.Timestamp
+	94,  // 85: sauti.v1.FollowUpRecord.last_attempt_at:type_name -> google.protobuf.Timestamp
+	94,  // 86: sauti.v1.FollowUpRecord.next_attempt_at:type_name -> google.protobuf.Timestamp
+	94,  // 87: sauti.v1.FollowUpRecord.updated_at:type_name -> google.protobuf.Timestamp
+	63,  // 88: sauti.v1.ListFollowUpsResponse.records:type_name -> sauti.v1.FollowUpRecord
+	94,  // 89: sauti.v1.DSRRecord.received_at:type_name -> google.protobuf.Timestamp
+	94,  // 90: sauti.v1.DSRRecord.due_at:type_name -> google.protobuf.Timestamp
+	94,  // 91: sauti.v1.DSRRecord.resolved_at:type_name -> google.protobuf.Timestamp
+	94,  // 92: sauti.v1.DSRRecord.updated_at:type_name -> google.protobuf.Timestamp
+	68,  // 93: sauti.v1.ListDSRsResponse.records:type_name -> sauti.v1.DSRRecord
+	94,  // 94: sauti.v1.BreachRecord.detected_at:type_name -> google.protobuf.Timestamp
+	94,  // 95: sauti.v1.BreachRecord.due_24h:type_name -> google.protobuf.Timestamp
+	94,  // 96: sauti.v1.BreachRecord.due_48h:type_name -> google.protobuf.Timestamp
+	94,  // 97: sauti.v1.BreachRecord.due_72h:type_name -> google.protobuf.Timestamp
+	94,  // 98: sauti.v1.BreachRecord.due_7d:type_name -> google.protobuf.Timestamp
+	94,  // 99: sauti.v1.BreachRecord.due_immediate:type_name -> google.protobuf.Timestamp
+	94,  // 100: sauti.v1.BreachRecord.contained_at:type_name -> google.protobuf.Timestamp
+	94,  // 101: sauti.v1.BreachRecord.notified_authority_at:type_name -> google.protobuf.Timestamp
+	94,  // 102: sauti.v1.BreachRecord.notified_subjects_at:type_name -> google.protobuf.Timestamp
+	94,  // 103: sauti.v1.BreachRecord.closed_at:type_name -> google.protobuf.Timestamp
+	94,  // 104: sauti.v1.BreachRecord.updated_at:type_name -> google.protobuf.Timestamp
+	73,  // 105: sauti.v1.ListBreachesResponse.records:type_name -> sauti.v1.BreachRecord
+	78,  // 106: sauti.v1.GetGazetteerResponse.dispatch_hubs:type_name -> sauti.v1.DispatchHubView
+	79,  // 107: sauti.v1.GetGazetteerResponse.wards:type_name -> sauti.v1.WardView
+	80,  // 108: sauti.v1.GetGazetteerResponse.landmarks:type_name -> sauti.v1.LandmarkView
+	81,  // 109: sauti.v1.GetGazetteerResponse.facilities:type_name -> sauti.v1.FacilityView
+	94,  // 110: sauti.v1.GetMoHReportResponse.window_start_utc:type_name -> google.protobuf.Timestamp
+	94,  // 111: sauti.v1.GetMoHReportResponse.window_end_utc:type_name -> google.protobuf.Timestamp
+	91,  // 112: sauti.v1.GetMoHReportResponse.caseload_by_severity:type_name -> sauti.v1.GetMoHReportResponse.CaseloadBySeverityEntry
+	92,  // 113: sauti.v1.GetMoHReportResponse.caseload_by_category:type_name -> sauti.v1.GetMoHReportResponse.CaseloadByCategoryEntry
+	93,  // 114: sauti.v1.GetMoHReportResponse.caseload_by_age_band:type_name -> sauti.v1.GetMoHReportResponse.CaseloadByAgeBandEntry
+	85,  // 115: sauti.v1.GetMoHReportResponse.call_to_dispatch:type_name -> sauti.v1.IntervalStatsView
+	85,  // 116: sauti.v1.GetMoHReportResponse.dispatch_to_alert:type_name -> sauti.v1.IntervalStatsView
+	85,  // 117: sauti.v1.GetMoHReportResponse.dispatch_to_accept:type_name -> sauti.v1.IntervalStatsView
+	85,  // 118: sauti.v1.GetMoHReportResponse.dispatch_to_scene:type_name -> sauti.v1.IntervalStatsView
+	85,  // 119: sauti.v1.GetMoHReportResponse.scene_care:type_name -> sauti.v1.IntervalStatsView
+	85,  // 120: sauti.v1.GetMoHReportResponse.scene_to_facility:type_name -> sauti.v1.IntervalStatsView
+	85,  // 121: sauti.v1.GetMoHReportResponse.call_to_facility:type_name -> sauti.v1.IntervalStatsView
+	84,  // 122: sauti.v1.GetMoHReportResponse.maternal_deaths:type_name -> sauti.v1.CellValueView
+	84,  // 123: sauti.v1.GetMoHReportResponse.stillbirths:type_name -> sauti.v1.CellValueView
+	84,  // 124: sauti.v1.GetMoHReportResponse.neonatal_deaths:type_name -> sauti.v1.CellValueView
+	88,  // 125: sauti.v1.GetFinancingSummaryResponse.by_funding_source:type_name -> sauti.v1.FundingSliceView
+	89,  // 126: sauti.v1.GetFinancingSummaryResponse.rbf_claims:type_name -> sauti.v1.RBFClaimLineView
+	15,  // 127: sauti.v1.ConsoleService.GetBoardSnapshot:input_type -> sauti.v1.GetBoardSnapshotRequest
+	16,  // 128: sauti.v1.ConsoleService.WatchBoard:input_type -> sauti.v1.WatchBoardRequest
+	24,  // 129: sauti.v1.ConsoleService.GetIncident:input_type -> sauti.v1.GetIncidentRequest
+	30,  // 130: sauti.v1.ConsoleService.GetEMSLink:input_type -> sauti.v1.GetEMSLinkRequest
+	34,  // 131: sauti.v1.ConsoleService.ListTasks:input_type -> sauti.v1.ListTasksRequest
+	37,  // 132: sauti.v1.ConsoleService.ListControlLog:input_type -> sauti.v1.ListControlLogRequest
+	40,  // 133: sauti.v1.ConsoleService.ListRevealLog:input_type -> sauti.v1.ListRevealLogRequest
+	43,  // 134: sauti.v1.ConsoleService.SuspendDispatch:input_type -> sauti.v1.SuspendDispatchRequest
+	44,  // 135: sauti.v1.ConsoleService.ResumeDispatch:input_type -> sauti.v1.ResumeDispatchRequest
+	45,  // 136: sauti.v1.ConsoleService.SplitIncident:input_type -> sauti.v1.SplitIncidentRequest
+	49,  // 137: sauti.v1.ConsoleService.AcknowledgeEscalation:input_type -> sauti.v1.AcknowledgeEscalationRequest
+	51,  // 138: sauti.v1.ConsoleService.RevealCallerPhone:input_type -> sauti.v1.RevealCallerPhoneRequest
+	47,  // 139: sauti.v1.ConsoleService.CloseIncident:input_type -> sauti.v1.CloseIncidentRequest
+	53,  // 140: sauti.v1.ConsoleService.ListResponders:input_type -> sauti.v1.ListRespondersRequest
+	56,  // 141: sauti.v1.ConsoleService.GetResponderHistory:input_type -> sauti.v1.GetResponderHistoryRequest
+	59,  // 142: sauti.v1.ConsoleService.SetResponderGates:input_type -> sauti.v1.SetResponderGatesRequest
+	60,  // 143: sauti.v1.ConsoleService.SetResponderQualifications:input_type -> sauti.v1.SetResponderQualificationsRequest
+	61,  // 144: sauti.v1.ConsoleService.SetResponderAvailability:input_type -> sauti.v1.SetResponderAvailabilityRequest
+	62,  // 145: sauti.v1.ConsoleService.ListFollowUps:input_type -> sauti.v1.ListFollowUpsRequest
+	65,  // 146: sauti.v1.ConsoleService.SetFollowUpConsent:input_type -> sauti.v1.SetFollowUpConsentRequest
+	66,  // 147: sauti.v1.ConsoleService.RecordFollowUpAttempt:input_type -> sauti.v1.RecordFollowUpAttemptRequest
+	67,  // 148: sauti.v1.ConsoleService.ListDSRs:input_type -> sauti.v1.ListDSRsRequest
+	70,  // 149: sauti.v1.ConsoleService.CreateDSR:input_type -> sauti.v1.CreateDSRRequest
+	71,  // 150: sauti.v1.ConsoleService.AdvanceDSR:input_type -> sauti.v1.AdvanceDSRRequest
+	72,  // 151: sauti.v1.ConsoleService.ListBreaches:input_type -> sauti.v1.ListBreachesRequest
+	75,  // 152: sauti.v1.ConsoleService.RecordBreach:input_type -> sauti.v1.RecordBreachRequest
+	76,  // 153: sauti.v1.ConsoleService.UpdateBreachStage:input_type -> sauti.v1.UpdateBreachStageRequest
+	77,  // 154: sauti.v1.ConsoleService.GetGazetteer:input_type -> sauti.v1.GetGazetteerRequest
+	83,  // 155: sauti.v1.ConsoleService.GetMoHReport:input_type -> sauti.v1.GetMoHReportRequest
+	87,  // 156: sauti.v1.ConsoleService.GetFinancingSummary:input_type -> sauti.v1.GetFinancingSummaryRequest
+	1,   // 157: sauti.v1.ConsoleService.GetBoardSnapshot:output_type -> sauti.v1.GetBoardSnapshotResponse
+	2,   // 158: sauti.v1.ConsoleService.WatchBoard:output_type -> sauti.v1.WatchBoardResponse
+	3,   // 159: sauti.v1.ConsoleService.GetIncident:output_type -> sauti.v1.GetIncidentResponse
+	33,  // 160: sauti.v1.ConsoleService.GetEMSLink:output_type -> sauti.v1.GetEMSLinkResponse
+	36,  // 161: sauti.v1.ConsoleService.ListTasks:output_type -> sauti.v1.ListTasksResponse
+	39,  // 162: sauti.v1.ConsoleService.ListControlLog:output_type -> sauti.v1.ListControlLogResponse
+	42,  // 163: sauti.v1.ConsoleService.ListRevealLog:output_type -> sauti.v1.ListRevealLogResponse
+	4,   // 164: sauti.v1.ConsoleService.SuspendDispatch:output_type -> sauti.v1.SuspendDispatchResponse
+	5,   // 165: sauti.v1.ConsoleService.ResumeDispatch:output_type -> sauti.v1.ResumeDispatchResponse
+	46,  // 166: sauti.v1.ConsoleService.SplitIncident:output_type -> sauti.v1.SplitIncidentResponse
+	50,  // 167: sauti.v1.ConsoleService.AcknowledgeEscalation:output_type -> sauti.v1.AcknowledgeEscalationResponse
+	52,  // 168: sauti.v1.ConsoleService.RevealCallerPhone:output_type -> sauti.v1.RevealCallerPhoneResponse
+	48,  // 169: sauti.v1.ConsoleService.CloseIncident:output_type -> sauti.v1.CloseIncidentResponse
+	55,  // 170: sauti.v1.ConsoleService.ListResponders:output_type -> sauti.v1.ListRespondersResponse
+	58,  // 171: sauti.v1.ConsoleService.GetResponderHistory:output_type -> sauti.v1.GetResponderHistoryResponse
+	6,   // 172: sauti.v1.ConsoleService.SetResponderGates:output_type -> sauti.v1.SetResponderGatesResponse
+	7,   // 173: sauti.v1.ConsoleService.SetResponderQualifications:output_type -> sauti.v1.SetResponderQualificationsResponse
+	8,   // 174: sauti.v1.ConsoleService.SetResponderAvailability:output_type -> sauti.v1.SetResponderAvailabilityResponse
+	64,  // 175: sauti.v1.ConsoleService.ListFollowUps:output_type -> sauti.v1.ListFollowUpsResponse
+	9,   // 176: sauti.v1.ConsoleService.SetFollowUpConsent:output_type -> sauti.v1.SetFollowUpConsentResponse
+	10,  // 177: sauti.v1.ConsoleService.RecordFollowUpAttempt:output_type -> sauti.v1.RecordFollowUpAttemptResponse
+	69,  // 178: sauti.v1.ConsoleService.ListDSRs:output_type -> sauti.v1.ListDSRsResponse
+	11,  // 179: sauti.v1.ConsoleService.CreateDSR:output_type -> sauti.v1.CreateDSRResponse
+	12,  // 180: sauti.v1.ConsoleService.AdvanceDSR:output_type -> sauti.v1.AdvanceDSRResponse
+	74,  // 181: sauti.v1.ConsoleService.ListBreaches:output_type -> sauti.v1.ListBreachesResponse
+	13,  // 182: sauti.v1.ConsoleService.RecordBreach:output_type -> sauti.v1.RecordBreachResponse
+	14,  // 183: sauti.v1.ConsoleService.UpdateBreachStage:output_type -> sauti.v1.UpdateBreachStageResponse
+	82,  // 184: sauti.v1.ConsoleService.GetGazetteer:output_type -> sauti.v1.GetGazetteerResponse
+	86,  // 185: sauti.v1.ConsoleService.GetMoHReport:output_type -> sauti.v1.GetMoHReportResponse
+	90,  // 186: sauti.v1.ConsoleService.GetFinancingSummary:output_type -> sauti.v1.GetFinancingSummaryResponse
+	157, // [157:187] is the sub-list for method output_type
+	127, // [127:157] is the sub-list for method input_type
+	127, // [127:127] is the sub-list for extension type_name
+	127, // [127:127] is the sub-list for extension extendee
+	0,   // [0:127] is the sub-list for field type_name
 }
 
 func init() { file_sauti_v1_console_proto_init() }
