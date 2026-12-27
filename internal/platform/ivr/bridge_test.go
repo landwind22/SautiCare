@@ -50,7 +50,7 @@ type bridgeARI struct {
 	tones     map[string]string // channel → the ringing tone playing on it
 	failStops int               // how many requests to stop a playback fail first
 	stopGate  chan struct{}     // a request to stop a playback waits for it
-	onAdd     func(ch string)   // called as a channel joins a bridge
+	onAdd     func() error      // called as a channel joins a bridge
 	mute      bool              // Asterisk hands over, but its answer is lost
 	onList    func()            // what happens once the live bridges have been read
 }
@@ -85,7 +85,10 @@ func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
 	return out, nil
 }
 
-func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
+func (a *bridgeARI) Continue(ctx context.Context, ch, dialContext, _ string, _ int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.mute { // it does what it is asked, and the answer is lost
@@ -132,7 +135,10 @@ func (a *bridgeARI) Answer(_ context.Context, ch string) error {
 	a.answered = append(a.answered, ch)
 	return nil
 }
-func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) error {
+func (a *bridgeARI) Play(ctx context.Context, ch, pb string, sounds []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failPlay != "" && slices.Contains(sounds, a.failPlay) {
@@ -168,7 +174,10 @@ func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 	}
 	return nil
 }
-func (a *bridgeARI) Hangup(_ context.Context, ch string) error {
+func (a *bridgeARI) Hangup(ctx context.Context, ch string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.down {
@@ -187,7 +196,9 @@ func (a *bridgeARI) AddToBridge(ctx context.Context, id, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.onAdd != nil {
-		a.onAdd(ch)
+		if err := a.onAdd(); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err // as an HTTP request that was cut off
