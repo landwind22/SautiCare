@@ -126,7 +126,8 @@ const keyGrace = 5 * time.Second
 // term ends are the next leader's, except a key: the person who pressed it will
 // not press it again, and a health centre is called only once. The answer of
 // that call may be queued before the key, which means nothing without it. Bridge
-// calls are the exception: the next leader finds them in Asterisk (Adopt).
+// calls are the exception. What is still queued after keyGrace is dropped, and
+// the next leader finds each answered call as it is (Adopt).
 // wait ends the lanes once the stream has: it returns when the event each is on
 // is done.
 func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
@@ -147,6 +148,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					running.Go(func() {
 						for e := range lane {
 							switch {
+							case keys.Err() != nil: // too late
 							case e.Type == EventDTMF, e.Type == EventStasisStart && !bridgeCallStarts(e):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
@@ -366,7 +368,9 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 	facts, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) { return f.c.Store.MessageFacts(c, inc) })
 	if err != nil {
 		f.c.Log.Error("answered forwarding call without its incident", "incident", inc, "err", err)
-		_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
+		if ctx.Err() == nil { // otherwise the next leader serves the call (Adopt)
+			_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
+		}
 		return
 	}
 	facility := e.Args[2]

@@ -189,3 +189,35 @@ func TestTheNextLeaderKnowsBothTiersOfAnEscalation(t *testing.T) {
 		}
 	})
 }
+
+// The term ends while the database is asked what an answered call is about. The
+// call is left for the next leader; without the end of the term, it is hung up
+// rather than left silent.
+func TestAnAnsweredCallIsNotHungUpBecauseTheTermEnded(t *testing.T) {
+	for _, kind := range []string{"alert", "forward"} {
+		for _, ends := range []bool{true, false} {
+			synctest.Test(t, func(t *testing.T) {
+				c, a, st := alertRig(t, false)
+				st.hangRead = true
+				var h outboundHandler = c
+				args := []string{"alert", uuid.NewV7().String()}
+				if kind == "forward" {
+					f, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: &forwardStore{slowRead: true}, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					h, args = f, []string{"forward", uuid.NewV7().String(), "hc_test_1"}
+				}
+				term, end := context.WithCancel(t.Context())
+				if ends {
+					time.AfterFunc(time.Second, end)
+				}
+				h.Handle(term, Event{Type: EventStasisStart, ChannelID: "ch-1", Args: args})
+				end()
+				if n := a.hangups("ch-1"); (n == 0) != ends {
+					t.Errorf("%s, the term ended %v: %d hang-ups", kind, ends, n)
+				}
+			})
+		}
+	}
+}
