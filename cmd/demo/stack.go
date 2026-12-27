@@ -224,8 +224,8 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 			"SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["dispatch-admin"],
 			"SAUTI_AT_API_KEY": apiKey, "SAUTI_AT_USERNAME": "sauti-demo", "SAUTI_AT_SMS_URL": smsURL},
 		"outbox-relay": {"SAUTI_OP_DSN": stores.DSN(pg.StoreOperational, "op_relay"),
-			"SAUTI_AUDIT_DSN": stores.DSN(pg.StoreAudit, "audit_appender"),
-			"SAUTI_HTTP_ADDR": "127.0.0.1:" + ports["relay"], "SAUTI_WITNESS_DIR": st.witnessDir, "SAUTI_ORIGIN": origin},
+			"SAUTI_AUDIT_DSN":  stores.DSN(pg.StoreAudit, "audit_appender"),
+			"SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["relay"], "SAUTI_WITNESS_DIR": st.witnessDir, "SAUTI_ORIGIN": origin},
 	}
 	health := map[string]string{"intake-gw": ports["intake-admin"], "dispatch-worker": ports["dispatch-admin"], "outbox-relay": ports["relay"]}
 	for _, name := range services {

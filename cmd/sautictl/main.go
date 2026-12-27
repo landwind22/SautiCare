@@ -132,7 +132,7 @@ func cmdMigrate(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	conn, err := pgx.Connect(ctx, *dsn)
+	conn, err := pg.Dial(ctx, *dsn, "sautictl")
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 	if *dsn == "" {
 		return errors.New("--dsn or SAUTI_DSN (the operational store owner) is required")
 	}
-	conn, err := pgx.Connect(ctx, *dsn)
+	conn, err := pg.Dial(ctx, *dsn, "sautictl")
 	if err != nil {
 		return err
 	}

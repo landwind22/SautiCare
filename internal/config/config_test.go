@@ -89,6 +89,39 @@ func TestLoadRejectsUnknownField(t *testing.T) {
 	}
 }
 
+// F-21: a relay that starts with a zero interval panics when it takes over, so
+// it refuses values that are zero, missing or out of range, and says which. Load
+// does not: the same file is read by the processes that take the calls.
+func TestPlatformValuesAreValidated(t *testing.T) {
+	good := map[string]string{"checkpoint_interval": "5m", "outbox_batch_size": "100", "relay_poll_interval": "1s"}
+	for field, values := range map[string][]string{
+		"checkpoint_interval": {"", "0s", "-5m", "59s", "61m"},
+		"outbox_batch_size":   {"", "0", "-1", "10001"},
+		"relay_poll_interval": {"", "0s", "-1s", "61s"},
+	} {
+		for _, bad := range values {
+			file := ""
+			for f, v := range good {
+				if f == field {
+					v = bad
+				}
+				if v != "" {
+					file += f + ": " + v + "\n"
+				}
+			}
+			fsys := minimalFS()
+			fsys["platform.yaml"] = &fstest.MapFile{Data: []byte(file)}
+			b, err := Load(fsys)
+			if err != nil {
+				t.Fatalf("%s %q: %v", field, bad, err)
+			}
+			if err := b.Platform.Validate(); err == nil || !strings.Contains(err.Error(), "config: platform.yaml: "+field+":") {
+				t.Errorf("%s %q: err = %v, want a refusal that names the field", field, bad, err)
+			}
+		}
+	}
+}
+
 func TestLoadRejectsMissingFile(t *testing.T) {
 	fs := minimalFS()
 	delete(fs, "gated/dispatch.yaml")

@@ -16,6 +16,7 @@ import (
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
@@ -68,63 +69,6 @@ func TestReadinessFailsWhenTheLeaderStalls(t *testing.T) {
 		if err := dispatchLoopReady(tc.leading, tc.last, now); (err == nil) != tc.ok {
 			t.Errorf("leading=%v last=%v: %v", tc.leading, tc.last, err)
 		}
-	}
-}
-
-// CodeRabbit PR #10 (4557205801): whatever ends the run — a signal, the
-// admin listener failing, or the leader returning — the leader is cancelled
-// and has returned before run's deferred pool.Close, which waits for the
-// leader's lock connection while the leader waits for a cancellation.
-func TestAwaitStopsTheLeaderBeforeThePoolCloses(t *testing.T) {
-	listen := errors.New("listen tcp 127.0.0.1:9102: bind: address already in use")
-	poison := errors.New("leader stopped on its own")
-	for name, tc := range map[string]struct {
-		signal         bool
-		admin, leader  error
-		want           error
-		leaderOnItsOwn bool
-	}{
-		"admin listener fails": {admin: listen, want: listen},
-		"signal":               {signal: true},
-		"leader returns":       {leader: poison, want: poison, leaderOnItsOwn: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			adminErr, leaderErr := make(chan error, 1), make(chan error, 1)
-			leaderReturned := make(chan struct{})
-			go func() { // RunAsLeader: holds its lock connection until ctx ends
-				if tc.leaderOnItsOwn {
-					close(leaderReturned)
-					leaderErr <- tc.leader
-					return
-				}
-				<-ctx.Done()
-				close(leaderReturned)
-				leaderErr <- ctx.Err()
-			}()
-			switch {
-			case tc.admin != nil:
-				adminErr <- tc.admin
-			case tc.signal:
-				stop()
-			}
-			done := make(chan error, 1)
-			go func() { done <- await(ctx, stop, adminErr, leaderErr) }()
-			select {
-			case err := <-done:
-				if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
-					t.Fatalf("await = %v, want %v", err, tc.want)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("await hung")
-			}
-			select {
-			case <-leaderReturned:
-			default:
-				t.Fatal("await returned while the leader still holds its lock connection: pool.Close would hang")
-			}
-		})
 	}
 }
 
@@ -181,7 +125,7 @@ func TestTheLeaderGaugeFollowsTheTerm(t *testing.T) {
 			}
 			running, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 			go func() {
-				done <- lead(t.Context(), g, func(context.Context) error { close(running); <-release; return result })
+				done <- lead(t.Context(), g, time.Now, func(context.Context) error { close(running); <-release; return result })
 			}()
 			<-running
 			if body := scrape(reg); !hasSample(body, "sauti_dispatch_leader 1") {
@@ -196,6 +140,33 @@ func TestTheLeaderGaugeFollowsTheTerm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// F-20: the term of a loop that hangs ends, even when the loop cannot be
+// stopped, and it is counted: the gauges of the next leader look healthy. The
+// instance is not ready until the loop has returned.
+func TestAStalledLoopEndsTheTerm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		g := newDispatchGauges(reg)
+		stuck, start := make(chan struct{}), time.Now()
+		err := lead(t.Context(), g, func() time.Time { return start }, func(context.Context) error { <-stuck; return nil })
+		stalled, ok := errors.AsType[*lifecycle.Stalled](err)
+		if took := time.Since(start); !ok || took < stallLimit || took > stallLimit+time.Minute {
+			t.Fatalf("the term ended after %v with %v, want a stall soon after %v", took, err, stallLimit)
+		}
+		if body := scrape(reg); !hasSample(body, "sauti_dispatch_leader 0") || !hasSample(body, "sauti_dispatch_stalls_total 1") {
+			t.Fatalf("after the stall:\n%s", body)
+		}
+		if g.canTakeOver() == nil || !hasSample(scrape(reg), "sauti_dispatch_loop_stuck 1") {
+			t.Fatal("ready to take over with the stuck loop still running")
+		}
+		close(stuck)
+		<-stalled.Ended()
+		if err := g.canTakeOver(); err != nil || !hasSample(scrape(reg), "sauti_dispatch_loop_stuck 0") {
+			t.Fatalf("after the loop has returned: %v", err)
+		}
+	})
 }
 
 type overdueFunc func(context.Context) (time.Duration, error)

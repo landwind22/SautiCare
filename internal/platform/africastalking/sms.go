@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/pii"
@@ -23,7 +25,8 @@ import (
 // Queued. Delivery to the handset comes later as a delivery report.
 
 // ErrSMSRejected reports a message the provider refused: nothing was sent.
-// It covers an HTTP 4xx (the request refused, usually the credentials) and
+// It covers an HTTP 4xx (the request refused, usually the credentials) other
+// than ErrSMSThrottled's, and
 // the per-recipient statusCodes 401-409 (401 RiskHold, 402 InvalidSenderId,
 // 403 InvalidPhoneNumber, 404 UnsupportedNumberType, 405
 // InsufficientBalance, 406 UserInBlacklist, 407 CouldNotRoute, 409
@@ -31,6 +34,19 @@ import (
 // per-recipient 500 and 501 included, is an unknown outcome
 // (docs/runbooks/sms-gateway-down.md).
 var ErrSMSRejected = fmt.Errorf("africastalking: SMS rejected by the provider: %w", dispatch.ErrRejected)
+
+// ErrSMSThrottled reports a message that the provider was too busy to take,
+// twice (HTTP 408 or 429, F-22). Nothing is wrong with the message, so it is
+// not ErrSMSRejected: it settles unknown, and the next rung covers it.
+var ErrSMSThrottled = errors.New("africastalking: SMS not taken: the provider is too busy")
+
+// How long Send waits before its one retry of a throttled message, and the
+// least time the provider then needs to answer.
+const (
+	throttleWait    = 500 * time.Millisecond // without a Retry-After
+	maxThrottleWait = 2 * time.Second
+	minAnswerTime   = time.Second
+)
 
 // SMSConfig configures the SMS client.
 type SMSConfig struct {
@@ -97,6 +113,11 @@ const (
 
 // Send sends text to one number and returns the provider's message ID,
 // which delivery reports carry. Errors never contain the number or key.
+//
+// A throttled message is sent once more, if ctx leaves the time. Nothing else
+// is: a 429 refuses the request and a 408 says that it never arrived whole
+// (RFC 6585 section 4, RFC 9110 section 15.5.9), but after any other failure
+// the message may be on its way.
 func (s *SMSClient) Send(ctx context.Context, to pii.Phone, text string) (string, error) {
 	if to.IsZero() {
 		return "", fmt.Errorf("%w: no number", ErrSMSRejected)
@@ -105,18 +126,57 @@ func (s *SMSClient) Send(ctx context.Context, to pii.Phone, text string) (string
 	if s.c.SenderID != "" {
 		form.Set("from", s.c.SenderID)
 	}
+	id, wait, err := s.post(ctx, form)
+	if !errors.Is(err, ErrSMSThrottled) {
+		return id, err
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait+minAnswerTime {
+		return "", err
+	}
+	select {
+	case <-ctx.Done():
+		return "", err
+	case <-time.After(wait):
+	}
+	id, _, err = s.post(ctx, form)
+	return id, err
+}
+
+// post makes one request. With ErrSMSThrottled it also returns how long to wait
+// before the next one.
+func (s *SMSClient) post(ctx context.Context, form url.Values) (id string, wait time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", errors.New("africastalking: SMS request could not be built")
+		return "", 0, errors.New("africastalking: SMS request could not be built")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("apiKey", s.c.APIKey)
 	resp, err := s.c.HTTP.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("africastalking: SMS outcome unknown: %w", redactURL(err))
+		return "", 0, fmt.Errorf("africastalking: SMS outcome unknown: %w", redactURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
+		return "", retryAfter(resp.Header.Get("Retry-After")), fmt.Errorf("%w: HTTP %d", ErrSMSThrottled, resp.StatusCode)
+	}
+	id, err = result(resp)
+	return id, 0, err
+}
+
+// retryAfter reads a Retry-After header, in seconds or as a date.
+func retryAfter(h string) time.Duration {
+	wait := throttleWait
+	if n, err := strconv.Atoi(h); err == nil {
+		wait = time.Duration(min(max(n, 0), 60)) * time.Second
+	} else if at, err := http.ParseTime(h); err == nil {
+		wait = time.Until(at)
+	}
+	return min(max(wait, 0), maxThrottleWait)
+}
+
+// result reads the provider's answer to one message.
+func result(resp *http.Response) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return "", errors.New("africastalking: SMS outcome unknown: reading the response failed")

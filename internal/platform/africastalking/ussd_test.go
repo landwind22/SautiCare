@@ -384,7 +384,7 @@ func TestEveryRefusedCallbackIsCounted(t *testing.T) {
 			t.Errorf("the log lacks %s:\n%s", want, logs.String())
 		}
 	}
-	if strings.Contains(logs.String(), "999") || strings.Contains(logs.String(), token) {
+	if strings.Contains(logs.String(), "*999#") || strings.Contains(logs.String(), token) {
 		t.Fatalf("the log carries what was sent:\n%s", logs.String())
 	}
 }

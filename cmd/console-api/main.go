@@ -42,10 +42,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"sautihealth.com/sauti/internal/config"
@@ -58,6 +56,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/obshttp"
@@ -76,8 +75,8 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {
@@ -123,7 +122,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer opPool.Close()
+	defer lifecycle.Close(opPool.Close)
 	store := opstore.New(opPool)
 
 	sessDSN, err := env.Required("SAUTI_OP_SESSION_DSN")
@@ -134,7 +133,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer sessPool.Close()
+	defer lifecycle.Close(sessPool.Close)
 	sessionStore := opstore.New(sessPool)
 
 	var repStore consoleapi.ReportingStore
@@ -144,7 +143,7 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		defer roPool.Close()
+		defer lifecycle.Close(roPool.Close)
 		repStore = opstore.New(roPool)
 		roPing = func(c context.Context) error { return roPool.Ping(c) }
 	}
@@ -351,15 +350,12 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
-	select {
-	case <-ctx.Done():
-	case err := <-errCh:
-		return err
-	}
-
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// A failed listener ends the other one in order too, so a coordinator's
+	// request in progress is answered.
+	err = lifecycle.Await(ctx, stop, errCh)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	_ = apiSrv.Shutdown(shutCtx)
 	_ = adminSrv.Shutdown(shutCtx)
-	return nil
+	return err
 }

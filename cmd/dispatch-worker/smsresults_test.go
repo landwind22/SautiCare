@@ -38,6 +38,7 @@ func TestEveryMessageIsCountedByItsResult(t *testing.T) {
 		"taken":            {nil, 4, 0, 0, ""},
 		"refused":          {refused, 0, 4, 0, "InsufficientBalance"},
 		"no answer":        {errors.New("africastalking: SMS outcome unknown: HTTP 503"), 0, 0, 4, "HTTP 503"},
+		"throttled twice":  {fmt.Errorf("%w: HTTP 429", africastalking.ErrSMSThrottled), 0, 0, 4, "HTTP 429"},
 		"no usable number": {fmt.Errorf("%w: the caller left no number", dispatch.ErrRejected), 0, 0, 0, "left no number"},
 	} {
 		t.Run(name, func(t *testing.T) {

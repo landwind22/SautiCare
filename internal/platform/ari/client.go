@@ -494,9 +494,18 @@ func (c *Client) Events(ctx context.Context, handle func(Event)) error {
 	return c.Stream(ctx, nil, handle)
 }
 
+// pingEvery and pingTimeout bound how long a stream whose Asterisk is gone
+// still counts as connected (F-19): 15 s. TCP alone notices after minutes.
+const (
+	pingEvery   = 10 * time.Second
+	pingTimeout = 5 * time.Second
+)
+
 // Stream is Events, calling connected (if not nil) on every connect and
 // reconnect before that connection's first event is handled: events missed
-// while the stream was down are never resent.
+// while the stream was down are never resent. handle should return at once:
+// while it runs nothing reads the stream. The stream is kept meanwhile, because
+// dropping it would lose the events that wait in it.
 func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event)) error {
 	u := *c.base
 	u.Scheme = map[string]string{"http": "ws", "https": "wss"}[c.base.Scheme]
@@ -516,15 +525,23 @@ func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event
 			if connected != nil {
 				connected()
 			}
+			sctx, over := context.WithCancel(ctx)
+			var reading atomic.Pointer[time.Time] // since when; nil while handle runs
+			read := func() { now := time.Now(); reading.Store(&now) }
+			read()
+			go keepAlive(sctx, conn, &reading)
 			for {
 				_, msg, rerr := conn.Read(ctx)
 				if rerr != nil {
 					break
 				}
+				reading.Store(nil)
 				if e, derr := decodeEvent(msg); derr == nil && e.Type != "" {
 					handle(e)
 				}
+				read()
 			}
+			over()
 			c.connected.Store(false)
 			_ = conn.CloseNow()
 		}
@@ -534,5 +551,29 @@ func (c *Client) Stream(ctx context.Context, connected func(), handle func(Event
 		case <-time.After(wait):
 		}
 		wait = min(wait*2, 30*time.Second)
+	}
+}
+
+// keepAlive pings conn until ctx ends, and closes it when a pong does not come
+// in time: its reader then fails, and the stream connects again. A pong is heard
+// only while somebody reads, so a ping during which an event was handled proves
+// nothing against Asterisk, and the next one decides.
+func keepAlive(ctx context.Context, conn *websocket.Conn, reading *atomic.Pointer[time.Time]) {
+	tick := time.NewTicker(pingEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		sent := time.Now()
+		pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+		err := conn.Ping(pctx)
+		cancel()
+		if since := reading.Load(); err != nil && since != nil && !since.After(sent) {
+			_ = conn.CloseNow()
+			return
+		}
 	}
 }

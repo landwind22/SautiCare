@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -96,5 +98,48 @@ func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
 	})
 	if v, _ := reg.Value("sauti_outbox_halted"); !errors.Is(err, context.Canceled) || v != 0 {
 		t.Fatalf("a term that ended: %v, halted %v", err, v)
+	}
+}
+
+// F-17: a deployment that still names the relay's address SAUTI_HTTP_ADDR keeps
+// it, with a warning; the one name every process uses wins when both are set.
+func TestTheRelayStillReadsItsOldAddressVariable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		admin, old, want string
+		warned           bool
+	}{
+		"neither": {"", "", "127.0.0.1:9103", false},
+		"new":     {"127.0.0.1:1", "", "127.0.0.1:1", false},
+		"old":     {"", "127.0.0.1:2", "127.0.0.1:2", true},
+		"both":    {"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SAUTI_ADMIN_ADDR", tc.admin)
+			t.Setenv("SAUTI_HTTP_ADDR", tc.old)
+			var logs strings.Builder
+			if got := adminAddr(slog.New(slog.NewTextHandler(&logs, nil))); got != tc.want {
+				t.Fatalf("address %q, want %q", got, tc.want)
+			}
+			if warned := strings.Contains(logs.String(), "SAUTI_HTTP_ADDR is deprecated"); warned != tc.warned {
+				t.Fatalf("warned %v, want %v: %s", warned, tc.warned, logs.String())
+			}
+		})
+	}
+}
+
+// F-21: at the start, and not when the relay takes over.
+func TestTheRelayDoesNotStartWithAValueItCannotRunWith(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte("outbox_batch_size: 100\nrelay_poll_interval: 1s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAUTI_ENV", "dev")
+	t.Setenv("SAUTI_CONFIG_DIR", dir)
+	t.Setenv("SAUTI_OP_DSN", "")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "checkpoint_interval") {
+		t.Fatalf("started: %v", err)
 	}
 }

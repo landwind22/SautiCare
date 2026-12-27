@@ -212,6 +212,26 @@ groups:
           summary: The dispatch leader has not completed a successful pass within the stall limit.
           runbook: docs/runbooks/dispatch-worker-down.md
 
+      # A stalled leader steps down before SautiDispatchPassStale can fire, and
+      # the next leader looks healthy (ADR-0035): only the counter still tells.
+      - alert: SautiDispatchStalled
+        expr: sum(increase(sauti_dispatch_stalls_total[30m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: A dispatch leader's loop stalled, so it stepped down; incidents may have waited more than 2 minutes for an alert.
+          runbook: docs/runbooks/dispatch-worker-down.md
+
+      # Both instances can end up this way, one after the other: then nobody leads.
+      - alert: SautiDispatchLoopStuck
+        expr: max by (instance) (sauti_dispatch_loop_stuck) == 1
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.instance }} cannot lead dispatch: a stalled loop still runs in it. Restart it."
+          runbook: docs/runbooks/dispatch-worker-down.md
+
       - alert: SautiDispatchOverdueHigh
         expr: max(sauti_dispatch_oldest_overdue_seconds) > 120
         for: 2m
