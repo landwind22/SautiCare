@@ -116,7 +116,7 @@ func (fakeKeys) PhoneLookupMACs(context.Context, pii.Phone) ([]crypto.MAC, error
 	return []crypto.MAC{{KeyID: "k", Sum: make([]byte, 32)}}, nil
 }
 
-func repoConfig(t *testing.T) (config.Bundle, location.File) {
+func repoConfig(t testing.TB) (config.Bundle, location.File) {
 	t.Helper()
 	b, err := config.Load(os.DirFS("../../config"))
 	if err != nil {
@@ -130,7 +130,7 @@ func repoConfig(t *testing.T) (config.Bundle, location.File) {
 	return b, g
 }
 
-func service(t *testing.T, f *fakeStore, askReasons bool) *Service {
+func service(t testing.TB, f *fakeStore, askReasons bool) *Service {
 	t.Helper()
 	b, g := repoConfig(t)
 	s, err := New(Config{Store: f, Keys: fakeKeys{}, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, AskReasons: askReasons, ScreenLimit: 160,

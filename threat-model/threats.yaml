@@ -115,11 +115,11 @@ threats:
     asset: dispatch decisions
     hard_constraints: [7]
     mitigations:
-      - Overrides only in defined exception conditions, each a logged protocol deviation (M5)
+      - No command chooses or skips a responder. Staff can suspend, resume, split and close, each recorded with their identity
       - Every decision is an event mirrored into the hash-chained audit ledger
     verified_by:
       - internal/platform/pg/relay_integration_test.go::TestRelayEndToEndAgainstPostgres
-      - "planned:M5 override-requires-deviation test"
+      - internal/platform/pg/opstore/merge_integration_test.go::TestOnlyTheConsoleRecordsStaffActions
 
   - id: T-007
     title: Audit history rewritten, truncated or forged
