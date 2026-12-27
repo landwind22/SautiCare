@@ -325,17 +325,16 @@ func TestReferenceDataHoldsNoTelephoneNumber(t *testing.T) {
 func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	r := newRig(t)
 	status := 0
-	var out atomic.Int64 // the messages that were noted to go out
-	sent := int64(0)
+	var out atomic.Bool // whether this message was noted to go out
 	redirected := false
 	mux := http.NewServeMux()
 	mux.HandleFunc("/in", func(w http.ResponseWriter, r *http.Request) {
+		if !out.Load() {
+			t.Errorf("%d: the partner has a message before Sauti noted that it goes out", status)
+		}
 		if status == 0 { // it reads the message, and its answer is lost
 			_, _ = io.Copy(io.Discard, r.Body)
 			panic(http.ErrAbortHandler)
-		}
-		if sent++; out.Load() < sent {
-			t.Error("the partner has a message before Sauti noted that it goes out")
 		}
 		w.Header().Set("Location", "/elsewhere")
 		w.WriteHeader(status)
@@ -348,14 +347,11 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 	defer partner.Close()
 	c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(r.desk.TLS), Pin(cert.TLS.Leaf)))
 	m := r.message(emslink.IncidentAcknowledged)
-	c.Out = func(id uuid.UUID) {
-		if id == m.ID {
-			out.Add(1)
-		}
-	}
+	c.Out = func(id uuid.UUID) { out.Store(id == m.ID) }
 	for code, want := range map[int]string{0: "uncertain", 200: "done", 201: "done", 202: "done", 204: "done", 400: "refused", 404: "refused", 409: "refused", 410: "refused",
 		413: "refused", 415: "refused", 422: "refused", 303: "uncertain", 307: "later", 401: "later", 403: "later", 405: "later", 408: "later", 429: "later", 500: "uncertain", 502: "uncertain", 503: "uncertain", 504: "uncertain"} {
 		status = code
+		out.Store(false)
 		err := c.Send(t.Context(), m)
 		got := "later"
 		if err == nil {
