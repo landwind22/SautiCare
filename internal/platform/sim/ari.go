@@ -383,8 +383,9 @@ func (f *FakeARI) Plays(channelID string) [][]string {
 }
 
 // Playing returns the playback a channel is playing ("" if none). It says so
-// once PlaybackStarted was written to each open stream: the IVR ignores a key
-// that comes before. It does not say that a client got the event.
+// once the fake has tried to write PlaybackStarted to each stream: the IVR
+// ignores a key that comes before. It does not say that a write succeeded or
+// that a client got the event.
 func (f *FakeARI) Playing(channelID string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
