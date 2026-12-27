@@ -137,7 +137,7 @@ func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
 	lanes := map[outboundHandler]chan Event{}
 	var running sync.WaitGroup
-	keys, over := context.WithCancel(context.WithoutCancel(ctx))
+	keys, over := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), termKey{}, ctx))
 	context.AfterFunc(ctx, func() { time.AfterFunc(keyGrace, over) })
 	return func(e Event) {
 			for _, h := range route(e) {
@@ -166,6 +166,19 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 			running.Wait()
 			over()
 		}
+}
+
+// termKey names the context of the leader's term in the longer one that a key
+// is handled with.
+type termKey struct{}
+
+// termEnded reports whether the leader's term is over. An answered call is then
+// not hung up: the next leader serves it (Adopt).
+func termEnded(ctx context.Context) bool {
+	if term, ok := ctx.Value(termKey{}).(context.Context); ok {
+		return term.Err() != nil
+	}
+	return ctx.Err() != nil
 }
 
 func bridgeCallStarts(e Event) bool {
@@ -368,7 +381,7 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 	facts, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) { return f.c.Store.MessageFacts(c, inc) })
 	if err != nil {
 		f.c.Log.Error("answered forwarding call without its incident", "incident", inc, "err", err)
-		if ctx.Err() == nil { // otherwise the next leader serves the call (Adopt)
+		if !termEnded(ctx) {
 			_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
 		}
 		return

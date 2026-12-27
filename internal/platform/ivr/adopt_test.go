@@ -199,20 +199,22 @@ func TestAnAnsweredCallIsNotHungUpBecauseTheTermEnded(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c, a, st := alertRig(t, false)
 				st.hangRead = true
-				var h outboundHandler = c
+				o := Outbound{ARI: a, Alerts: c}
 				args := []string{"alert", uuid.NewV7().String()}
 				if kind == "forward" {
 					f, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: &forwardStore{slowRead: true}, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
 					if err != nil {
 						t.Fatal(err)
 					}
-					h, args = f, []string{"forward", uuid.NewV7().String(), "hc_test_1"}
+					o, args = Outbound{ARI: a, Forwards: f}, []string{"forward", uuid.NewV7().String(), "hc_test_1"}
 				}
 				term, end := context.WithCancel(t.Context())
 				if ends {
 					time.AfterFunc(time.Second, end)
 				}
-				h.Handle(term, Event{Type: EventStasisStart, ChannelID: "ch-1", Args: args})
+				handle, wait := o.Lanes(term) // the read ends within the time that a key still has
+				handle(Event{Type: EventStasisStart, ChannelID: "ch-1", Args: args})
+				wait()
 				end()
 				if n := a.hangups("ch-1"); (n == 0) != ends {
 					t.Errorf("%s, the term ended %v: %d hang-ups", kind, ends, n)

@@ -239,7 +239,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		alert, err := a.c.Store.VoiceAttemptAnswered(op, attempt)
 		if err != nil {
 			a.c.Log.Error("answered alert call without its alert", "err", err)
-			if ctx.Err() == nil { // otherwise the next leader serves the call (Adopt)
+			if !termEnded(ctx) {
 				_ = hangupFresh(op, a.c.ARI, e.ChannelID) // the store call may have used up op's deadline
 			}
 			return
