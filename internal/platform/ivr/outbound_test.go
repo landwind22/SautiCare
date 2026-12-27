@@ -23,8 +23,11 @@ type forwardStore struct {
 	acked    []string
 	facts    *dispatch.MessageFacts // nil: a red trauma with no place
 	slowRead bool                   // MessageFacts answers only when its deadline has passed
-	failAck  error
-	onClaim  func() // runs when a call is claimed
+	reading  chan struct{}          // closed as the first MessageFacts begins, which then takes 20 ms
+	// slowReads is how many reads succeed before slowRead (0: slowRead says).
+	slowReads int
+	failAck   error
+	onClaim   func() // runs when a call is claimed
 }
 
 // errStoreHangs makes a store fake answer only when its deadline has passed.
@@ -63,9 +66,16 @@ func (s *forwardStore) FinishForwardAttempt(_ context.Context, _ uuid.UUID, stat
 	return true, nil
 }
 func (s *forwardStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.MessageFacts, error) {
+	if s.reading != nil && !s.slowRead {
+		close(s.reading)
+		time.Sleep(20 * time.Millisecond)
+	}
 	if s.slowRead {
 		<-ctx.Done()
 		return dispatch.MessageFacts{}, ctx.Err()
+	}
+	if s.slowReads == 1 {
+		s.slowRead = true
 	}
 	if s.facts != nil {
 		return *s.facts, nil
@@ -133,6 +143,8 @@ type coordStore struct {
 	failAck error
 	facts   dispatch.MessageFacts
 	hang    bool // MessageFacts answers only when its deadline has passed
+	// failKnown is what EscalationAcknowledged fails with.
+	failKnown error
 }
 
 func (s *coordStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.MessageFacts, error) {
@@ -149,6 +161,10 @@ func (s *coordStore) ClaimCoordinatorCalls(_ context.Context, _ time.Duration, l
 	out := s.calls[:n]
 	s.calls = s.calls[n:]
 	return out, nil
+}
+func (s *coordStore) EscalationAcknowledged(_ context.Context, id uuid.UUID, seq int64) (bool, error) {
+	acked, ok := s.acked[id]
+	return ok && acked >= seq, s.failKnown
 }
 func (s *coordStore) AcknowledgeCoordinatorCall(ctx context.Context, id uuid.UUID, seq int64) error {
 	if err := ackResult(ctx, s.failAck); err != nil {

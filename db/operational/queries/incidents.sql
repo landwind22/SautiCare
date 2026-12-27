@@ -123,6 +123,12 @@ SELECT d.reason::text AS reason, d.role::text AS role FROM (
      ORDER BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''), e.seq) d
 ORDER BY d.seq;
 
+-- name: EscalationAcknowledged :many
+-- Whether a coordinator has acknowledged the incident's escalations up to seq
+-- (op_ivr): a call that a new leader finds may announce one of those.
+SELECT (c.acked_seq >= sqlc.arg(seq)::bigint)::boolean AS acknowledged
+  FROM op.coordinator_calls c WHERE c.incident_id = sqlc.arg(id)::uuid;
+
 -- name: ListOpenEscalations :many
 -- sautictl escalations (op_readonly; F-08): every open incident with an
 -- escalation no coordinator has acknowledged — each distinct (reason, role)
@@ -189,10 +195,11 @@ LIMIT 1;
 -- name: BridgeCallLeft :many
 -- The incident of a bridge call, or its survivor: ivr-controller escalates a
 -- call that an earlier leader left behind (op_ivr). NULL once it has closed.
-SELECT (CASE WHEN i.state <> 'closed' THEN coalesce(i.merged_into, i.id) END)::uuid AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
+SELECT s.id AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
     (b.answered_at IS NOT NULL)::boolean AS answered
 FROM op.bridge_calls b
 JOIN op.incidents i ON i.id = b.incident_id
+LEFT JOIN op.incidents s ON s.id = coalesce(i.merged_into, i.id) AND s.state <> 'closed'
 WHERE b.id = sqlc.arg(id)::uuid;
 
 -- name: ListIdle :many

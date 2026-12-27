@@ -187,6 +187,9 @@ func (a *alertARI) Hangup(ctx context.Context, ch string) error {
 	if err := ctx.Err(); err != nil {
 		return err // as an HTTP request on an expired context
 	}
+	if a.gone[ch] {
+		return ari.ErrNotInStasis // 404
+	}
 	a.hungUp = append(a.hungUp, ch)
 	return nil
 }
@@ -838,11 +841,58 @@ func TestASlowDatabaseDoesNotCutTheWordsOfAnAlertCall(t *testing.T) {
 func TestDecliningAfterAnAcceptanceSaysItIsAccepted(t *testing.T) {
 	c, a, st := alertRig(t, false)
 	ch := answer(t, c, a, st)
-	st.outcome = dispatch.OutcomeAccepted
+	st.outcome, st.alert.Settled = dispatch.OutcomeAccepted, dispatch.Accepted
 	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
 	if p := a.played()[1]; p[0] != "sauti/en/alert-accepted" {
 		t.Fatalf("heard %v", p)
 	}
+}
+
+// The alert had an answer, or lapsed, and then the incident ended or another
+// responder took the role. Key 2 on the open call hears what is true now, not
+// what the alert was.
+func TestDecliningSaysWhatIsTrueNow(t *testing.T) {
+	for _, outcome := range []string{dispatch.OutcomeAccepted, dispatch.OutcomeNoResponse} {
+		for settled, want := range map[dispatch.AcceptResult]string{dispatch.NoLongerNeeded: "alert-no-longer-needed", dispatch.AlreadyTaken: "alert-already-taken"} {
+			c, a, st := alertRig(t, false)
+			ch := answer(t, c, a, st)
+			st.outcome, st.alert.Settled = outcome, settled
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+			if p := a.played(); len(p) != 2 || !slices.Equal(p[1], []string{"sauti/en/" + want}) {
+				t.Errorf("%s, now %s: heard %v", outcome, settled, p[1:])
+			}
+		}
+	}
+}
+
+// The store says that the alert had an answer, and then fails. The responder
+// hears the alert again, not words that may be wrong.
+func TestADeclineWhoseAlertCannotBeReadAgainSaysTheMenu(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, false)
+		ch := answer(t, c, a, st)
+		st.outcome, st.hangRead = dispatch.OutcomeAccepted, true
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		if p := a.played(); len(p) != 2 || !slices.Equal(p[1], p[0]) || a.hangups(ch) != 0 {
+			t.Errorf("heard %v, hung up %d", p, a.hangups(ch))
+		}
+	})
+}
+
+// A key that waits when the term ends still counts, and its answer is said. No
+// timer of this process touches the call after that: it is the next leader's.
+func TestAnAlertKeyAfterTheTermArmsNoTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, false)
+		ch := answer(t, c, a, st)
+		term, end := context.WithCancel(t.Context())
+		end()
+		c.Handle(context.WithValue(context.WithoutCancel(term), termKey{}, term), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		after(time.Hour)
+		if n := len(a.played()); st.accepted != 1 || n != 2 || a.hangups(ch) != 0 {
+			t.Errorf("accepted %d, plays %d, hung up %d", st.accepted, n, a.hangups(ch))
+		}
+	})
 }
 
 // Asterisk plays the alert, but its answer is lost: the prompt is stopped before

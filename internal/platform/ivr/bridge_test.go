@@ -158,7 +158,10 @@ func (a *bridgeARI) Play(ctx context.Context, ch, pb string, sounds []string) er
 	}
 	return nil
 }
-func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
+func (a *bridgeARI) StopPlayback(ctx context.Context, pb string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if gate := a.stopGate; gate != nil && pb == ringing("in-1") {

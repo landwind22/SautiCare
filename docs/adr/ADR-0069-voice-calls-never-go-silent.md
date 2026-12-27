@@ -31,10 +31,10 @@ How much of ADR-0029 can be built with the recordings that are already listed?
 
 Chosen: **build all that the listed recordings can say, and name what waits for a recording or a person.**
 
-**Coordinator and health-centre calls** (`internal/platform/ivr/menu.go`, one type for both):
+**Coordinator, health-centre and 912 desk calls** (`internal/platform/ivr/menu.go`, one type for all three; the desk is off by default, [ADR-0063](ADR-0063-three-ways-to-work-with-912.md)):
 
-- After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried.
-- `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is.
+- After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried. A key that was pressed before the hang-up still counts, also when Sauti reaches it a little later.
+- `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is. A desk call ends after 90 seconds in all, whatever is pressed, because the next one relies on it.
 - If the database does not take key 1, the message is said again at once, and the key can be pressed again. If the incident ended while the call was open, the key can never be recorded and the message is no longer true: the call ends.
 - The coordinator hears the reference, the colour, the category, the ward and the landmark, and then the reasons. If the database does not give the place within 1 second, the call goes on without it and asks again before the next hearing.
 - The health centre also hears the ward and the landmark. All calls take these words from the same functions in `sounds.go`.
@@ -43,18 +43,21 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 **An answered call that nobody serves** (`Outbound.Adopt` in `outbound.go`):
 
 - A call can lose its process: the leader ends, or somebody picks up while the event stream is down. The person then heard nothing, their keys did nothing, and the coordinator's only line stayed in use. This replaces what ADR-0068 says of a key pressed after a change of leader.
-- Each time the leader connects, it asks Asterisk for the answered outbound calls. It serves those that it does not know, before it places any. Such a call begins again from its message, because it is not known what the person has heard.
-- The old leader leaves its calls alone once its term has ended. It does not hang up a call because the term ended while it was asking the database. Only calls to the 912 desk still end with the term, because they are placed again.
+- Each time the leader connects, it asks Asterisk for the answered outbound calls. It serves those that it does not know. If Asterisk answers, it does so before it places any. Such a call begins again from its message, because it is not known what the person has heard. One call is served by one worker, also when Asterisk's list and the call's own event come together.
+- A coordinator call that is found asks the database first whether its escalation is acknowledged. If so, it says that, and ends. The key may have been stored just before the leader ended, or it was pressed on the other tier's phone.
+- If Asterisk does not list its calls, a coordinator may be on the line about another incident. The line is then not rung for 15 seconds, while Sauti asks again. After that it is rung: being rung during a call is a smaller harm than not hearing of an emergency.
+- An acknowledgement ends the rings about what the call announced, and no others (migration 0053). A newer escalation that rings already keeps its count, so the backup line is rung when it should be.
+- The old leader leaves its calls alone once its term has ended. It hangs up only a call whose answer is stored. It learns that it has lost its place at its next check of the lock, which comes every 5 seconds and takes 5 seconds at most. Until then its timers still run, so a call that reaches the end of its silence in that time is ended, although the next leader may already serve it. Only calls to the 912 desk still end with the term, because they are placed again.
 - A responder and a health centre are called once. If the term ends just after such a call was claimed, the old leader still places it, and the next one hears the answer.
 
 **Alert calls** (`alerts.go`, migration 0053):
 
 - When a responder answers, Sauti first reads what became of the alert. A call about a declined, accepted, taken or cancelled alert says that, and ends.
 - `op.accept_alert` leaves a decline as it is, with its reason. This is true on the code too. Nor does it take an acceptance after a stand-down: the responder is needed nearer. Both the call and key 1 read one rule, `op.alert_settled`, so they cannot disagree.
-- A responder who has accepted by code, and presses 2 on the open call, hears that they are assigned.
+- Key 2 on an alert that has its answer already says what is true now. A responder who has accepted by code hears that they are assigned, or that they are no longer needed if the incident has ended since.
 - Each prompt has 3 seconds of its own to start. A slow database read no longer uses them up.
 - An alert that only lapsed can still be accepted while its role is open (F-26, migration 0041).
-- `op.alert_attempts.answered_at` holds the time of the first answer. Sauti does not ring again because of it.
+- `op.alert_attempts.answered_at` holds the time at which Sauti first knew of the answer. Empty means that Sauti knows of none: somebody may have picked up and hung up while the event stream was down. For a call found by the next leader, it is the time it was found. Sauti does not ring again because of it.
 
 **The toll-free line** (`controller.go`):
 
@@ -65,6 +68,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 **The masked bridge** (`bridge.go`):
 
 - The caller hears a ringing tone from the answer on, while the number is looked up. The tone stops before the caller joins the bridge, because Asterisk does one thing at a time on a channel, and the tone has no end. If Asterisk does not stop the tone, a coordinator takes the call, and the tone is stopped then. The tone is also stopped if Asterisk's answer to its start was lost.
+- A leader that ends stops the tone of a caller it was looking up. The next leader stops both tones that such a caller may hear, by name, before it hands them over. A release from before this decision knows only the ringing tone. So a process that is killed within the 3 seconds of a look-up, and followed by such a release, leaves its caller with the tone until they hang up. A clean stop does not.
 - A caller hears the language of their own report. A responder hears the configured language.
 - A number with nothing to connect hears every language, one after the other. This is the same for all such numbers, so the bridge does not tell who has reported, or in which language.
 
@@ -95,6 +99,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 * Good: a silent call gives the coordinator line back after about three hearings and 30 seconds of waiting, not after 2 minutes of silence.
 * Good: a change of leader no longer costs a health centre its only call.
 * Neutral: a person who had already pressed 1 when the leader changed may hear the message again. Pressing 1 again changes nothing.
+* Bad: a call that still rings when the leader changes is not known to the next one, which looks for answered calls only. The coordinator line may then be rung about another incident at the same time.
 * Neutral: while no process can lead, because the database is down, an answered call stays silent until one can.
 * Good: people can see how often a voice alert reaches a person (the query is in [voice-alerts-failing.md](../runbooks/voice-alerts-failing.md)).
 * Bad: a coordinator call is longer: at most four more recordings and two pauses. Key 1 cuts it at any time.

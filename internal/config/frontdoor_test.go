@@ -29,6 +29,39 @@ func TestTextsNameWhatPeopleDial(t *testing.T) {
 	}
 }
 
+// Production needs a real number also when no text names it: the number is on
+// posters, and responders ring it.
+func TestAPlaceholderNumberThatNoTextNamesBlocksProduction(t *testing.T) {
+	fs := minimalFS()
+	fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {en: \"Try again\", lg: \"Ddamu ogezeeko\"}\n")}
+	b, err := Load(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ProductionReady(); err != nil {
+		t.Fatalf("a real number blocks production: %v", err)
+	}
+	fs["front-door.yaml"] = &fstest.MapFile{Data: []byte("ussd_code: \"*284*77#\"\nfree_number: 0800-XXX-XXX\n")}
+	if b, err = Load(fs); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ProductionReady(); err == nil || !strings.Contains(err.Error(), "free_number") {
+		t.Fatalf("a placeholder number passed for production: %v", err)
+	}
+}
+
+// Emergency numbers with a slash between them are no phone number.
+func TestEmergencyNumbersMayBeWrittenIntoAText(t *testing.T) {
+	for text, ok := range map[string]bool{"Call 999 / 112": true, "Call 999/112/912 now": true, "Call 999 or 112": true,
+		"Call 999 / 112 / 0800 100 200": false, "Call 0800/100/200": false, "Call +256/800/100/200": false} {
+		fs := minimalFS()
+		fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {en: \"" + text + "\", lg: \"Kuba {number}\"}\n")}
+		if _, err := Load(fs); (err == nil) != ok {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
 // The questions and the visit form name neither today. A text that does later
 // is filled in like the others.
 func TestTheQuestionsMayNameWhatPeopleDial(t *testing.T) {

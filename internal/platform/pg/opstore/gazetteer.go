@@ -40,7 +40,7 @@ func LoadGazetteer(ctx context.Context, owner Beginner, f location.File, raw []b
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollback(ctx, tx)
 
 	var existing string
 	switch err := tx.QueryRow(ctx, "SELECT sha256 FROM op.gazetteer_versions WHERE version = $1", f.Version).Scan(&existing); {

@@ -63,10 +63,11 @@ func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) (Appen
 }
 
 const bridgeCallLeft = `-- name: BridgeCallLeft :many
-SELECT (CASE WHEN i.state <> 'closed' THEN coalesce(i.merged_into, i.id) END)::uuid AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
+SELECT s.id AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
     (b.answered_at IS NOT NULL)::boolean AS answered
 FROM op.bridge_calls b
 JOIN op.incidents i ON i.id = b.incident_id
+LEFT JOIN op.incidents s ON s.id = coalesce(i.merged_into, i.id) AND s.state <> 'closed'
 WHERE b.id = $1::uuid
 `
 
@@ -237,6 +238,38 @@ func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) 
 	var created int32
 	err := row.Scan(&created)
 	return created, err
+}
+
+const escalationAcknowledged = `-- name: EscalationAcknowledged :many
+SELECT (c.acked_seq >= $1::bigint)::boolean AS acknowledged
+  FROM op.coordinator_calls c WHERE c.incident_id = $2::uuid
+`
+
+type EscalationAcknowledgedParams struct {
+	Seq int64
+	ID  pgtype.UUID
+}
+
+// Whether a coordinator has acknowledged the incident's escalations up to seq
+// (op_ivr): a call that a new leader finds may announce one of those.
+func (q *Queries) EscalationAcknowledged(ctx context.Context, arg EscalationAcknowledgedParams) ([]bool, error) {
+	rows, err := q.db.Query(ctx, escalationAcknowledged, arg.Seq, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []bool
+	for rows.Next() {
+		var acknowledged bool
+		if err := rows.Scan(&acknowledged); err != nil {
+			return nil, err
+		}
+		items = append(items, acknowledged)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findResumable = `-- name: FindResumable :many

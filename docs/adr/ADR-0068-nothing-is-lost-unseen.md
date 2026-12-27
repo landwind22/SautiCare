@@ -81,6 +81,7 @@ How should Sauti behave so that each of these is either handled or seen?
 * Bad: a person who forges a number can still add answers to that person's unfinished report. This was so before ([T-030](../../threat-model/threats.yaml)).
 * Neutral: a new process also shares the one lock that the version before takes for all calls. So the two take turns during an upgrade, or if it is undone. A later release can drop it.
 * Neutral: a key that is pressed after the leader has changed, or that the database does not take in time, is lost. A coordinator or the 912 desk is then called again while tries are left. A health centre is not: after its time, the next one is asked as well, if a responder is still missing and dispatch is not suspended.
+* Neutral: if the database drops the old leader's lock without warning, that leader may still be joining an answered party to a bridge while the new one looks. Asterisk gives events only to the newest connection, and the new leader looks a second after it connects, so this needs a request that is more than a second late. The two are then parted: the caller goes to a coordinator, and the coordinator line rings about the incident.
 * Neutral: a caller who rings in the moment when a new leader looks for lost calls may go to a coordinator at once, instead of being asked what they want.
 * Neutral: a voice caller who says "somewhere else" on a shared report hears the same closing words as before. If a danger sign was reported and nobody goes on, a coordinator is rung after 2 minutes.
 

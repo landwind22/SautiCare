@@ -15,6 +15,10 @@ import (
 	"sautihealth.com/sauti/internal/triage"
 )
 
+// The tests that give no --dsn must not reach a database that the person who
+// runs them has set.
+func init() { _ = os.Unsetenv("SAUTI_DSN") }
+
 func TestUnknownCommandPrintsUsage(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"nope"}, &out, &errOut); code != 2 {
@@ -263,5 +267,17 @@ func TestTheDSNFromTheEnvironmentIsNotPrinted(t *testing.T) {
 	if code := Main([]string{"dispatch", "status"}, &out, &errOut); code != 1 || strings.Contains(errOut.String(), "hunter2") ||
 		strings.Contains(errOut.String(), "required") {
 		t.Fatalf("status with SAUTI_DSN: exit %d, %s", code, errOut.String())
+	}
+	// pgx prints this one: it does not know a password with spaces around the =.
+	mistyped := "host=127.0.0.1 password = 'hunter2' port=x"
+	t.Setenv("SAUTI_DSN", mistyped)
+	t.Setenv("SAUTI_DEV_DB_PASSWORD", "x")
+	for _, args := range [][]string{{"dispatch", "status"}, {"dev-bootstrap", "--admin-dsn", mistyped}} {
+		out.Reset()
+		errOut.Reset()
+		if code := Main(args, &out, &errOut); code != 1 || strings.Contains(errOut.String()+out.String(), "hunter2") ||
+			!strings.Contains(errOut.String(), "connection string is not valid") {
+			t.Errorf("%v with a mistyped connection string: exit %d, %s", args, code, errOut.String())
+		}
 	}
 }

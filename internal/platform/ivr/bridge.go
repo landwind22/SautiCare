@@ -138,6 +138,7 @@ type bridgeCall struct {
 	done     bool
 	plays    int
 	current  string
+	before   []string // of a call that was found: tones that may play as well
 	hangupOn string
 	timer    *time.Timer // the other party's ring time
 	wait     *time.Timer // a choice's no-input time, or the closing prompt's hang-up backstop
@@ -751,6 +752,7 @@ func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) err
 func (b *Bridge) fail(ctx context.Context, st *bridgeCall, err error) {
 	if ctx.Err() != nil {
 		b.c.Log.Warn("bridge call left to the next leader", "bridge_call", st.id, "err", err)
+		b.leave(ctx, st)
 		return
 	}
 	b.c.Log.Error("bridge call failed", "bridge_call", st.id, "err", err)
@@ -789,6 +791,7 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		st.stranded = 0
 	case ctx.Err() != nil:
 		b.c.Log.Warn("bridge hand-over left to the next leader", "channel", st.inbound, "err", err)
+		b.leave(ctx, st)
 	default:
 		if st.stranded++; st.stranded >= handOverTries {
 			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
@@ -905,7 +908,7 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		if ch.App != b.c.App || ch.Arg(0) != "bridge" || b.calls[ch.ID] != nil {
 			continue
 		}
-		st := &bridgeCall{inbound: ch.ID, lang: b.c.Language, current: lookingUp(ch.ID)}
+		st := &bridgeCall{inbound: ch.ID, lang: b.c.Language}
 		b.calls[ch.ID] = st
 		for bridgeID, members := range bridges {
 			id, err := uuid.Parse(strings.TrimPrefix(bridgeID, bridgePrefix))
@@ -916,6 +919,11 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 			if i := slices.IndexFunc(members, func(m string) bool { return m != ch.ID }); i >= 0 {
 				st.leg, st.answered = members[i], true
 			}
+		}
+		if st.id == (uuid.UUID{}) {
+			// In no bridge: still being looked up, or its bridge was destroyed before
+			// the ringing had stopped. Both tones are known by name.
+			st.current, st.before = lookingUp(ch.ID), []string{ringing(ch.ID)}
 		}
 		if st.answered {
 			b.byID[st.id], b.calls[st.leg] = st, st
@@ -1085,14 +1093,36 @@ func (b *Bridge) playAs(ctx context.Context, st *bridgeCall, pb string, media ..
 // hold up all that comes after it, so what could not be stopped stays the
 // current playback, to be stopped later.
 func (b *Bridge) cut(ctx context.Context, st *bridgeCall) error {
+	stop := func(pb string) error {
+		if err := b.c.ARI.StopPlayback(ctx, pb); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+			return err
+		}
+		return nil
+	}
+	for ; len(st.before) > 0; st.before = st.before[1:] {
+		if err := stop(st.before[0]); err != nil {
+			return err
+		}
+	}
 	if st.current == "" {
 		return nil
 	}
-	if err := b.c.ARI.StopPlayback(ctx, st.current); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+	if err := stop(st.current); err != nil {
 		return err
 	}
 	st.current = ""
 	return nil
+}
+
+// leave leaves the caller to the next leader, once the term has ended. That may
+// be an older release, which does not know the tone of a lookup: it is stopped
+// here, or that leader's hand-over would wait for its end.
+func (b *Bridge) leave(ctx context.Context, st *bridgeCall) {
+	octx, cancel := b.op(context.WithoutCancel(ctx))
+	defer cancel()
+	if err := b.cut(octx, st); err != nil {
+		b.c.Log.Warn("tone not stopped at the end of the term", "channel", st.inbound, "err", err)
+	}
 }
 
 // quiet stops the ringing of a call whose other party has answered. It is
