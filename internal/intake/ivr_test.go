@@ -2,9 +2,11 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
+	"uuid"
 
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/pii"
@@ -243,10 +245,11 @@ func TestHandOverEscalatesTheSurvivorOfAMergedCall(t *testing.T) {
 	}
 }
 
-// ADR-0068: the number a voice call shows can be forged. A call that resumes a
-// report another session began can add answers, but "somewhere else" does not
-// close the report, and it cannot send the call-back to another number.
-func TestAResumedCallCannotTakeTheReportAway(t *testing.T) {
+// ADR-0068: the number a voice call shows can be forged. On a report that
+// another session also worked on, a voice call can add answers, but "somewhere
+// else" does not close the report, and it cannot send the call-back to another
+// number.
+func TestAVoiceCallCannotTakeASharedReportAway(t *testing.T) {
 	r := newRig(t, nil, nil)
 	c := r.dial(t, "S1", "0772123456")
 	c.send("")
@@ -275,16 +278,90 @@ func TestAResumedCallCannotTakeTheReportAway(t *testing.T) {
 		t.Fatalf("the caller could not go on: %+v", p)
 	}
 	if again := r.callIVR(t, "forged-2", "+256772123456"); again.last.Kind != KindComplete || again.projection().LastScreen != 8 {
-		t.Fatalf("a resumed call was asked %s", again.last.Kind)
+		t.Fatalf("a call on a shared report was asked %s", again.last.Kind)
 	}
-	for id, v := range r.inc.idents {
-		t.Errorf("identifier %s holds %q: the call-back number changed", id, v)
+	if len(r.inc.idents) != 0 {
+		t.Fatalf("the number to call back changed: %v", r.inc.idents)
 	}
 }
 
-// A caller who began by voice chooses where to be called, and closes a report
-// from outside the area, as on USSD.
-func TestACallThatBeganTheReportDecidesAsOnUSSD(t *testing.T) {
+// The forged call may also come first, and the caller's own session join the
+// report it began. It is the sharing that counts, not who was first.
+func TestAForgedCallThatCameFirstCannotTakeTheReportAway(t *testing.T) {
+	t.Run("somewhere else", func(t *testing.T) {
+		r := newRig(t, nil, nil)
+		forged := r.callIVR(t, "forged", "+256772123456")
+		for _, in := range []string{"1", "2", "1", "3", "2"} {
+			forged.press(in)
+		}
+		c := r.dial(t, "S1", "0772123456")
+		c.send("")
+		if end := forged.press("5"); !end.End {
+			t.Fatalf("somewhere else: %+v", end)
+		}
+		if p := c.projection(); p.ID != forged.call.IncidentID || p.State.Terminal() {
+			t.Fatalf("the caller's report: %+v", p)
+		}
+		for _, in := range []string{"1", "1", "1"} {
+			c.send(in)
+		}
+		if p := c.projection(); p.LastScreen != 8 || p.T[2] == nil {
+			t.Fatalf("the caller could not finish: %+v", p)
+		}
+	})
+	t.Run("another number", func(t *testing.T) {
+		r := newRig(t, nil, nil)
+		forged := r.callIVR(t, "forged", "+256772123456")
+		for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+			forged.press(in)
+		}
+		if forged.last.Kind != KindCallback {
+			t.Fatalf("asked %s", forged.last.Kind)
+		}
+		c := r.dial(t, "S1", "0772123456")
+		c.send("")
+		if done := forged.press("0772999888"); !done.End || len(r.inc.idents) != 0 {
+			t.Fatalf("closing %+v, numbers kept %v", done, r.inc.idents)
+		}
+	})
+}
+
+// joinAsWeLook lets the caller's own session join between the look at how many
+// sessions there are and the write that would close the report.
+type joinAsWeLook struct {
+	*memIncidents
+	join func()
+}
+
+func (j *joinAsWeLook) SessionCount(ctx context.Context, id uuid.UUID) (int, error) {
+	n, err := j.memIncidents.SessionCount(ctx, id)
+	if j.join != nil {
+		join := j.join
+		j.join = nil
+		join()
+	}
+	return n, err
+}
+
+func TestASessionThatJoinsAtTheLastMomentKeepsItsReport(t *testing.T) {
+	r := newRig(t, nil, nil)
+	forged := r.callIVR(t, "forged", "+256772123456")
+	for _, in := range []string{"1", "2", "1", "3", "2"} {
+		forged.press(in)
+	}
+	c := r.dial(t, "S1", "0772123456")
+	r.svc.d.Reader = &joinAsWeLook{memIncidents: r.inc, join: func() { c.send("") }}
+	if _, err := r.svc.AnswerIVR(t.Context(), forged.call, "5"); !errors.Is(err, incident.ErrVersionConflict) {
+		t.Fatalf("somewhere else, as the caller joins: %v", err)
+	}
+	if p := c.projection(); p.ID != forged.call.IncidentID || p.State.Terminal() {
+		t.Fatalf("the caller's report: %+v", p)
+	}
+}
+
+// A voice call alone on its report chooses where to be called, and closes a
+// report from outside the area, as on USSD.
+func TestACallAloneOnItsReportDecidesAsOnUSSD(t *testing.T) {
 	r := newRig(t, nil, nil)
 	v := r.callIVR(t, "c1", "+256772123456")
 	for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {

@@ -26,14 +26,14 @@ import (
 func TestPickMessenger(t *testing.T) {
 	built := false
 	real := func() (messenger, error) { built = true; return simMessenger{log: slog.Default()}, nil }
-	if _, err := pickMessenger("production", "key", real, slog.Default()); err == nil || built {
+	if _, err := pickMessenger("production", "key", real, metrics.NewRegistry(), slog.Default()); err == nil || built {
 		t.Fatal("production accepted")
 	}
-	if _, err := pickMessenger("dev", "key", real, slog.Default()); err != nil || !built {
+	if _, err := pickMessenger("dev", "key", real, metrics.NewRegistry(), slog.Default()); err != nil || !built {
 		t.Fatalf("credentials given: built=%v %v", built, err)
 	}
 	var buf bytes.Buffer
-	m, err := pickMessenger("dev", "", real, slog.New(slog.NewJSONHandler(&buf, nil)))
+	m, err := pickMessenger("dev", "", real, metrics.NewRegistry(), slog.New(slog.NewJSONHandler(&buf, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

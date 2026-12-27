@@ -103,6 +103,16 @@ func (s *Store) IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, 
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
+// SessionCount is how many sessions, on either channel, have worked on the
+// incident.
+func (s *Store) SessionCount(ctx context.Context, id uuid.UUID) (int, error) {
+	n, err := s.q.SessionCount(ctx, pgID(id))
+	if err != nil {
+		return 0, fmt.Errorf("opstore: sessions of an incident: %w", err)
+	}
+	return int(n), nil
+}
+
 // ListOverdueDispatch lists a page of dispatching incidents whose dispatch
 // timer is overdue by after and unleased, in (due, ID) order after from
 // (intake-gw's watchdog, F-05).

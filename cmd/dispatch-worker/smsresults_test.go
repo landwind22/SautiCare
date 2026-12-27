@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,8 +58,13 @@ func TestEveryMessageIsCountedByItsResult(t *testing.T) {
 					t.Errorf("%s = %v, want %v", metric, got, want)
 				}
 			}
-			if n := strings.Count(logs.String(), "level=ERROR"); c.logged != "" && (n != 3 || !strings.Contains(logs.String(), c.logged)) || c.logged == "" && n != 0 {
-				t.Errorf("logged:\n%s", logs.String())
+			want := 3 // the reminder loop logs the fourth
+			if c.logged == "" {
+				want = 0
+			}
+			lines, reasons := strings.Count(logs.String(), "level=ERROR"), strings.Count(logs.String(), cmp.Or(c.logged, "level="))
+			if lines != want || reasons != want {
+				t.Errorf("%d errors and %d reasons logged, want %d:\n%s", lines, reasons, want, logs.String())
 			}
 		})
 	}

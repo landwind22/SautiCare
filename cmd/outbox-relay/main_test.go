@@ -67,6 +67,7 @@ func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
 					return fmt.Errorf("relay: %w", audit.ErrPoisonRow)
 				}
 				m.Relayed(1)
+				time.Sleep(time.Minute) // the relay goes on within its term
 				return broken
 			})
 		}()
@@ -76,6 +77,10 @@ func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
 			t.Fatalf("after an hour on a poison row: ended %v, halted %v", len(done) == 1, halted())
 		}
 		corrected.Store(true)
+		time.Sleep(time.Minute + time.Second)
+		if len(done) != 0 || halted() != 0 {
+			t.Fatalf("a relay that runs again: ended %v, halted %v", len(done) == 1, halted())
+		}
 		if err := <-done; !errors.Is(err, broken) || halted() != 0 {
 			t.Fatalf("after the correction: %v, halted %v", err, halted())
 		}

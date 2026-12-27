@@ -244,7 +244,6 @@ func run(log *slog.Logger) error {
 					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Log: log}); err != nil {
 					return err
 				}
-				loops = append(loops, out.Bridge.AdoptLost)
 			} else {
 				log.Warn("SAUTI_ARI_CALLER_ID is not set: no masked bridge (the other party would see no Sauti number)")
 			}
@@ -435,10 +434,14 @@ func outboundReady(st *outboundStatus) health.Check {
 // would be a one-shot attempt wasted — so the loops stop when it drops and
 // start again when it is back. The subscription ends with the term, and the
 // term returns only once it has (a later term in this process must not run
-// beside a websocket still closing).
+// beside a websocket still closing). Bridge calls that an earlier leader left
+// behind are found again each time the stream is connected (ADR-0068).
 func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outboundStatus, out ivr.Outbound,
 	loops ...func(context.Context) error) func(context.Context) error {
 	connected := st.connected
+	if out.Bridge != nil {
+		loops = append(loops, out.Bridge.AdoptLost)
+	}
 	return func(lctx context.Context) error {
 		st.leading.Store(true)
 		defer st.leading.Store(false)

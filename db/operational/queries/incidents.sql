@@ -88,6 +88,10 @@ WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
 ORDER BY i.updated_at DESC
 LIMIT 1;
 
+-- name: SessionCount :one
+-- How many sessions, on either channel, have worked on the incident.
+SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(incident_id)::uuid;
+
 -- name: OpenIncidentForCaller :many
 -- The masked bridge (op_ivr): the newest open incident reported from these
 -- numbers (its own, or the incident it was merged into), assigned or not. A

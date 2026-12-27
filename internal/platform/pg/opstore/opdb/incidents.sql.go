@@ -1181,6 +1181,18 @@ func (q *Queries) SaveUSSDStep(ctx context.Context, arg SaveUSSDStepParams) erro
 	return err
 }
 
+const sessionCount = `-- name: SessionCount :one
+SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = $1::uuid
+`
+
+// How many sessions, on either channel, have worked on the incident.
+func (q *Queries) SessionCount(ctx context.Context, incidentID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, sessionCount, incidentID)
+	var sessions int32
+	err := row.Scan(&sessions)
+	return sessions, err
+}
+
 const setAvailability = `-- name: SetAvailability :one
 SELECT a.period_from::timestamptz AS period_from, a.period_until::timestamptz AS period_until
 FROM op.set_availability($1::uuid, $2::boolean, $3::text) AS a(period_from, period_until)

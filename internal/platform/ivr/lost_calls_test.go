@@ -29,6 +29,7 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 		{ID: "leg-of-talking", App: "sauti-alerts", Arg: "bridge-leg"},
 		{ID: "an-alert", App: "sauti-alerts", Arg: "alert"},
 		{ID: "a-report", App: "sauti-ivr", Arg: "sauti-bridge"},
+		{ID: "somebody-elses-bridge", App: "another-app", Arg: "bridge"},
 		{ID: "with-a-coordinator"},
 	}
 	a.bridged = map[string][]string{
@@ -174,6 +175,20 @@ func TestASlowBridgeCallHoldsBackNoOtherKind(t *testing.T) {
 	wait()
 	if !slices.Equal(a.answered, []string{"in-1"}) || len(a.plays["in-1"]) == 0 {
 		t.Fatalf("the bridge call was not served: answered %v, played %v", a.answered, a.plays)
+	}
+}
+
+// Events still queued when the term ends belong to the next leader.
+func TestEventsQueuedWhenTheTermEndsAreNotHandled(t *testing.T) {
+	seen := make(chan string, 1)
+	other := recorder(seen)
+	ctx, end := context.WithCancel(t.Context())
+	end()
+	handle, wait := lanesOf(ctx, func(Event) []outboundHandler { return []outboundHandler{&other} })
+	handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
+	wait()
+	if len(seen) != 0 {
+		t.Fatalf("a key was handled after the term: %s", <-seen)
 	}
 }
 

@@ -217,6 +217,12 @@ func TestTheBusiestNumberIsCounted(t *testing.T) {
 		}
 	}
 	count(2)
+	if n, err := r.intake.SessionCount(ctx, first.IncidentID); err != nil || n != 4 {
+		t.Fatalf("sessions of the report: %d %v", n, err)
+	}
+	if n, err := r.ivr.SessionCount(ctx, first.IncidentID); err != nil || n != 4 { // the voice line reads it with its own role
+		t.Fatalf("sessions of the report, as the voice line: %d %v", n, err)
+	}
 }
 
 // F-23, ADR-0068: calls of one category wait for each other's decision, because
