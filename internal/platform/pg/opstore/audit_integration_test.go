@@ -16,11 +16,209 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"sautihealth.com/sauti/internal/audit"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 	"sautihealth.com/sauti/internal/platform/pg/pgtest"
+	"sautihealth.com/sauti/internal/responder"
 )
+
+// inLedger says how the changes of each table reach the ledger, or why they do
+// not. "itself" is a table whose rows each have an entry (op.audit_gaps), and
+// "logged" one with a trigger that writes to op.control_changes.
+var inLedger = map[string]string{
+	"incident_events":      "itself",
+	"control_changes":      "itself",
+	"console_audit_events": "itself",
+	"reveal_log":           "itself",
+	"dispatch_control_log": "itself",
+
+	"responders":        "logged",
+	"config_versions":   "logged",
+	"bridge_calls":      "logged",
+	"coordinator_calls": "logged",
+
+	"incidents":            "a projection of incident_events",
+	"event_keys":           "written with incident_events",
+	"alerts":               "each change is an incident event",
+	"assignments":          "each change is an incident event",
+	"forwards":             "each change is an incident event",
+	"caller_notices":       "each change is an incident event",
+	"follow_ups":           "changed on the console only, which writes console_audit_events",
+	"breach_register":      "changed on the console only, which writes console_audit_events",
+	"dsr_requests":         "changed on the console only, which writes console_audit_events",
+	"dispatch_control":     "each change is in dispatch_control_log",
+	"availability":         "logged",
+	"incident_transitions": "part of the schema: only a migration changes it",
+	"key_periods":          "nothing writes it yet (M6)",
+	"outbox":               "holds the entries",
+	"schema_migrations":    "holds the checksum of each migration",
+	"alert_attempts":       "a message to one alert, not a decision",
+	"notice_attempts":      "a message, not a decision",
+	"forward_attempts":     "a message, not a decision",
+	"sessions":             "personal data: the event session.started has the rest",
+	"incident_identifiers": "personal data: the event has the rest",
+	"ussd_steps":           "the answers are events",
+	"responder_menu_pins":  "what a menu shows while it is open",
+	"dispatch_timers":      "when the planner looks again",
+	"availability_clock":   "a counter",
+	"console_sessions":     "who is signed in now: the console logs each sign-in",
+	"console_pending_auth": "a sign-in that is not finished",
+	"console_logout_jtis":  "a sign-out that was used",
+	"gazetteer_versions":   "frozen when config_versions names it",
+	"wards":                "frozen with its gazetteer version",
+	"ward_zones":           "frozen with its gazetteer version",
+	"landmarks":            "frozen with its gazetteer version",
+	"landmark_aliases":     "frozen with its gazetteer version",
+	"stages":               "frozen with its gazetteer version",
+	"facilities":           "frozen with its gazetteer version",
+	"dispatch_hubs":        "frozen with its gazetteer version",
+}
+
+// F-45: a table added later fails this test until somebody decides whether the
+// ledger must tell who changed it.
+func TestEveryTableReachesTheLedgerOrSaysWhyNot(t *testing.T) {
+	c := pgtest.Cluster(t)
+	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT c.relname,
+		EXISTS (SELECT 1 FROM pg_trigger g JOIN pg_proc p ON p.oid = g.tgfoid WHERE g.tgrelid = c.oid AND p.proname LIKE 'log\_%'),
+		EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = c.oid AND g.tgname LIKE '%truncate%' AND g.tgtype & 32 <> 0)
+		FROM pg_class c WHERE c.relnamespace IN ('op'::regnamespace, 'public'::regnamespace) AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	var logged, kept bool
+	seen := map[string]bool{}
+	if _, err := pgx.ForEachRow(rows, []any{&name, &logged, &kept}, func() error {
+		seen[name] = true
+		if how, ok := inLedger[name]; !ok {
+			t.Errorf("%s: say how its changes reach the ledger, or why they do not", name)
+		} else if logged != (how == "logged") {
+			t.Errorf("%s: %q, but a log trigger: %v", name, how, logged)
+		} else if (logged || how == "itself") && !kept {
+			t.Errorf("%s can be emptied with TRUNCATE, which leaves no entry", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name := range inLedger {
+		if !seen[name] {
+			t.Errorf("%s: no such table", name)
+		}
+	}
+}
+
+// changes returns the control changes that began after the first n, as "type
+// payload" with the IDs left out.
+func changes(t *testing.T, c *pgtest.TestCluster, n int) []string {
+	t.Helper()
+	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT type || ' ' || (payload - ARRAY['responder', 'call', 'from', 'until', 'fingerprint'])::text ||
+		CASE WHEN incident_id IS NULL THEN '' ELSE ' about an incident' END FROM op.control_changes ORDER BY recorded_at, id OFFSET $1`, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// F-44, F-45: whoever makes a control change, by whatever way, the ledger gets
+// an entry (pgtest checks that at the end of every test). It names what changed
+// and shows no name and no number.
+func TestControlChangesAreLogged(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx, owner := pgtest.Context(t), r.c.Owner(t, pg.StoreOperational)
+	vht := r.responder(t, responder.RoleVHT) // sets themselves on duty too
+	soon := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	do := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	do("the same gates again", r.console.SetGates(ctx, vht, responder.Gates{CertifiedAt: gate(t, owner, vht, "certified_at"),
+		InsuredUntil: gate(t, owner, vht, "insured_until"), KitOK: true, Status: responder.StatusActive}))
+	do("gates", r.console.SetGates(ctx, vht, responder.Gates{CertifiedAt: gate(t, owner, vht, "certified_at"), InsuredUntil: &soon,
+		KitOK: false, Status: responder.StatusActive}))
+	_, err := r.console.SetAvailability(ctx, vht, false, "console")
+	do("duty", err)
+	_, err = owner.Exec(ctx, "UPDATE op.responders SET phone_ct = '\\x00', kit_ok = true WHERE id = $1", vht)
+	do("a hand in the table", err)
+	_, err = r.console.SetAvailability(ctx, vht, true, "ussd") // whatever source it names
+	do("duty", err)
+	reminded, err := r.dispatcher.ClaimAvailabilityReminders(ctx, 24*time.Hour, 10) // no change of duty
+	if do("reminder", err); len(reminded) == 0 {
+		t.Fatal("nobody was reminded")
+	}
+	_, err = r.intake.AcceptAlert(ctx, r.issue(t, r.incident, vht, responder.RoleVHT).AlertID, vht)
+	do("accept", err)
+	_, err = owner.Exec(ctx, "DELETE FROM op.availability WHERE responder_id = $1 AND source = 'ussd' AND upper(period) > now()", vht)
+	do("a hand in the duty table", err)
+	call, err := r.ivr.BeginBridgeCall(ctx, r.incident, dispatch.BridgeByVHT)
+	do("bridge", err)
+	do("answered", r.ivr.BridgeCallAnswered(ctx, call))
+	for range 2 { // the second end changes nothing
+		do("bridge", r.ivr.FinishBridgeCall(ctx, call, "connected"))
+	}
+	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "")
+	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
+	do("claim", err)
+	for range 2 { // the second acknowledgement changes nothing
+		do("acknowledge", r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, calls[0].Seq))
+	}
+	_, err = owner.Exec(ctx, "INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00'); DELETE FROM op.config_versions WHERE kind = 'test'")
+	do("config", err)
+	_, err = owner.Exec(ctx, "UPDATE op.bridge_calls SET result = 'failed'; UPDATE op.coordinator_calls SET acked_seq = 0")
+	do("a hand in the calls", err)
+	for _, sql := range []string{"DELETE FROM op.bridge_calls", "DELETE FROM op.coordinator_calls"} {
+		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
+			t.Errorf("%s: %v, want SA403", sql, err)
+		}
+	}
+
+	got := changes(t, r.c, 0)
+	want := []string{
+		`config.published {"by": "op_owner", "kind": "gazetteer", "version": "*"}`,
+		`responder.registered {"by": "op_console", "now": {*"kit_ok": true*}, "changed": [*"name_ct"*"phone_ct"*]}`,
+		`responder.duty_set {"by": "op_intake", "change": "insert", "source": "ussd"}`,
+		`responder.changed {"by": "op_console", "now": {"kit_ok": false, "insured_until": "2030-01-02T03:04:05+00:00"}, "changed": ["insured_until", "kit_ok"]}`,
+		`responder.duty_set {"by": "op_console", "change": "update", "source": "ussd"}`,
+		`responder.changed {"by": "op_owner", "now": {"kit_ok": true}, "changed": ["kit_ok", "phone_ct"]}`,
+		`responder.duty_set {"by": "op_console", "change": "insert", "source": "ussd"}`,
+		`responder.duty_set {"by": "op_owner", "change": "delete", "source": "ussd"}`,
+		`bridge.call_started {"by": "op_ivr", "party": "vht"} about an incident`,
+		`bridge.call_ended {"by": "op_ivr", "party": "vht", "result": "connected"} about an incident`,
+		`coordinator.call_started {"by": "op_ivr", "seq": *} about an incident`,
+		`coordinator.acknowledged {"by": "op_ivr", "seq": *} about an incident`,
+		`config.published {"by": "op_owner", "kind": "test", "version": "v1"}`,
+		`config.withdrawn {"by": "op_owner", "kind": "test", "version": "v1"}`,
+		`bridge.call_ended {"by": "op_owner", "party": "vht", "result": "failed"} about an incident`,
+		`coordinator.acknowledged {"by": "op_owner", "seq": 0} about an incident`,
+	}
+	for i := range max(len(got), len(want)) {
+		if i >= len(got) || i >= len(want) || !regexp.MustCompile("^"+strings.ReplaceAll(regexp.QuoteMeta(want[i]), `\*`, ".*")+"$").MatchString(got[i]) {
+			t.Fatalf("change %d:\n got %q\nwant %q", i, got[min(i, len(got)):], want[min(i, len(want)):])
+		}
+	}
+	for _, g := range got {
+		if strings.Contains(g, `"name_ct":`) || strings.Contains(g, `"phone_ct":`) || strings.Contains(g, "phone_mac\":") {
+			t.Errorf("shows a sealed name or number: %s", g)
+		}
+	}
+}
+
+func gate(t *testing.T, owner *pgx.Conn, id [16]byte, column string) *time.Time {
+	t.Helper()
+	var at time.Time
+	if err := owner.QueryRow(pgtest.Context(t), "SELECT "+pgx.Identifier{column}.Sanitize()+" FROM op.responders WHERE id = $1", id).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return &at
+}
 
 // F-47: nobody changes or removes what was recorded, not even the owner of the
 // tables, unless they take the trigger off first. Only the owner can do that.
@@ -30,7 +228,7 @@ func TestTheRecordsCannotBeChanged(t *testing.T) {
 	if _, err := storeAs(t, c, "op_intake").OpenIncident(ctx, openParams(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := owner.Exec(ctx, `
+	if _, err := owner.Exec(ctx, `INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00');
 		CREATE TABLE op.incident_events_y2001m01 PARTITION OF op.incident_events FOR VALUES FROM ('2001-01-01 00:00+00') TO ('2001-02-01 00:00+00');
 		SELECT op.ensure_event_partitions(3)`); err != nil {
 		t.Fatal(err)
@@ -41,6 +239,11 @@ func TestTheRecordsCannotBeChanged(t *testing.T) {
 		"TRUNCATE op.incident_events",
 		"TRUNCATE op.incident_events_default",
 		"TRUNCATE op.incident_events_y2001m01", // made by hand, and protected by the relay's daily call
+		"UPDATE op.control_changes SET type = type",
+		"DELETE FROM op.control_changes",
+		"TRUNCATE op.control_changes",
+		"TRUNCATE op.config_versions CASCADE",
+		"TRUNCATE op.coordinator_calls",
 		"DELETE FROM op.outbox",
 		"TRUNCATE op.outbox",
 		"UPDATE op.outbox SET payload = '{}'",
@@ -75,9 +278,12 @@ func TestTheRecordsCannotBeChanged(t *testing.T) {
 		for _, sql := range []string{
 			"ALTER TABLE op.incident_events DISABLE TRIGGER append_only",
 			"ALTER TABLE op.outbox DISABLE TRIGGER no_delete",
+			"ALTER TABLE op.control_changes DISABLE TRIGGER ALL",
 			"DROP TRIGGER append_only ON op.incident_events",
 			"SET session_replication_role = replica",
 			"SET ROLE op_owner",
+			"INSERT INTO op.control_changes (type, payload) VALUES ('responder.changed', '{}')",
+			"SELECT op.log_change('responder.changed', NULL, '{}')",
 		} {
 			if _, err := conn.Exec(ctx, sql); pgCode(err) != "42501" {
 				t.Errorf("%s: %s: %v, want 42501", role, sql, err)
@@ -138,8 +344,8 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 		// An event that somebody writes past the write path has no entry.
 		{`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
 			VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, r.incident},
-		// Nor does one whose entry is gone, or names no ID that can be read.
-		{"DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'session.started' AND id <> $1", ids[0]},
+		// Nor does one whose entry is gone, here a gazetteer that was published, or names no ID that can be read.
+		{"DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'config.published' AND id <> $1", ids[0]},
 		{`UPDATE op.outbox SET payload = payload || '{"event_id":"Jane Doe","incident_id":"Jane Doe","staff_id":"Jane Doe"}' WHERE payload ->> 'event_id' = $1::uuid::text`, ids[5]},
 		{`INSERT INTO op.outbox (id, topic, payload)
 			SELECT uuidv7(), 'audit', jsonb_build_object('occurred_at', recorded_at) FROM op.incident_events WHERE id = $1`, ids[0]}, // no type
@@ -174,7 +380,7 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	slices.Sort(got)
 	want := []string{audit.GapChanged + " incident.flagged", audit.GapChanged + " incident.flagged", audit.GapNoRecord + " incident.flagged",
 		audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " ",
-		audit.GapNoEntry + " session.started", audit.GapNoEntry + " incident.escalated",
+		audit.GapNoEntry + " config.published", audit.GapNoEntry + " incident.escalated",
 		audit.GapNoEntry + " incident.flagged", audit.GapNoRecord + " incident.flagged", // the entry names no ID
 		audit.GapNoEntry + " incident.flagged"} // the entry has no time
 	slices.Sort(want)

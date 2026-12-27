@@ -43,8 +43,8 @@ func TestM0FixtureIncident(t *testing.T) {
 	if rep.T1.IsZero() {
 		t.Error("step 1: T1 not set by the database")
 	}
-	if rep.Events < 10 || rep.LedgerEntries != int64(rep.Events) {
-		t.Errorf("steps 2-4: events=%d ledger=%d, want equal and >= 10", rep.Events, rep.LedgerEntries)
+	if rep.Events < 10 || rep.EventEntries != int64(rep.Events) || rep.LedgerEntries <= rep.EventEntries {
+		t.Errorf("steps 2-4: %d events and %d entries for them, want equal and >= 10; %d entries in all, want more", rep.Events, rep.EventEntries, rep.LedgerEntries)
 	}
 	if rep.PIIInLedger {
 		t.Error("step 4: a phone number reached the audit ledger")

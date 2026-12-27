@@ -1,0 +1,187 @@
+-- Who changed what outside an incident (ADR-0072; UX audit F-44, F-45).
+
+-- 1. op.control_changes holds the changes that are no incident event, and that
+--    no signed-in person made through the console: that person's name goes to
+--    op.console_audit_events (0046). Each row has one entry in the ledger. Its
+--    payload holds IDs, codes and times only, and as "by" the database role: a
+--    key press and a command say no more than that of who it was (F-46).
+CREATE TABLE op.control_changes (
+    id           uuid        PRIMARY KEY DEFAULT uuidv7(),
+    recorded_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    type         text        NOT NULL CHECK (type ~ '^[a-z]+\.[a-z_]+$'),
+    incident_id  uuid        REFERENCES op.incidents (id),
+    payload      jsonb       NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+    payload_salt bytea       NOT NULL DEFAULT uuid_send(gen_random_uuid()) CHECK (octet_length(payload_salt) = 16)
+);
+CREATE INDEX control_changes_incident ON op.control_changes (incident_id, recorded_at) WHERE incident_id IS NOT NULL;
+CREATE INDEX control_changes_recorded ON op.control_changes (recorded_at);
+GRANT SELECT ON op.control_changes TO op_readonly;
+
+CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON op.control_changes
+    FOR EACH ROW EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.control_changes
+    FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+
+CREATE FUNCTION op.log_change(p_type text, p_incident uuid, p_payload jsonb) RETURNS void
+LANGUAGE plpgsql VOLATILE
+SET search_path = op, pg_temp
+AS $$
+DECLARE
+    v_entry uuid := uuidv7();
+    v_row   op.control_changes;
+BEGIN
+    INSERT INTO op.control_changes (type, incident_id, payload)
+    VALUES (p_type, p_incident, p_payload || jsonb_build_object('by', session_user::text))
+    RETURNING * INTO v_row;
+    INSERT INTO op.outbox (id, topic, payload)
+    VALUES (v_entry, 'audit', jsonb_build_object(
+        'entry_id',       v_entry,
+        'event_id',       v_row.id,
+        'occurred_at',    v_row.recorded_at,
+        'event_type',     v_row.type,
+        'incident_id',    v_row.incident_id,
+        'staff_id',       NULL,
+        'logic_version',  NULL,
+        'payload_sha256', op.payload_sum(v_row.payload_salt, v_row.payload)));
+END
+$$;
+
+-- 2. The changes are logged by the tables, not by the functions that write
+--    them: a new function, or an owner at a terminal, cannot leave one out.
+
+--    The register of responders. The name, the number and any column added later
+--    are named when they change, and never shown.
+CREATE FUNCTION op.log_responder() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = op, pg_temp
+SET timezone = 'UTC'
+AS $$
+DECLARE
+    v_old     jsonb := CASE WHEN TG_OP = 'INSERT' THEN '{}'::jsonb ELSE to_jsonb(OLD) END;
+    v_new     jsonb := CASE WHEN TG_OP = 'DELETE' THEN '{}'::jsonb ELSE to_jsonb(NEW) END;
+    v_changed jsonb;
+    v_now     jsonb;
+BEGIN
+    SELECT jsonb_agg(k ORDER BY k),
+           jsonb_object_agg(k, v_new -> k) FILTER (WHERE k IN ('role', 'ward', 'stage', 'status', 'certified_at', 'certified_until',
+               'insured_until', 'kit_ok', 'research_consent', 'skills', 'scope_of_practice', 'cadre_affiliation'))
+      INTO v_changed, v_now
+      FROM jsonb_object_keys(v_old || v_new) k
+     WHERE k NOT IN ('id', 'created_at', 'updated_at') AND v_old -> k IS DISTINCT FROM v_new -> k;
+    IF v_changed IS NOT NULL THEN
+        PERFORM op.log_change(CASE TG_OP WHEN 'INSERT' THEN 'responder.registered' WHEN 'UPDATE' THEN 'responder.changed' ELSE 'responder.removed' END,
+            NULL, jsonb_build_object('responder', (v_old || v_new) ->> 'id', 'changed', v_changed, 'now', coalesce(v_now, '{}')));
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON op.responders
+    FOR EACH ROW EXECUTE FUNCTION op.log_responder();
+
+--    The configuration in force: a gazetteer that was loaded.
+CREATE FUNCTION op.log_config() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = op, pg_temp
+AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        PERFORM op.log_change('config.withdrawn', NULL, jsonb_build_object('kind', OLD.kind, 'version', OLD.version, 'fingerprint', OLD.fingerprint));
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM op.log_change('config.published', NULL, jsonb_build_object('kind', NEW.kind, 'version', NEW.version, 'fingerprint', NEW.fingerprint));
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON op.config_versions
+    FOR EACH ROW EXECUTE FUNCTION op.log_config();
+
+--    A masked bridge call: who began it, and how it ended.
+CREATE FUNCTION op.log_bridge_call() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = op, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        PERFORM op.log_change('bridge.call_started', NEW.incident_id, jsonb_build_object('call', NEW.id, 'party', NEW.initiated_by));
+    ELSE
+        PERFORM op.log_change('bridge.call_ended', NEW.incident_id, jsonb_build_object('call', NEW.id, 'party', NEW.initiated_by, 'result', NEW.result));
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER log_start AFTER INSERT ON op.bridge_calls
+    FOR EACH ROW EXECUTE FUNCTION op.log_bridge_call();
+CREATE TRIGGER log_end AFTER UPDATE ON op.bridge_calls
+    FOR EACH ROW WHEN ((OLD.ended_at, OLD.result) IS DISTINCT FROM (NEW.ended_at, NEW.result)) EXECUTE FUNCTION op.log_bridge_call();
+
+--    A coordinator's line: each time Sauti set out to ring it, about which
+--    escalations (up to "seq"), and each acknowledgement. It is not known here
+--    whether the phone rang.
+CREATE FUNCTION op.log_coordinator_call() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = op, pg_temp
+AS $$
+BEGIN
+    IF NEW.last_call_at IS NOT NULL AND NEW.last_call_at IS DISTINCT FROM OLD.last_call_at THEN -- OLD is null on an insert
+        PERFORM op.log_change('coordinator.call_started', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
+    END IF;
+    IF NEW.acked_seq <> coalesce(OLD.acked_seq, 0) THEN -- lower too: somebody took it back at a terminal
+        PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq));
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER log_change AFTER INSERT OR UPDATE ON op.coordinator_calls
+    FOR EACH ROW EXECUTE FUNCTION op.log_coordinator_call();
+
+--    Responders who went on or off duty, or were put on or off. Also what they do
+--    themselves, by code or by phone: Sauti cannot tell that from a program that
+--    does it in their name. "source" is what the caller of the function said.
+CREATE FUNCTION op.log_duty() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = op, pg_temp
+SET timezone = 'UTC'
+AS $$
+DECLARE
+    v_row op.availability := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+BEGIN
+    PERFORM op.log_change('responder.duty_set', NULL, jsonb_build_object('responder', v_row.responder_id, 'change', lower(TG_OP),
+        'from', lower(v_row.period), 'until', upper(v_row.period), 'source', v_row.source));
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER log_change AFTER INSERT OR DELETE ON op.availability
+    FOR EACH ROW EXECUTE FUNCTION op.log_duty();
+--    Sauti notes in the same row that it reminded the responder: no change of duty.
+CREATE TRIGGER log_update AFTER UPDATE ON op.availability
+    FOR EACH ROW WHEN ((OLD.responder_id, OLD.period, OLD.source) IS DISTINCT FROM (NEW.responder_id, NEW.period, NEW.source))
+    EXECUTE FUNCTION op.log_duty();
+
+-- 3. No way around the entries: TRUNCATE runs no row trigger, and Sauti never
+--    deletes a call.
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.responders FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.availability FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.config_versions FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.bridge_calls FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.coordinator_calls FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_delete BEFORE DELETE ON op.bridge_calls FOR EACH ROW EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER no_delete BEFORE DELETE ON op.coordinator_calls FOR EACH ROW EXECUTE FUNCTION op.append_only();
+
+-- 4. sautictl verify-coverage reads this log too. As in 0054 in all else.
+CREATE OR REPLACE VIEW op.audit_records AS
+    SELECT id, recorded_at AS at, type, incident_id AS inc, staff_id AS staff, logic_version AS logic, payload_salt AS salt, payload
+      FROM op.incident_events
+    UNION ALL
+    SELECT id, recorded_at, type, incident_id, NULL, NULL, payload_salt, payload FROM op.control_changes
+    UNION ALL
+    SELECT event_id, occurred_at, event_type, incident_id, staff_id, NULL, payload_salt, payload FROM op.console_audit_events
+    UNION ALL
+    SELECT id, revealed_at, 'privacy.phone_revealed', incident_id, staff_id, NULL, payload_salt, jsonb_build_object('reason', reason)
+      FROM op.reveal_log
+    UNION ALL
+    SELECT id, recorded_at, 'dispatch.' || action, NULL, staff_id, NULL, payload_salt,
+           jsonb_strip_nulls(jsonb_build_object('reason', reason, 'failures', failures, 'window', window_size))
+      FROM op.dispatch_control_log;
+
+REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;

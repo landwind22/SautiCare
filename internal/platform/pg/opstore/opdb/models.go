@@ -162,6 +162,15 @@ type OpConsoleSession struct {
 	IdleExpiresAt pgtype.Timestamptz
 }
 
+type OpControlChange struct {
+	ID          pgtype.UUID
+	RecordedAt  pgtype.Timestamptz
+	Type        string
+	IncidentID  pgtype.UUID
+	Payload     []byte
+	PayloadSalt []byte
+}
+
 type OpCoordinatorCall struct {
 	IncidentID     pgtype.UUID
 	AckedSeq       int64

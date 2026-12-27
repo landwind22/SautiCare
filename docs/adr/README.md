@@ -70,6 +70,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0069](ADR-0069-voice-calls-never-go-silent.md) | A voice call never goes silent, and says what the listener needs | Accepted | 2026-12-27 |
 | [ADR-0070](ADR-0070-tools-and-tests-reach-nobody-by-mistake.md) | A slip reaches nobody, and a text says only what is true: one file for the code and the number, test systems that text nobody, commands that ask first | Accepted | 2026-12-27 |
 | [ADR-0071](ADR-0071-no-record-goes-missing-unseen.md) | No record goes missing unseen: the logs refuse to be changed, and a command compares them with the ledger | Accepted | 2026-12-27 |
+| [ADR-0072](ADR-0072-who-did-what-is-in-the-ledger.md) | Who did what is in the ledger, also when it is no incident event | Proposed | 2026-12-28 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).
 

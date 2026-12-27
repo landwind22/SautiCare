@@ -305,6 +305,16 @@ stores:
                     - acr
                     - amr
                     - idle_expires_at
+            control_changes:
+                category: PENDING-DPO
+                dpo_status: pending
+                columns:
+                    - id
+                    - recorded_at
+                    - type
+                    - incident_id
+                    - payload
+                    - payload_salt
             coordinator_calls:
                 category: PENDING-DPO
                 dpo_status: pending
