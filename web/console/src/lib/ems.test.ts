@@ -137,3 +137,20 @@ it("counts the newest answer to the request that stands, and the newest status o
   });
   expect(readAnswers(again).decision).toBeUndefined();
 });
+
+it.each([
+  ["nothing", [], false],
+  ["it has seen the incident", [{ status: "seen" }], false],
+  ["it accepts", [{ status: "accepted", requestId: "second" }], true],
+  ["it names a unit at once", [{ status: "dispatched", unit: "u1", requestId: "second" }], true],
+  [
+    "a unit of the request taken back",
+    [{ status: "cancelled", unit: "u1", requestId: "first" }],
+    false,
+  ],
+  ["a unit that answers no request", [{ status: "standby", unit: "u1" }], false],
+])("knows whether 912 has answered the request that stands: %s", (_name, answers, want) => {
+  const thread = create(EMSIncidentSchema, { requestId: "second", answers });
+  expect(readAnswers(thread).answered).toBe(want);
+  expect(readAnswers(create(EMSIncidentSchema, { answers })).answered).toBe(false);
+});

@@ -56,7 +56,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
   }
   const thread = link.threads.get(incident.reference);
   const delivery = requestDelivery(incident.ems, link, thread);
-  const { seen, decision, units } = readAnswers(thread);
+  const { seen, decision, answered, units } = readAnswers(thread);
   const askedMs = tsToDate(incident.ems?.ambulanceAskedAt)?.getTime() ?? 0;
   const keptMs = tsToDate(link.data?.keptSince)?.getTime() ?? 0;
   return (
@@ -73,6 +73,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
         <li key={u.unit}>
           Unit <span className="font-mono [overflow-wrap:anywhere]">{u.unit}</span>:{" "}
           <strong className="font-semibold">{labelFor(u.status)}</strong>
+          {u.requestId && u.requestId !== thread?.requestId ? ", for an earlier request" : ""}
           {u.facilityId ? ` (${u.facilityId})` : ""}, {formatEAT(u.at)}
           {u.expectedArrivalAt ? (
             <span className="block">Expected {formatEAT(u.expectedArrivalAt)}</span>
@@ -88,7 +89,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
       {delivery === "unknown" ? (
         <li>The console cannot tell whether 912 has this request.</li>
       ) : null}
-      {delivery === "delivered" && !decision && units.length === 0 ? (
+      {delivery === "delivered" && !answered ? (
         <li>
           <Badge tone="yellow">
             {state === "old" ? "No answer when last read" : "No answer yet"}
@@ -110,7 +111,7 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
             </span>
           ) : null}
         </li>
-      ) : thread && !decision && units.length === 0 ? (
+      ) : thread?.answers.length === 0 ? (
         <li>
           {state === "old"
             ? "When last read, 912 had not confirmed that it had seen this incident."

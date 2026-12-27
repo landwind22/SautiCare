@@ -99,6 +99,8 @@ export interface Answers {
   seen: EMSAnswer | undefined;
   /** Accepted or declined, for the request that stands. */
   decision: EMSAnswer | undefined;
+  /** Whether 912 has said anything about the request that stands. */
+  answered: boolean;
   units: EMSAnswer[];
 }
 
@@ -113,6 +115,7 @@ export function readAnswers(thread: EMSIncident | undefined): Answers {
   return {
     seen: newest.get("seen"),
     decision: thread?.requestId ? newest.get(`request ${thread.requestId}`) : undefined,
+    answered: !!thread?.requestId && thread.answers.some((a) => a.requestId === thread.requestId),
     units: [...newest.values()].filter((a) => a.unit),
   };
 }

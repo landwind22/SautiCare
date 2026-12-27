@@ -171,6 +171,16 @@ it("shows what 912 decided and where its unit is, with an open request first", a
   expect(text()).not.toContain("912 has not been given this request");
 });
 
+it("does not take a unit of an earlier request for an answer to the new one", async () => {
+  const unit = { status: "cancelled", unit: "unit-4", requestId: "old", at: ago(6 * MIN) };
+  mocks.getEMSLink.mockResolvedValue(link({ incidents: [{ ...shared, answers: [unit] }] }));
+  const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
+  expect(text()).toMatch(/unit-4: Cancelled, for an earlier request/);
+  expect(text()).toContain("No answer yet");
+  // Its answer shows that it knows of the incident.
+  expect(text()).not.toContain("912 has not confirmed that it has seen this incident");
+});
+
 it("keeps asking by itself, without keeping an idle session alive", async () => {
   mocks.getEMSLink.mockResolvedValue(link());
   await show({ incidents: [red(1, { ambulanceAskedAt: ago(MIN) })] });

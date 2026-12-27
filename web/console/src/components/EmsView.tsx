@@ -160,8 +160,7 @@ function answerColumns(link: EmsLink, onOpen: (id: string) => void): Column<Inci
 function answerRows(active: readonly IncidentSummary[], link: EmsLink): IncidentSummary[] {
   const open = (i: IncidentSummary) => {
     if (!i.ems?.ambulanceAskedAt) return 1;
-    const { decision, units } = readAnswers(link.threads.get(i.reference));
-    return decision || units.length > 0 ? 1 : 0;
+    return readAnswers(link.threads.get(i.reference)).answered ? 1 : 0;
   };
   return active
     .filter((i) => link.threads.has(i.reference) || i.ems?.ambulanceAskedAt)
