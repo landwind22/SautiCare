@@ -12,8 +12,9 @@ SELECT g.event_id::uuid AS event_id, g.event_type::text AS event_type, g.inciden
 FROM op.audit_misdated(sqlc.arg(after_at)::timestamptz) AS g(event_id, event_type, incident_id);
 
 -- name: AuditEntriesAfter :many
+-- No "after" is the first page: every UUID is an ID that a hand can write.
 SELECT id, payload FROM op.outbox
-WHERE topic = 'audit' AND id > sqlc.arg(after)::uuid
+WHERE topic = 'audit' AND (sqlc.narg(after)::uuid IS NULL OR id > sqlc.narg(after)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size)::int;
 

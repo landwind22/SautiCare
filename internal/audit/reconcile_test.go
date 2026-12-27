@@ -51,11 +51,11 @@ func (r *fakeRecords) AuditMisdated(_ context.Context, after time.Time) ([]Gap, 
 	return r.misdated, nil
 }
 
-func (r *fakeRecords) AuditEntriesAfter(_ context.Context, after uuid.UUID) ([]OutboxRow, error) {
+func (r *fakeRecords) AuditEntriesAfter(_ context.Context, after *uuid.UUID) ([]OutboxRow, error) {
 	r.pages++
 	var page []OutboxRow
 	for _, row := range r.queue {
-		if bytes.Compare(row.ID[:], after[:]) > 0 && len(page) < 700 {
+		if (after == nil || bytes.Compare(row.ID[:], after[:]) > 0) && len(page) < 700 {
 			page = append(page, row)
 		}
 	}
@@ -143,6 +143,7 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	odd(GapUnread, OutboxRow{ID: queued(t, at).ID, Payload: []byte(`{}`)}, true, nil)
 	gone := queued(t, at)
 	odd(GapNotQueued, gone, false, &gone)
+	odd(GapUnread, OutboxRow{Payload: []byte(`{}`)}, true, nil)                 // the smallest ID there is
 	r.queue = append(r.queue, queued(t, now), queued(t, now.Add(23*time.Hour))) // the relay may still be on its way
 	for field, value := range map[string]any{"event_type": "other", "incident_id": nil, "staff_id": uuid.NewV7().String(),
 		"logic_version": "x+sha256:000000000000", "payload_sha256": fmt.Sprintf("%064x", 8), "occurred_at": at.Add(-time.Minute).UTC().Format(time.RFC3339Nano)} {
@@ -161,22 +162,24 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 
 	slices.SortFunc(r.queue, func(a, b OutboxRow) int { return bytes.Compare(a.ID[:], b.ID[:]) })
 
-	c, err := VerifyCoverage(t.Context(), r, l, 5*time.Minute)
+	before := now.Add(-5 * time.Minute)
+	var found []Gap
+	c, err := VerifyCoverage(t.Context(), r, l, before, func(g Gap) { found = append(found, g) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !r.latest.Equal(now.Add(24 * time.Hour)) {
 		t.Errorf("records after %v are misdated, want a day from now", r.latest)
 	}
-	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(now.Add(-5*time.Minute)) || !c.Before.Equal(last) {
-		t.Errorf("asked about %v to %v, before %v; want from the first record to 5 minutes ago", first, last, c.Before)
+	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
+		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1510 || c.Entries != 1509 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1510 and 1509", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1511 || c.Entries != 1509 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1511 and 1509", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
-	for _, g := range c.First {
-		if g.ID == (uuid.UUID{}) {
+	for _, g := range found {
+		if g.ID == (uuid.UUID{}) && g.EventType != "" {
 			records = append(records, g.Problem+" "+g.EventType)
 		} else if want[g.ID] != g.Problem {
 			t.Errorf("%s, want %q", g, want[g.ID])
@@ -184,25 +187,22 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 			delete(want, g.ID)
 		}
 	}
-	if len(want) > 0 || c.Gaps != int64(len(c.First)) {
-		t.Errorf("not found: %v; %d gaps, %d shown", want, c.Gaps, len(c.First))
+	if len(want) > 0 || c.Gaps != int64(len(found)) {
+		t.Errorf("not found: %v; %d gaps, %d named", want, c.Gaps, len(found))
 	}
 	if !slices.Equal(records, []string{GapNoEntry + " a", GapNoRecord + " b", GapMisdated + " c"}) {
 		t.Errorf("records: %v", records)
 	}
 }
 
-// When a whole day is gone, the first ones are shown and all are counted.
-func TestCoverageShowsTheFirstGaps(t *testing.T) {
-	now := time.Now().Truncate(time.Microsecond) // as PostgreSQL keeps it
-	r := &fakeRecords{began: now.Add(-time.Hour), now: now}
-	for range 250 {
-		r.queue = append(r.queue, queued(t, now.Add(-time.Minute)))
-	}
-	slices.SortFunc(r.queue, func(a, b OutboxRow) int { return bytes.Compare(a.ID[:], b.ID[:]) })
-	c, err := VerifyCoverage(t.Context(), r, newFakeLedger(), 0)
-	if err != nil || c.Gaps != 250 || len(c.First) != maxGaps || c.First[0].ID != r.queue[0].ID {
-		t.Errorf("%d gaps, %d shown, %v; want 250 and the first %d", c.Gaps, len(c.First), err, maxGaps)
+// A hand in the store can write anything as the type of a record.
+func TestAGapShowsNoTypeThatIsNotACode(t *testing.T) {
+	for eventType, want := range map[string]string{"incident.opened": " type=incident.opened", "": "", "Jane Doe": " type=(not a code)",
+		"incident.opened\ncoverage OK": " type=(not a code)", "0772123456": " type=(not a code)"} {
+		g := Gap{Problem: "p", EventType: eventType}
+		if got := g.String(); got != "p: "+g.ID.String()+want {
+			t.Errorf("%q: %q", eventType, got)
+		}
 	}
 }
 
@@ -210,7 +210,7 @@ func TestCoverageShowsTheFirstGaps(t *testing.T) {
 func TestCoverageFailsWhenAStoreCannotBeRead(t *testing.T) {
 	now := time.Now().Truncate(time.Microsecond) // as PostgreSQL keeps it
 	down := errors.New("store down")
-	if _, err := VerifyCoverage(t.Context(), &fakeRecords{began: now.Add(-time.Hour), now: now, err: down}, newFakeLedger(), 0); !errors.Is(err, down) {
+	if _, err := VerifyCoverage(t.Context(), &fakeRecords{began: now.Add(-time.Hour), now: now, err: down}, newFakeLedger(), now, func(Gap) {}); !errors.Is(err, down) {
 		t.Errorf("err = %v, want %v", err, down)
 	}
 }

@@ -4,11 +4,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -85,35 +85,40 @@ func TestVerifyCoverage(t *testing.T) {
 	verify("0s", 0, "entries queued=3 in the ledger=3 gaps=0")
 
 	owner := c.Owner(t, pg.StoreOperational)
-	exec := func(sql string, id uuid.UUID) {
+	exec := func(sql string, args ...any) {
 		t.Helper()
-		if _, err := pgtest.Rewrite(ctx, owner, sql, [16]byte(id)); err != nil {
+		if _, err := pgtest.Rewrite(ctx, owner, sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("DELETE FROM op.incident_events WHERE incident_id = $1", first)
+	exec("DELETE FROM op.incident_events WHERE incident_id = $1", [16]byte(first))
 	verify("0s", 1, audit.GapNoRecord+": ", "incident="+first.String())
-	exec("UPDATE op.incident_events SET type = 'incident.flagged', payload = '{\"flag\":\"x\"}' WHERE incident_id = $1", second)
+	exec("UPDATE op.incident_events SET type = 'incident.flagged', payload = '{\"flag\":\"x\"}' WHERE incident_id = $1", [16]byte(second))
 	verify("0s", 2, "incident="+first.String(), audit.GapChanged+": ")
 
 	// Whoever makes the entry fit, and hides it behind a date, meets the ledger.
-	if _, err := owner.Exec(context.WithoutCancel(ctx), `ALTER TABLE op.outbox DISABLE TRIGGER append_only;
-		UPDATE op.outbox o SET created_at = 'infinity', payload = o.payload || jsonb_build_object('event_type', e.type, 'payload_sha256',
+	exec(`UPDATE op.outbox o SET created_at = 'infinity', payload = o.payload || jsonb_build_object('event_type', e.type, 'payload_sha256',
 			encode(sha256(e.payload_salt || convert_to(e.payload::text, 'UTF8')), 'hex'))
-		  FROM op.incident_events e WHERE (o.payload ->> 'event_id')::uuid = e.id AND e.type = 'incident.flagged';
-		ALTER TABLE op.outbox ENABLE TRIGGER append_only`); err != nil {
-		t.Fatal(err)
-	}
+		  FROM op.incident_events e WHERE (o.payload ->> 'event_id')::uuid = e.id AND e.type = 'incident.flagged'`)
 	verify("0s", 2, "incident="+first.String(), audit.GapLedger+": ", "incident="+second.String())
 
 	// Whoever removes the entry as well meets the ledger.
-	if _, err := owner.Exec(context.WithoutCancel(ctx), `ALTER TABLE op.outbox DISABLE TRIGGER no_delete;
-		DELETE FROM op.outbox WHERE (payload ->> 'incident_id')::uuid IN (SELECT id FROM op.incidents) AND (payload ->> 'event_type') IN ('session.started', 'incident.flagged');
-		ALTER TABLE op.outbox ENABLE TRIGGER no_delete`); err != nil {
-		t.Fatal(err)
-	}
-	exec("DELETE FROM op.incident_events WHERE incident_id <> $1", uuid.UUID{})
+	exec("DELETE FROM op.outbox WHERE payload ->> 'event_type' IN ('session.started', 'incident.flagged')")
+	exec("DELETE FROM op.incident_events")
 	verify("0s", 3, audit.GapNotQueued, first.String(), second.String(), third.String())
+
+	// What a hand writes into a row is not shown, in a line or in an error. Every
+	// gap is counted, and shown if somebody asks.
+	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT uuidv7(), 'audit', '{"entry_id":"Jane Doe","event_id":"Jane Doe","incident_id":"Jane Doe",
+		"staff_id":"Jane Doe","occurred_at":"Jane Doe","event_type":"Jane Doe"}' FROM generate_series(1, 150)`)
+	verify("0s", 153, "53 gaps are not shown: --all shows each one")
+	for args, lines := range map[string]int{"": 100, "--all": 153} {
+		var out bytes.Buffer
+		Main(strings.Fields("verify-coverage --older-than 0s --dsn "+c.DSN(pg.StoreOperational, "op_readonly")+" --audit-dsn "+c.DSN(pg.StoreAudit, "audit_reader")+" "+args), &out, &out)
+		if got := len(regexp.MustCompile(`(?m): [0-9a-f-]{36}( |$)`).FindAllString(out.String(), -1)); got != lines || strings.Contains(out.String(), "Jane") {
+			t.Errorf("%q shows %d, want %d:\n%s", args, got, lines, &out)
+		}
+	}
 }
 
 func TestVerifyCoverageNeedsBothStores(t *testing.T) {

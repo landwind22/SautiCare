@@ -7,9 +7,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
+
+	"github.com/jackc/pgx/v5"
 
 	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/incident"
@@ -103,7 +106,7 @@ func TestNoRuntimeRoleHasAnOwnersPowers(t *testing.T) {
 func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx, owner := pgtest.Context(t), r.c.Owner(t, pg.StoreOperational)
-	for _, flag := range []string{"one", "two", "three", "four", "five"} {
+	for _, flag := range []string{"one", "two", "three", "four", "five", "six", "seven"} {
 		appendEv(t, r.intake, r.incident, incident.EvFlagged, `{"flag":"`+flag+`"}`, "")
 	}
 	began, now, err := r.ro.AuditSpan(ctx)
@@ -131,21 +134,17 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 		{`INSERT INTO op.outbox (id, topic, payload)
 			SELECT overlay((op.id_from(clock_timestamp() - interval '3 days'))::text PLACING '4' FROM 15 FOR 1)::uuid, 'audit', '{}'
 			  FROM op.incident_events WHERE id = $1`, ids[0]},
+		// An event that somebody writes past the write path has no entry.
+		{`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
+			VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, r.incident},
+		// Nor does one whose entry is gone, or names no ID that can be read.
+		{"DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'session.started' AND id <> $1", ids[0]},
+		{`UPDATE op.outbox SET payload = payload || '{"event_id":"Jane Doe","incident_id":"Jane Doe","staff_id":"Jane Doe"}' WHERE payload ->> 'event_id' = $1::uuid::text`, ids[5]},
+		{`UPDATE op.outbox SET payload = payload || '{"occurred_at":"Jane Doe"}' WHERE payload ->> 'event_id' = $1::uuid::text`, ids[6]},
 	} {
 		if _, err := pgtest.Rewrite(ctx, owner, change.sql, change.id); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// An event that somebody writes past the write path has no entry.
-	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
-		VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, [16]byte(r.incident)); err != nil {
-		t.Fatal(err)
-	}
-	// Nor does one whose entry is gone.
-	if _, err := owner.Exec(ctx, `ALTER TABLE op.outbox DISABLE TRIGGER no_delete;
-		DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'session.started';
-		ALTER TABLE op.outbox ENABLE TRIGGER no_delete`); err != nil {
-		t.Fatal(err)
 	}
 	if again, _, err := r.ro.AuditSpan(ctx); err != nil || !again.Before(now.Add(-72*time.Hour)) {
 		t.Errorf("the span begins at %v, %v", again, err)
@@ -165,10 +164,52 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	slices.Sort(got)
 	want := []string{audit.GapChanged + " incident.flagged", audit.GapChanged + " incident.flagged", audit.GapNoRecord + " incident.flagged",
 		audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " incident.flagged",
-		audit.GapNoEntry + " session.started", audit.GapNoEntry + " incident.escalated"}
+		audit.GapNoEntry + " session.started", audit.GapNoEntry + " incident.escalated",
+		audit.GapNoEntry + " incident.flagged", audit.GapNoRecord + " incident.flagged", // the entry names no ID
+		audit.GapNoEntry + " incident.flagged"} // the entry has no time
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("gaps\n got %q\nwant %q", got, want)
+	}
+}
+
+// F-47: the outbox refuses a correction. The runbook's script makes the entry of a
+// poison row again from its record, and protects the outbox again.
+func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
+	doc, err := os.ReadFile("../../../../docs/runbooks/outbox-poison-row.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)```sql\n(.*?)```").FindSubmatch(doc)
+	if m == nil {
+		t.Fatal("the runbook has no script")
+	}
+	c := pgtest.Cluster(t)
+	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
+	s := storeAs(t, c, "op_intake")
+	o, err := s.OpenIncident(ctx, openParams(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row, event, good string
+	if err := owner.QueryRow(ctx, "SELECT id::text, payload ->> 'event_id', payload::text FROM op.outbox WHERE payload ->> 'incident_id' = $1", o.IncidentID.String()).Scan(&row, &event, &good); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.outbox SET payload = '{"occurred_at":"never","more":"x"}' WHERE id = $1`, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
+		_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<event_id>", event).Replace(string(m[1])))
+		return err
+	}); err != nil {
+		t.Fatalf("the script: %v", err)
+	}
+	var now string
+	if err := owner.QueryRow(ctx, "SELECT payload::text FROM op.outbox WHERE id = $1", row).Scan(&now); err != nil || now != good {
+		t.Errorf("the entry is\n%s\nwant\n%s (%v)", now, good, err)
+	}
+	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
+		t.Errorf("after the script: %v, want SA403", err)
 	}
 }
 

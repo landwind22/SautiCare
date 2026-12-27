@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -269,8 +270,13 @@ func Cluster(tb testing.TB) *TestCluster {
 	return c
 }
 
-// rewritten marks a store whose log a test has changed.
-const rewritten = "a test has changed the log"
+// oddities are the records and entries that do not agree, but for those that a
+// test meant (Rewrite).
+const oddities = `SELECT g.event_id, g.problem || ' ' || g.event_type || ' ' || g.event_id AS says
+	  FROM op.audit_gaps('2000-01-01', now() + interval '1 day') g
+	 WHERE NOT EXISTS (SELECT 1 FROM op.pgtest_meant m WHERE m.id = g.event_id)`
+
+const meant = "CREATE TABLE IF NOT EXISTS op.pgtest_meant (id uuid PRIMARY KEY)"
 
 // noAuditGaps fails a test that left a record without its audit entry, or with
 // another (ADR-0071): whatever the test did, the ledger must be able to tell.
@@ -280,18 +286,24 @@ func (c *TestCluster) noAuditGaps(tb testing.TB) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 	defer cancel()
-	rows, err := c.Owner(tb, pg.StoreOperational).Query(ctx, `SELECT problem || ' ' || event_type || ' ' || event_id
-		  FROM op.audit_gaps('2000-01-01', now() + interval '1 day')
-		 WHERE obj_description('op.incident_events'::regclass) IS DISTINCT FROM $1 LIMIT 10`, rewritten)
-	if err == nil {
-		var gaps []string
-		if gaps, err = pgx.CollectRows(rows, pgx.RowTo[string]); err == nil && len(gaps) > 0 {
-			tb.Errorf("pgtest: records and audit entries that do not agree: %v", gaps)
-		}
+	if err := pgx.BeginFunc(ctx, c.Owner(tb, pg.StoreOperational), func(tx pgx.Tx) error { return agree(ctx, tx) }); err != nil {
+		tb.Errorf("pgtest: %v", err)
 	}
+}
+
+func agree(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, meant); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, "SELECT says FROM ("+oddities+" LIMIT 10) o")
 	if err != nil {
-		tb.Errorf("pgtest: audit gaps: %v", err)
+		return err
 	}
+	gaps, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err == nil && len(gaps) > 0 {
+		err = fmt.Errorf("records and audit entries that do not agree: %v", gaps)
+	}
+	return err
 }
 
 // Database returns the database name of a store.
@@ -308,20 +320,26 @@ func (c *TestCluster) Owner(tb testing.TB, s pg.Store) *pgx.Conn {
 	return connect(tb, c.DSN(s, s.Owner()))
 }
 
-// Rewrite changes op.incident_events as only its owner can: with the trigger
-// that keeps the log off for one transaction (ADR-0071). Tests use it to make an
-// event older, or to take it away.
+// Rewrite changes the event log or the outbox as only their owner can: with the
+// triggers that protect them switched off. The records that it leaves without their entry, and only those,
+// are left out of the check at the end of the test. It fails if it changes nothing.
 func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgconn.CommandTag, error) {
 	var tag pgconn.CommandTag
 	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only"); err != nil {
+		if err := agree(ctx, tx); err != nil {
+			return fmt.Errorf("before the change: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only; ALTER TABLE op.outbox DISABLE TRIGGER USER"); err != nil {
 			return err
 		}
 		var err error
 		if tag, err = tx.Exec(ctx, sql, args...); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; COMMENT ON TABLE op.incident_events IS '"+rewritten+"'")
+		if tag.RowsAffected() == 0 {
+			return errors.New("changed nothing")
+		}
+		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; ALTER TABLE op.outbox ENABLE TRIGGER USER; INSERT INTO op.pgtest_meant SELECT DISTINCT event_id FROM ("+oddities+") o")
 		return err
 	})
 	return tag, err

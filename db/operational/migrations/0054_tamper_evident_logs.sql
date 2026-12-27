@@ -109,14 +109,18 @@ AS $$
           FROM op.audit_records r WHERE r.at >= p_from AND r.at < p_to
     ), entry AS (
         -- An ID begins with the time at which it was made: within a moment of the
-        -- record's. sautictl reports an entry whose two times disagree.
-        SELECT (o.payload ->> 'event_id')::uuid AS id, (o.payload ->> 'occurred_at')::timestamptz AS at, o.payload ->> 'event_type' AS type,
-               (o.payload ->> 'incident_id')::uuid AS inc, (o.payload ->> 'staff_id')::uuid AS staff, o.payload ->> 'logic_version' AS logic,
+        -- record's. sautictl reports an entry whose two times disagree, and one
+        -- that it cannot read. A cast that fails would quote the value in its error.
+        SELECT coalesce(p.id, o.id) AS id, p.at, o.payload ->> 'event_type' AS type, p.inc, p.staff, o.payload ->> 'logic_version' AS logic,
                o.payload ->> 'payload_sha256' AS sum
-          FROM op.outbox o
+          FROM op.outbox o CROSS JOIN LATERAL (
+              SELECT CASE WHEN pg_input_is_valid(o.payload ->> 'event_id', 'uuid') THEN (o.payload ->> 'event_id')::uuid END AS id,
+                     CASE WHEN pg_input_is_valid(o.payload ->> 'occurred_at', 'timestamptz') THEN (o.payload ->> 'occurred_at')::timestamptz END AS at,
+                     CASE WHEN pg_input_is_valid(o.payload ->> 'incident_id', 'uuid') THEN (o.payload ->> 'incident_id')::uuid END AS inc,
+                     CASE WHEN pg_input_is_valid(o.payload ->> 'staff_id', 'uuid') THEN (o.payload ->> 'staff_id')::uuid END AS staff) p
          WHERE o.topic = 'audit'
            AND o.id >= op.id_from(p_from - interval '1 hour') AND o.id < op.id_from(p_to + interval '1 hour')
-           AND (o.payload ->> 'occurred_at')::timestamptz >= p_from AND (o.payload ->> 'occurred_at')::timestamptz < p_to
+           AND p.at >= p_from AND p.at < p_to
     ), odd AS (
         SELECT 'missing' AS side, x.* FROM (SELECT * FROM record EXCEPT ALL SELECT * FROM entry) x
         UNION ALL
@@ -149,6 +153,12 @@ AS $$
     SELECT r.id, r.type, r.inc FROM op.audit_records r WHERE r.at < op.audit_start() OR r.at > p_after ORDER BY r.at, r.id
 $$;
 
-REVOKE ALL ON FUNCTION op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz), op.audit_start(),
+--    How many records there are, whatever the outbox says.
+CREATE FUNCTION op.audit_count() RETURNS bigint
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$ SELECT count(*) FROM op.audit_records $$;
+
+REVOKE ALL ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz), op.audit_start(),
     op.id_from(timestamptz), op.payload_sum(bytea, jsonb), op.append_only() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz) TO op_readonly;
+GRANT EXECUTE ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz) TO op_readonly;

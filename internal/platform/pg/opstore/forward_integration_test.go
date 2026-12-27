@@ -100,9 +100,6 @@ func TestCoordinatorCalls(t *testing.T) {
 func TestCoordinatorCallsBySeverityAndOpenOnly(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
-	if _, err := pgtest.Rewrite(ctx, r.c.Owner(t, pg.StoreOperational), "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	yellow := dispatchedAs(t, r.intake, incident.SevYellow).IncidentID
 	red := dispatchedAs(t, r.intake, incident.SevRed).IncidentID
 	green := dispatchedAs(t, r.intake, incident.SevGreen).IncidentID

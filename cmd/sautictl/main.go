@@ -71,7 +71,7 @@ var commands = map[string]command{
 	"dev-bootstrap":      {"--admin-dsn <DSN> [--suffix S] [--migrate]", cmdBootstrap},
 	"dev-keygen":         {"--dir <dir>", cmdKeygen},
 	"verify-ledger":      {"--dsn <audit_reader DSN> (--devkeys-dir D | --pubkey-file F) (--witness-dir W | --no-witness)", cmdVerifyLedger},
-	"verify-coverage":    {"--dsn <op_readonly DSN> [--audit-dsn <audit_reader DSN>] [--older-than 5m] (the second DSN falls back to SAUTI_AUDIT_DSN)", cmdVerifyCoverage},
+	"verify-coverage":    {"--dsn <op_readonly DSN> [--audit-dsn <audit_reader DSN>] [--older-than 5m] [--all] (the second DSN falls back to SAUTI_AUDIT_DSN)", cmdVerifyCoverage},
 	"verify-projections": {"--dsn <op_readonly DSN>", cmdVerifyProjections},
 	"checkpoint":         {"--dsn <audit_appender DSN> --devkeys-dir D --witness-dir W [--origin O]", cmdCheckpoint},
 	"demo":               {"m0 --admin-dsn <DSN> [--config-dir config] [--keep]", cmdDemo},

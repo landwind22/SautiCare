@@ -17,7 +17,7 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
 
 * `SautiAuditChainDiverged`: `max(sauti_audit_chain_diverged) >= 1` for 1 minute.
 * Nightly `sautictl verify-ledger --dsn <audit_reader> --pubkey-file <published key> --witness-dir <witness copy>` (P0 schedule).
-* Nightly `sautictl verify-coverage --dsn <op_readonly> --audit-dsn <audit_reader>` (P0 schedule), which prints one line for each gap and then `COVERAGE FAILED`.
+* Nightly `sautictl verify-coverage --dsn <op_readonly> --audit-dsn <audit_reader>` (P0 schedule), which prints a line for each of the first 100 gaps, the number of all, and then `COVERAGE FAILED`.
 * `sauti_audit_chain_diverged` = 1 on outbox-relay: the checkpointer refused to sign. It returns to 0 on the next successful checkpoint.
 * outbox-relay exits a leadership term with "refusing to checkpoint" when the witness store does not verify at takeover. During a term, the relay reads the witness again before every checkpoint; a note that does not parse or verify logs `audit checkpoint failed` with `witness note` and no checkpoint is signed until it is resolved.
 * `sautictl verify-ledger` printing `WARNING: --witness-dir holds no checkpoints` and exiting 1: the witness copy is missing (unmounted volume, wrong path). The run refuses to report `ledger OK` without it. Restore the witness copy and re-run; do not switch the job to `--no-witness`.
@@ -39,7 +39,7 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
 
    | Line | What happened |
    |---|---|
-   | `an entry that is not in the ledger` | The relay has not delivered it. If `sauti_outbox_lag_seconds` is high, follow [outbox-relay-lag.md](outbox-relay-lag.md) and run the check again. If the relay is up to date, somebody marked the row as delivered |
+   | `an entry that is not in the ledger` | As `op_readonly`: `SELECT delivered_at FROM op.outbox WHERE id = '<ID of the line>';`. No time: the relay has not delivered it. Follow [outbox-relay-lag.md](outbox-relay-lag.md), whose checks of the queue and of the leader also hold when the lag metric is missing or stands still, and run this check again. A time: somebody marked the row as delivered, or took the entry out of the ledger, which `verify-ledger` shows |
    | `a record without its entry` | Somebody wrote a record past the write path, or removed its row from the outbox |
    | `an entry whose record is gone` | Somebody deleted the record, or moved it to another time |
    | `a record that is not what was entered` | Somebody changed the record |
@@ -48,6 +48,8 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
    | `an entry whose ID was not made when the record was` | The database's clock moved by more than an hour, or somebody wrote the row by hand. It also stands for an entry whose ID is of tomorrow or later |
    | `a record of a time that cannot be` | The record is dated tomorrow or later, or before 2026. Somebody changed it, or the database's clock was wrong when it was made |
    | `an entry that cannot be read` | See [outbox-poison-row.md](outbox-poison-row.md) |
+
+   If there are more than 100 gaps, run it again with `--all` and keep the whole list: the ones that were not shown can have other causes.
 
    The check does not see a change to `actor_kind`, `seq` or `idem_key` of an event: no hash covers them (ADR-0071). Compare `seq` and `idem_key` with `op.event_keys`.
 
@@ -71,7 +73,7 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
 Close only when all of these hold:
 
 1. `sautictl verify-ledger --dsn <audit_reader DSN of the active audit store> --pubkey-file <published key> --witness-dir <witness copy>`, run against the **active** ledger (the one outbox-relay appends to), reports `ledger OK` with `witnesses_bad=0`. A `ledger OK` from the side instance restored in Mitigation step 3, or from a run with `--no-witness`, does not allow closure: the side instance is for comparison only, and the active ledger may still hold altered history.
-2. `sautictl verify-coverage` reports `coverage OK`, or each gap that it still names is listed in the breach case with its cause. A gap stays: nobody repairs the records.
+2. `sautictl verify-coverage` reports `coverage OK`, or the breach case lists every gap that `sautictl verify-coverage --all` names, with its cause, and their number is the one in `gaps=`. A gap stays: nobody repairs the records.
 3. The breach case records the root cause.
 
 ## References

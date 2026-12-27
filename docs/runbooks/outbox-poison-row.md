@@ -5,7 +5,7 @@
 | Owner | Platform engineering on call, with the Data Protection Officer |
 | Severity | SEV-2 |
 | Alert / trigger | the page `SautiOutboxPoison` (`sauti_outbox_halted` is 1); `sauti_outbox_poison_total` increases every minute; log line `outbox-relay held by a poison row; nothing is skipped` |
-| Last reviewed: | 2026-12-27 |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -33,7 +33,22 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
 ## Mitigation
 
 1. Fix the producer in a pull request: a forward migration that corrects `op.enqueue_audit`, or relay code that accepts a new, reviewed field.
-2. A malformed row that cannot be relayed is corrected by a forward migration that rewrites it to the contract, under a deviation record. It is never deleted silently.
+2. A malformed row that cannot be relayed is corrected by a forward migration, under a deviation record. It is never deleted silently.
+   1. Keep the row as it was (Diagnosis step 1) with the deviation record. If it holds personal data, keep it with the breach case instead, and write none of it into the migration.
+   2. Find its record: the row's `event_id`, or, if that cannot be read, the record of that moment without an entry, which `sautictl verify-coverage` names.
+   3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from the record:
+
+      ```sql
+      ALTER TABLE op.outbox DISABLE TRIGGER append_only;
+      UPDATE op.outbox o
+         SET payload = jsonb_build_object('entry_id', o.id, 'event_id', r.id, 'occurred_at', r.at, 'event_type', r.type,
+                                          'incident_id', r.inc, 'staff_id', r.staff, 'logic_version', r.logic,
+                                          'payload_sha256', op.payload_sum(r.salt, r.payload))
+        FROM op.audit_records r
+       WHERE o.id = '<outbox_id>' AND o.delivered_at IS NULL AND r.id = '<event_id>';
+      ALTER TABLE op.outbox ENABLE TRIGGER append_only;
+      ```
+   4. A row that somebody wrote by hand has no record. It is evidence: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)) before you correct anything.
 3. Do nothing to the outbox-relay after a migration: it goes on within a minute. Relay code that accepts a new field needs a deployment.
 
 ## Escalation
@@ -42,8 +57,8 @@ DPO immediately if personal data is suspected; platform lead for every occurrenc
 
 ## Verification
 
-`sauti_outbox_halted` is 0, `sauti_outbox_lag_seconds` falls, and `sautictl verify-ledger` passes.
+`sauti_outbox_halted` is 0, `sauti_outbox_lag_seconds` falls, and `sautictl verify-ledger` passes. Five minutes after the relay has delivered the row, `sautictl verify-coverage` reports `coverage OK`: the entry agrees with its record.
 
 ## References
 
-ADR-0004, ADR-0005; `internal/audit/outbox.go` (`ParseOutboxPayload`).
+ADR-0004, ADR-0005, ADR-0071; `internal/audit/outbox.go` (`ParseOutboxPayload`); the script above runs in `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookCorrectsAPoisonRow`.

@@ -354,9 +354,17 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	if rep.LedgerEntries != int64(rep.Events) {
 		return rep, fmt.Errorf("step 4: ledger has %d entries for %d events", rep.LedgerEntries, rep.Events)
 	}
-	covered, err := audit.VerifyCoverage(ctx, opstore.New(roPool), reader, 0)
-	if err != nil || covered.Gaps > 0 {
-		return rep, fmt.Errorf("step 4: records and ledger do not agree: %v: %w", covered.First, err)
+	records := opstore.New(roPool)
+	_, now, err := records.AuditSpan(ctx)
+	if err != nil {
+		return rep, err
+	}
+	covered, err := audit.VerifyCoverage(ctx, records, reader, now, func(g audit.Gap) { r.say("✗ %s", g) })
+	if err != nil {
+		return rep, err
+	}
+	if covered.Gaps > 0 {
+		return rep, fmt.Errorf("step 4: %d places where records and ledger do not agree", covered.Gaps)
 	}
 	super, err := pgx.Connect(ctx, r.st.SuperDSN(pg.StoreAudit))
 	if err != nil {

@@ -54,8 +54,12 @@ func (s *Store) AuditMisdated(ctx context.Context, after time.Time) ([]audit.Gap
 }
 
 // AuditEntriesAfter implements audit.Records.
-func (s *Store) AuditEntriesAfter(ctx context.Context, after uuid.UUID) ([]audit.OutboxRow, error) {
-	rows, err := s.q.AuditEntriesAfter(ctx, opdb.AuditEntriesAfterParams{After: pgID(after), PageSize: auditPage})
+func (s *Store) AuditEntriesAfter(ctx context.Context, after *uuid.UUID) ([]audit.OutboxRow, error) {
+	p := opdb.AuditEntriesAfterParams{PageSize: auditPage}
+	if after != nil {
+		p.After = pgID(*after)
+	}
+	rows, err := s.q.AuditEntriesAfter(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("opstore: audit entries: %w", err)
 	}

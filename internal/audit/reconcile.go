@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"regexp"
 	"time"
 	"uuid"
 )
@@ -42,8 +43,8 @@ type Records interface {
 	// AuditMisdated returns the records of a time after this one, or from before
 	// Sauti existed.
 	AuditMisdated(ctx context.Context, after time.Time) ([]Gap, error)
-	// AuditEntriesAfter returns a page of the queued entries, by ID.
-	AuditEntriesAfter(ctx context.Context, after uuid.UUID) ([]OutboxRow, error)
+	// AuditEntriesAfter returns a page of the queued entries, by ID. nil: the first.
+	AuditEntriesAfter(ctx context.Context, after *uuid.UUID) ([]OutboxRow, error)
 	// AuditEntriesKnown returns those of ids that were queued.
 	AuditEntriesKnown(ctx context.Context, ids []uuid.UUID) ([]OutboxRow, error)
 }
@@ -56,15 +57,16 @@ type Entries interface {
 
 // Coverage is what a check found.
 type Coverage struct {
-	Before          time.Time // records from then on were not looked at
-	Queued, Entries int64     // what was compared
-	Gaps            int64     // how many were found
-	First           []Gap     // the first maxGaps of them
+	Queued, Entries int64 // what was compared
+	Gaps            int64 // how many were found
+	found           func(Gap)
 }
 
 func (c *Coverage) add(gaps ...Gap) {
 	c.Gaps += int64(len(gaps))
-	c.First = append(c.First, gaps[:min(len(gaps), maxGaps-len(c.First))]...)
+	for _, g := range gaps {
+		c.found(g)
+	}
 }
 
 const (
@@ -75,27 +77,26 @@ const (
 	// aheadMax is how far ahead of the clock a time may be: its turn comes with the
 	// next checks. A later one would never be looked at.
 	aheadMax = 24 * time.Hour
-	// maxGaps is how many are shown. If a whole day is gone, the first ones tell.
-	maxGaps = 100
 	// coveragePage is how many ledger entries are looked up at once.
 	coveragePage = 1000
 )
 
-// VerifyCoverage compares the records older than olderThan with the outbox, and
-// the outbox with the ledger. A younger one may still be on its way. It relies on
+// VerifyCoverage compares the records from before a time of the store's clock
+// (AuditSpan) with the outbox, and the outbox with the ledger, and calls found for
+// each gap. A younger record may still be on its way. It relies on
 // no time that is not in the ledger as well: somebody who can change a record can
 // change those too. It reads page by page, so a store of any size takes the same
 // memory. Only I/O failures return an error.
-func VerifyCoverage(ctx context.Context, r Records, l Entries, olderThan time.Duration) (Coverage, error) {
+func VerifyCoverage(ctx context.Context, r Records, l Entries, before time.Time, found func(Gap)) (Coverage, error) {
 	began, now, err := r.AuditSpan(ctx)
 	if err != nil {
 		return Coverage{}, err
 	}
-	c := Coverage{Before: now.Add(-olderThan)}
-	for from := began; from.Before(c.Before); from = from.Add(coverageSpan) {
+	c := Coverage{found: found}
+	for from := began; from.Before(before); from = from.Add(coverageSpan) {
 		to := from.Add(coverageSpan)
-		if to.After(c.Before) {
-			to = c.Before
+		if to.After(before) {
+			to = before
 		}
 		gaps, err := r.AuditGaps(ctx, from, to)
 		if err != nil {
@@ -108,7 +109,7 @@ func VerifyCoverage(ctx context.Context, r Records, l Entries, olderThan time.Du
 		return c, err
 	}
 	c.add(misdated...)
-	if err := c.queued(ctx, r, l, now.Add(aheadMax)); err != nil {
+	if err := c.queued(ctx, r, l, before, now.Add(aheadMax)); err != nil {
 		return c, err
 	}
 	return c, c.known(ctx, r, l)
@@ -116,14 +117,14 @@ func VerifyCoverage(ctx context.Context, r Records, l Entries, olderThan time.Du
 
 // queued looks for each queued entry in the ledger. latest is the last time that
 // an entry's ID may have.
-func (c *Coverage) queued(ctx context.Context, r Records, l Entries, latest time.Time) error {
-	var after uuid.UUID
+func (c *Coverage) queued(ctx context.Context, r Records, l Entries, before, latest time.Time) error {
+	var after *uuid.UUID
 	for {
 		page, err := r.AuditEntriesAfter(ctx, after)
 		if err != nil || len(page) == 0 {
 			return err
 		}
-		after = page[len(page)-1].ID
+		after = &page[len(page)-1].ID
 		ids := make([]uuid.UUID, len(page))
 		for i, row := range page {
 			ids[i] = row.ID
@@ -138,7 +139,7 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, latest time
 		}
 		for _, row := range page {
 			at := made(row.ID)
-			if !at.Before(c.Before) && !at.After(latest) {
+			if !at.Before(before) && !at.After(latest) {
 				continue // perhaps still on its way
 			}
 			c.Queued++
@@ -214,10 +215,17 @@ func made(id uuid.UUID) time.Time {
 	return time.UnixMilli(int64(binary.BigEndian.Uint64(id[:8]) >> 16))
 }
 
+// eventType is what the ledger takes as a type (db/audit/migrations/0001_ledger.sql).
+var eventType = regexp.MustCompile(`^[a-z][a-z0-9_.]{2,63}$`)
+
+// String shows a type only if it can be a code: a hand in the store can write
+// anything there, also a name.
 func (g Gap) String() string {
 	s := fmt.Sprintf("%s: %s", g.Problem, g.ID)
-	if g.EventType != "" {
+	if eventType.MatchString(g.EventType) {
 		s += " type=" + g.EventType
+	} else if g.EventType != "" {
+		s += " type=(not a code)"
 	}
 	if g.IncidentID != nil {
 		s += " incident=" + g.IncidentID.String()

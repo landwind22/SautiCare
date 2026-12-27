@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -291,9 +292,10 @@ type auditResult struct {
 	WitnessesBad   int    `json:"witnessesBad"`
 	FirstBadSeq    int64  `json:"firstBadSeq"`
 	Problem        string `json:"problem,omitempty"`
-	Records        int64  `json:"records"` // what must be in the ledger: incident events, and the actions that are none
-	Pending        int64  `json:"pending"` // those not yet relayed
-	Gaps           int64  `json:"gaps"`    // records without their entry; not looked for while some are on their way
+	Records        int64  `json:"records"`  // what must be in the ledger: incident events, and the actions that are none
+	Pending        int64  `json:"pending"`  // entries not yet relayed
+	Compared       string `json:"compared"` // records from before then were compared with the ledger; empty: not while some are on their way
+	Gaps           int64  `json:"gaps"`     // places where they do not agree
 	Projections    int    `json:"projections"`
 	Drift          int    `json:"drift"`
 }
@@ -354,17 +356,18 @@ func (st *stack) verifyLedger(ctx context.Context) (auditResult, error) {
 		return res, err
 	}
 	res.Projections, res.Drift = checked, len(drift)
-	counted := time.Now()
-	if err := st.ro.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE delivered_at IS NULL) FROM op.outbox WHERE topic = 'audit'`).
-		Scan(&res.Records, &res.Pending); err != nil {
+	// A record from a second before the count is written and queued by then.
+	var before time.Time
+	if err := st.ro.QueryRow(ctx, `SELECT op.audit_count(), count(*) FILTER (WHERE delivered_at IS NULL), statement_timestamp() - interval '1 second'
+		  FROM op.outbox WHERE topic = 'audit'`).Scan(&res.Records, &res.Pending, &before); err != nil {
 		return res, err
 	}
-	if res.Pending == 0 { // so what is older than the count, and a second more for one being written, is relayed
-		c, err := audit.VerifyCoverage(ctx, opstore.New(st.ro), reader, time.Since(counted)+time.Second)
+	if res.Pending == 0 {
+		c, err := audit.VerifyCoverage(ctx, opstore.New(st.ro), reader, before, func(g audit.Gap) { res.Problem = cmp.Or(res.Problem, g.String()) })
 		if err != nil {
 			return res, err
 		}
-		res.Gaps = c.Gaps
+		res.Compared, res.Gaps = before.UTC().Format(time.RFC3339), c.Gaps
 	}
 	res.OK = rep.OK() && res.Problem == "" && len(drift) == 0 && res.Gaps == 0
 	return res, nil

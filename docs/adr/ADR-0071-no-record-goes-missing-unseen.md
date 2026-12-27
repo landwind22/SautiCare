@@ -25,11 +25,12 @@ Chosen option: **the logs refuse to be changed, and a command compares the store
 
 **1. The logs refuse to be changed.** `op.incident_events` refuses every `UPDATE`, `DELETE` and `TRUNCATE`, whoever asks. `op.outbox` allows one change: the relay marks a row as delivered, once. The logs of the console, of revealed numbers and of a stopped dispatch refuse changes already (migrations 0046, 0045 and 0016). No role that a program uses owns a table, so none can take a trigger off.
 
-**2. A command compares the stores.** `sautictl verify-coverage` checks that each record has its entry, with the same time, type, incident, person and hash, that each entry has its record, and that the ledger holds the same entries as the outbox. It works each hash out again from the record, so a changed payload shows. It relies on no time that somebody could change unseen: a record of tomorrow or later, or from before 2026, is named, and an entry's time is read from its ID, which the ledger holds too. Go reads an entry as PostgreSQL does: a name in it counts only if it is written exactly so, and only once. It prints IDs and codes only. Records of the last 5 minutes are left out, because the relay may still be on its way. Every database test runs the first half of this check at its end.
+**2. A command compares the stores.** `sautictl verify-coverage` checks that each record has its entry, with the same time, type, incident, person and hash, that each entry has its record, and that the ledger holds the same entries as the outbox. It works each hash out again from the record, so a changed payload shows. It relies on no time that somebody could change unseen: a record of tomorrow or later, or from before 2026, is named, and an entry's time is read from its ID, which the ledger holds too. Go reads an entry as PostgreSQL does: a name in it counts only if it is written exactly so, and only once. It prints IDs and codes only, also about a row that it cannot read. Records of the last 5 minutes are left out, because the relay may still be on its way. Every database test runs the first half of this check at its end.
 
 ### Consequences
 
 * Good: an event that was deleted, changed or written past the write path is named.
+* Neutral: a correction of the outbox needs a migration that switches the trigger off and on again. The runbook for a poison row has it.
 * Neutral: the check reads the whole store. Run it at night, beside `verify-ledger`.
 * Limit: **a table's owner or a superuser can take the trigger off.** If they delete an event and its entry before the relay has delivered it, which takes seconds, neither store knows of it. Only a log on another machine can show that (pgAudit, R-16, P0). Until then it is an open risk. The operator and the Data Protection Officer must accept it before go-live.
 * Limit: **three columns of an event are in no hash:** `actor_kind` (a caller, a responder, staff or Sauti), `seq` and `idem_key`. Somebody who can take the trigger off can change them, and the check does not show it. The time, the type, the incident, the person, the logic version and the payload are covered. To add the others needs a second version of the hash, together with the event's ID (see below).
@@ -46,11 +47,11 @@ Chosen option: **the logs refuse to be changed, and a command compares the store
 
 ## Confirmation
 
-- `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`, `::TestAuditGapsFindsARewrittenRecord`, `::TestTheRunbookMovesStrayEvents`.
-- `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap`, `::TestCoverageShowsTheFirstGaps`, `::TestCoverageFailsWhenAStoreCannotBeRead`.
+- `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`, `::TestAuditGapsFindsARewrittenRecord`, `::TestTheRunbookMovesStrayEvents`, `::TestTheRunbookCorrectsAPoisonRow`.
+- `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap`, `::TestAGapShowsNoTypeThatIsNotACode`, `::TestCoverageFailsWhenAStoreCannotBeRead`.
 - `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`, `::TestVerifyCoverageNeedsBothStores`.
 
 ## More Information
 
-* Runbooks: [audit-ledger-verification-failure.md](../runbooks/audit-ledger-verification-failure.md), [event-partition-maintenance.md](../runbooks/event-partition-maintenance.md).
+* Runbooks: [audit-ledger-verification-failure.md](../runbooks/audit-ledger-verification-failure.md), [event-partition-maintenance.md](../runbooks/event-partition-maintenance.md), [outbox-poison-row.md](../runbooks/outbox-poison-row.md).
 * OWASP ASVS 5.0, V16 (what a security log holds, and that it is protected): <https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x25-V16-Security-Logging-and-Error-Handling.md>. NIST SP 800-53r5, AU-3 and AU-9: <https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final>.

@@ -13,7 +13,7 @@ import (
 
 const auditEntriesAfter = `-- name: AuditEntriesAfter :many
 SELECT id, payload FROM op.outbox
-WHERE topic = 'audit' AND id > $1::uuid
+WHERE topic = 'audit' AND ($1::uuid IS NULL OR id > $1::uuid)
 ORDER BY id
 LIMIT $2::int
 `
@@ -28,6 +28,7 @@ type AuditEntriesAfterRow struct {
 	Payload []byte
 }
 
+// No "after" is the first page: every UUID is an ID that a hand can write.
 func (q *Queries) AuditEntriesAfter(ctx context.Context, arg AuditEntriesAfterParams) ([]AuditEntriesAfterRow, error) {
 	rows, err := q.db.Query(ctx, auditEntriesAfter, arg.After, arg.PageSize)
 	if err != nil {
