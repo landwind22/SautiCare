@@ -449,8 +449,8 @@ func (noStore) BridgeTargetsForCaller(context.Context, []crypto.MAC) ([]dispatch
 	return nil, nil
 }
 
-func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (dispatch.OpenReport, error) {
-	return dispatch.OpenReport{IncidentID: uuid.NewV7(), Unaccepted: true}, nil
+func (noStore) OpenReportsForCaller(context.Context, []crypto.MAC) ([]dispatch.OpenReport, error) {
+	return []dispatch.OpenReport{{IncidentID: uuid.NewV7(), Unaccepted: true}}, nil
 }
 
 func (noStore) ReportWaits(context.Context, dispatch.OpenReport, time.Duration) (bool, error) {

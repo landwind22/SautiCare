@@ -209,7 +209,7 @@ type BridgeTarget struct {
 	Language    string // the language the caller reported in ("" for a responder's own targets, or none chosen)
 }
 
-// OpenReport is the newest open incident that a number reported.
+// OpenReport is an open incident that a number reported.
 type OpenReport struct {
 	IncidentID uuid.UUID
 	Unaccepted bool // responders are being looked for, and nobody has accepted
