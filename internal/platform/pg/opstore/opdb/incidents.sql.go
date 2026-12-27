@@ -1114,14 +1114,17 @@ func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterRespond
 }
 
 const reportWaits = `-- name: ReportWaits :many
-SELECT (state = 'dispatching' AND t2 IS NOT NULL
-        AND (last_screen >= 8 OR clock_timestamp() - $1::int * interval '1 second' >
-             (SELECT max(e.recorded_at) FROM op.incident_events e
-               WHERE e.incident_id = i.id AND e.actor_kind = 'caller')))::boolean AS waits
-  FROM op.incidents i WHERE id = $2::uuid
+SELECT (i.state = 'dispatching' AND i.t2 IS NOT NULL
+        AND (i.last_screen >= 8 AND heard.at <= clock_timestamp() - $1::int * interval '1 millisecond'
+             OR heard.at < clock_timestamp() - $2::int * interval '1 second'))::boolean AS waits
+  FROM op.incidents i, LATERAL (
+       SELECT coalesce(max(e.recorded_at), '-infinity') AS at FROM op.incident_events e
+        WHERE e.incident_id = i.id AND e.actor_kind = 'caller') heard
+ WHERE i.id = $3::uuid
 `
 
 type ReportWaitsParams struct {
+	SinceMs       int32
 	WindowSeconds int32
 	ID            pgtype.UUID
 }
@@ -1129,9 +1132,10 @@ type ReportWaitsParams struct {
 // Whether an incident is a report that nobody has accepted and that its caller
 // cannot go on with (FindResumable): they ring back because no help has come
 // (ADR-0067). Dispatch begins before the last question, so a caller who was cut
-// off there waits as well, once the resume window has passed.
+// off there waits as well, once the resume window has passed. A report that was
+// finished within since is not one: the call that asks may have finished it.
 func (q *Queries) ReportWaits(ctx context.Context, arg ReportWaitsParams) ([]bool, error) {
-	rows, err := q.db.Query(ctx, reportWaits, arg.WindowSeconds, arg.ID)
+	rows, err := q.db.Query(ctx, reportWaits, arg.SinceMs, arg.WindowSeconds, arg.ID)
 	if err != nil {
 		return nil, err
 	}

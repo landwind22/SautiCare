@@ -316,15 +316,22 @@ type bridgeStore struct {
 	finished        map[uuid.UUID]string
 	open            map[string]uuid.UUID // MAC sum → the open incident reported from it
 	alertWaits      bool                 // the responder's menu can answer an alert
-	heard           time.Duration        // how long ago the caller of an unfinished report was last heard
-	failReportWaits int                  // how many looks at a report fail first
-	slowReportWaits time.Duration        // how long each look takes
-	escalated       []string             // "<incident> <reason> <scope>"
+	heard           time.Time            // when the caller of the report last did something
+	complete        bool                 // the report has all its answers
+	failAlertWaits  bool
+	failReportWaits int           // how many looks at a report fail first
+	slowReportWaits time.Duration // how long each look takes
+	escalated       []string      // "<incident> <reason> <scope>"
 }
 
-func (s *bridgeStore) AlertWaits(context.Context, uuid.UUID) (bool, error) { return s.alertWaits, nil }
+func (s *bridgeStore) AlertWaits(ctx context.Context, _ uuid.UUID) (bool, error) {
+	if s.failAlertWaits {
+		return true, errors.New("db down")
+	}
+	return s.alertWaits, ctx.Err() // as a query on an expired context
+}
 
-func (s *bridgeStore) ReportWaits(ctx context.Context, _ uuid.UUID, resume time.Duration) (bool, error) {
+func (s *bridgeStore) ReportWaits(ctx context.Context, _ uuid.UUID, resume, since time.Duration) (bool, error) {
 	select {
 	case <-ctx.Done():
 		return true, ctx.Err()
@@ -336,7 +343,8 @@ func (s *bridgeStore) ReportWaits(ctx context.Context, _ uuid.UUID, resume time.
 		s.failReportWaits--
 		return true, errors.New("db down")
 	}
-	return s.heard > resume, nil
+	age := time.Since(s.heard)
+	return age > resume || s.complete && age >= since, nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {

@@ -209,7 +209,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute); err != nil || got != tc.waits {
+			if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute, 0); err != nil || got != tc.waits {
 				t.Errorf("%s at screen %d, %v old, waits: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.waits)
 			}
 			if id, got, err := r.ivr.FindResumable(ctx, caller, 10*time.Minute); err != nil || got != tc.unfinished || got && id != r.incident {
@@ -219,6 +219,24 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 			if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, fmt.Sprint("aged:", escalations), 0); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	// Finished 5 seconds ago: a call that began 2 seconds ago finds it waiting,
+	// and one that began a minute ago may have finished it itself. The window
+	// counts all the same.
+	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = 'dispatching', last_screen = 8 WHERE id = $1", r.incident); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		heard, began time.Duration
+		waits        bool
+	}{{5 * time.Second, 2 * time.Second, true}, {5 * time.Second, time.Minute, false}, {11 * time.Minute, time.Hour, true}} {
+		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
+			WHERE incident_id = $1 AND actor_kind = 'caller'`, r.incident, tc.heard.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute, tc.began); err != nil || got != tc.waits {
+			t.Errorf("finished %v ago, the call began %v ago, waits: %v %v, want %v", tc.heard, tc.began, got, err, tc.waits)
 		}
 	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}

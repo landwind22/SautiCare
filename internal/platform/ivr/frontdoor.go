@@ -62,8 +62,9 @@ type DoorStore interface {
 	// AlertWaits reports an alert that the responder's USSD menu can answer.
 	AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error)
 	// ReportWaits reports a report that nobody has accepted, and that its caller
-	// can no longer go on with: it is finished, or older than resume.
-	ReportWaits(ctx context.Context, incidentID uuid.UUID, resume time.Duration) (bool, error)
+	// can no longer go on with: it is older than resume, or it was finished, and
+	// not within since.
+	ReportWaits(ctx context.Context, incidentID uuid.UUID, resume, since time.Duration) (bool, error)
 }
 
 // Offers looks a number up as the bridge and the USSD menu do, so the front
@@ -78,6 +79,7 @@ type DoorStore interface {
 // unfinished report, and failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
+		began := time.Now()
 		r, err := recognise(ctx, store, keys, from)
 		if err != nil {
 			return OfferNothing, uuid.UUID{}, err
@@ -85,38 +87,43 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metr
 		if targets := slices.Concat(r.asResp, r.asCaller); len(targets) > 0 {
 			return OfferConnection, targets[0].IncidentID, nil
 		}
+		// The alert first: only this call can say it, and a report that this look
+		// has no time left for is looked at again.
+		offer, offerErr := OfferNothing, error(nil)
+		if r.self != (uuid.UUID{}) {
+			var waits bool
+			if waits, offerErr = store.AlertWaits(ctx, r.self); waits && offerErr == nil {
+				offer = OfferAlert
+			}
+		}
 		if r.open != (uuid.UUID{}) {
 			// Asked before the questions: this call may finish the report, and then
 			// it would seem to have waited. The questions ask the store again whether
 			// the report can go on. One that runs out in between counts as waiting:
 			// the coordinator rings once too often, never not at all.
-			waits, err := store.ReportWaits(ctx, r.open, resume-doorOpTimeout)
+			waits, err := store.ReportWaits(ctx, r.open, resume-doorOpTimeout, 0)
 			if err != nil || waits {
 				go func() {
-					if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, waits && err == nil, resume); err != nil {
+					if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, waits && err == nil, resume, began); err != nil {
 						count(failed)
 						log.Error("ivr repeat call not escalated", "incident", r.open, "err", err)
 					}
 				}()
 			}
 		}
-		if r.self == (uuid.UUID{}) {
-			return OfferNothing, uuid.UUID{}, nil
-		}
-		if waits, err := store.AlertWaits(ctx, r.self); err != nil || !waits {
-			return OfferNothing, uuid.UUID{}, err
-		}
-		return OfferAlert, uuid.UUID{}, nil
+		return offer, uuid.UUID{}, offerErr
 	}
 }
 
 // escalateWaiting rings the coordinator line about a report that waits. If the
 // caller's own lookup could not tell in its short time, it is asked again here.
-func escalateWaiting(ctx context.Context, store DoorStore, id uuid.UUID, sure bool, resume time.Duration) error {
+// The questions go on meanwhile, and a report that they finish has not waited.
+// The database may look as late as doorOpTimeout after it was asked.
+func escalateWaiting(ctx context.Context, store DoorStore, id uuid.UUID, sure bool, resume time.Duration, began time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
 	defer cancel()
 	if !sure {
-		if waits, err := store.ReportWaits(ctx, id, resume); err != nil || !waits {
+		if waits, err := store.ReportWaits(ctx, id, resume, time.Since(began)+doorOpTimeout); err != nil || !waits {
 			return err
 		}
 	}

@@ -19,6 +19,7 @@ import (
 
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/health"
 	"sautihealth.com/sauti/internal/platform/ivr"
@@ -435,6 +436,47 @@ func TestTheFrontDoorNeedsAWayToCallOut(t *testing.T) {
 			}
 		}
 	}
+}
+
+// noStore is a store that answers no question about a report.
+type noStore struct{ ivr.DoorStore }
+
+func (noStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, bool, error) {
+	return uuid.UUID{}, false, nil
+}
+
+func (noStore) BridgeTargetsForCaller(context.Context, []crypto.MAC) ([]dispatch.BridgeTarget, error) {
+	return nil, nil
+}
+
+func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (uuid.UUID, bool, error) {
+	return uuid.NewV7(), true, nil
+}
+
+func (noStore) ReportWaits(context.Context, uuid.UUID, time.Duration, time.Duration) (bool, error) {
+	return false, errors.New("store down")
+}
+
+type anyKeys struct{}
+
+func (anyKeys) PhoneLookupMACs(context.Context, pii.Phone) ([]crypto.MAC, error) {
+	return []crypto.MAC{{KeyID: "k", Sum: []byte("s")}}, nil
+}
+
+// A caller who rings back unhelped, and whose report can ring nobody, is seen
+// in the metric that the alert reads.
+func TestAReportThatCannotRingACoordinatorIsCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		o := callOptions(reg, noStore{}, anyKeys{}, time.Minute, slog.New(slog.DiscardHandler), "PJSIP/{number}@trunk", "+256000000099")
+		if offer, _, err := o.Offers(t.Context(), "+256772000001"); err != nil || offer != ivr.OfferNothing {
+			t.Fatalf("offered %v %v", offer, err)
+		}
+		synctest.Wait()
+		if v, _ := reg.Value("sauti_ivr_lookup_failures_total"); v != 1 {
+			t.Errorf("%v failures counted, want 1", v)
+		}
+	})
 }
 
 // ADR-0068: the voice line says when it is deaf, when nobody can be rung, and

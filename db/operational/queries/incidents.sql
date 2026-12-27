@@ -113,12 +113,15 @@ LIMIT 1;
 -- Whether an incident is a report that nobody has accepted and that its caller
 -- cannot go on with (FindResumable): they ring back because no help has come
 -- (ADR-0067). Dispatch begins before the last question, so a caller who was cut
--- off there waits as well, once the resume window has passed.
-SELECT (state = 'dispatching' AND t2 IS NOT NULL
-        AND (last_screen >= 8 OR clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second' >
-             (SELECT max(e.recorded_at) FROM op.incident_events e
-               WHERE e.incident_id = i.id AND e.actor_kind = 'caller')))::boolean AS waits
-  FROM op.incidents i WHERE id = sqlc.arg(id)::uuid;
+-- off there waits as well, once the resume window has passed. A report that was
+-- finished within since is not one: the call that asks may have finished it.
+SELECT (i.state = 'dispatching' AND i.t2 IS NOT NULL
+        AND (i.last_screen >= 8 AND heard.at <= clock_timestamp() - sqlc.arg(since_ms)::int * interval '1 millisecond'
+             OR heard.at < clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'))::boolean AS waits
+  FROM op.incidents i, LATERAL (
+       SELECT coalesce(max(e.recorded_at), '-infinity') AS at FROM op.incident_events e
+        WHERE e.incident_id = i.id AND e.actor_kind = 'caller') heard
+ WHERE i.id = sqlc.arg(id)::uuid;
 
 -- name: UnacknowledgedEscalation :many
 -- An incident's escalations no coordinator has acknowledged
