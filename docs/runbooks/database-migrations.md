@@ -17,7 +17,7 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
 
 * Deploy pipeline output from `sautictl migrate --store <store> --dsn <owner DSN>`.
 * Error text `migrate: applied migration file has changed: <store>/<version>`.
-* Error text `canceling statement due to lock timeout (SQLSTATE 55P03) (tried 4 times; the lock is held by pid <n> (<application>))`: another session held a table that the file needs.
+* Error text `canceling statement due to lock timeout (SQLSTATE 55P03) (tried 4 times; in its way was pid <n> (<application>))`: another session held a table that the file needs. It may have let go since.
 
 ## Impact
 
@@ -59,7 +59,22 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
    ```
 
    If the count is not 0, stop the release and treat those incidents as in item 6, by an approved correction under a deviation record.
-8. Lock timeout: the file was rolled back and the files before it are kept, so run the migration again. If the same session is in the way, ask its owner to end the transaction. If nobody answers and it is `idle in transaction`, end it as a role with `pg_signal_backend`: `SELECT pg_terminate_backend(<n>);`. Do not end a session of a Sauti service: its transactions are short, so try again.
+8. Lock timeout: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits, as a role with `pg_read_all_stats`:
+
+   ```sql
+   SELECT a.pid, a.application_name, a.client_addr, a.state, a.xact_start
+     FROM pg_stat_activity m, unnest(pg_blocking_pids(m.pid)) AS b(pid) JOIN pg_stat_activity a USING (pid)
+    WHERE m.application_name = 'sautictl' AND m.wait_event_type = 'Lock';
+   ```
+
+   Ask the owner of that session to end its transaction. If nobody answers and it is `idle in transaction`, end it as a role with `pg_signal_backend`. This ends it only while it is still in the same transaction, with `<n>` and `<xact_start>` from the query:
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE pid = <n> AND state = 'idle in transaction' AND xact_start = '<xact_start>';
+   ```
+
+   No row means that it has gone on: run the migration again. Do not end a session of a Sauti service: its transactions are short, so try again.
 
 ## Escalation
 

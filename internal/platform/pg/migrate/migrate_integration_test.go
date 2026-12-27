@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -241,6 +243,68 @@ func TestMigrationGivesUpOnALockInsteadOfQueueingWrites(t *testing.T) {
 	}
 	if worst < lock/2 || worst > lock+time.Second {
 		t.Fatalf("the slowest write waited %v; want about the lock timeout, %v", worst, lock)
+	}
+}
+
+// stalls is a connection whose server takes no more once the client says
+// goodbye: a write then waits for its deadline, if it has one.
+type stalls struct {
+	net.Conn
+	late chan struct{}
+	once sync.Once
+}
+
+func (s *stalls) Write(b []byte) (int, error) {
+	if len(b) > 0 && b[0] == 'X' { // Terminate
+		<-s.late
+		return 0, os.ErrDeadlineExceeded
+	}
+	return s.Conn.Write(b)
+}
+
+func (s *stalls) SetDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		s.once.Do(func() { close(s.late) })
+	}
+	return s.Conn.SetDeadline(t)
+}
+
+// The second connection, which only watches, cannot keep the migrator and its
+// lock waiting when its goodbye is not taken.
+func TestAStalledWatcherDoesNotHoldTheMigrationUp(t *testing.T) {
+	dsn, ctx := pgtest.EmptyDB(t), pgtest.Context(t)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial, dialled := cfg.DialFunc, 0
+	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if dialled++; dialled == 1 || err != nil {
+			return c, err
+		}
+		return &stalls{Conn: c, late: make(chan struct{})}, nil
+	}
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	if _, err := migrate.Run(ctx, c, "test", files()); err != nil {
+		t.Fatal(err)
+	}
+	tx, pid := openRead(ctx, t, conn(t, dsn))
+	defer func() { _ = tx.Rollback(ctx) }()
+	migrate.ShortWaits(t, 200*time.Millisecond)
+	done := make(chan error, 1)
+	go func() { _, err := migrate.Run(ctx, c, "test", addColumn()); done <- err }()
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the migrator still waits for its watcher")
+	}
+	if dialled != 2 || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("pid %d ", pid)) {
+		t.Fatalf("%d connections, err = %v; want a watcher that names pid %d", dialled, err, pid)
 	}
 }
 

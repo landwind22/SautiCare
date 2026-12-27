@@ -181,6 +181,7 @@ func TestThrottledSendRetriesOnce(t *testing.T) {
 		"a long wait":        {answer{http: 429, retryAfter: "3600"}, 2 * time.Second},
 		"a wait of ages":     {answer{http: 429, retryAfter: "10000000000"}, 2 * time.Second},
 		"a negative wait":    {answer{http: 429, retryAfter: "-1"}, 0},
+		"less than nothing":  {answer{http: 429, retryAfter: "-10000000000"}, 0}, // as nanoseconds it would wrap round to more than 2 s
 		"an unreadable wait": {answer{http: 429, retryAfter: "soon"}, 500 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {

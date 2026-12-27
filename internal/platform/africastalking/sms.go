@@ -168,7 +168,7 @@ func (s *SMSClient) post(ctx context.Context, form url.Values) (id string, wait 
 func retryAfter(h string) time.Duration {
 	wait := throttleWait
 	if n, err := strconv.Atoi(h); err == nil {
-		wait = time.Duration(min(n, 60)) * time.Second
+		wait = time.Duration(min(max(n, 0), 60)) * time.Second
 	} else if at, err := http.ParseTime(h); err == nil {
 		wait = time.Until(at)
 	}

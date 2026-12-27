@@ -47,10 +47,9 @@ var (
 	retryAfter  = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 )
 
-const (
-	statementTimeout = time.Minute
-	watchTimeout     = 5 * time.Second // each step of watchHolders
-)
+const statementTimeout = time.Minute
+
+var watchTimeout = 5 * time.Second // each step of watchHolders
 
 const ledgerDDL = `CREATE TABLE IF NOT EXISTS public.schema_migrations (
 	version    text PRIMARY KEY,
@@ -175,7 +174,7 @@ func applyPatiently(ctx context.Context, conn *pgx.Conn, f file) error {
 	holders := watchHolders(ctx, conn)
 	err := apply(ctx, conn, f)
 	if who := holders(); lockRefused(err) {
-		return fmt.Errorf("%w (tried %d times; the lock is held by %s)", err, len(retryAfter)+1, who)
+		return fmt.Errorf("%w (tried %d times; in its way was %s)", err, len(retryAfter)+1, who)
 	}
 	return err
 }
@@ -205,7 +204,11 @@ func watchHolders(ctx context.Context, conn *pgx.Conn) func() string {
 	go func() {
 		who := unknown
 		defer func() { last <- who }()
-		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		defer func() {
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchTimeout)
+			defer cancel()
+			_ = c.Close(cctx)
+		}()
 		for {
 			var now *string
 			qctx, cancel := context.WithTimeout(ctx, watchTimeout)
