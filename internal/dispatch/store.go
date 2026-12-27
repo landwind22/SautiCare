@@ -201,6 +201,14 @@ type BridgeTarget struct {
 	Language    string // the language the caller reported in ("" for a responder's own targets, or none chosen)
 }
 
+// BridgeCallLeft is what a new leader reads about a bridge call that an
+// earlier one placed: its open incident, or the one that was merged into (zero:
+// none), and whether the call has neither been answered nor ended in the log.
+type BridgeCallLeft struct {
+	Incident uuid.UUID
+	Waiting  bool
+}
+
 // Who began a bridge call, and how it ended (op.bridge_calls).
 const (
 	BridgeByVHT         = "vht"

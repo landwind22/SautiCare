@@ -207,13 +207,15 @@ func (d *DeskCalls) Run(ctx context.Context, every time.Duration, onErr func(err
 func (d *DeskCalls) Handle(ctx context.Context, e Event) {
 	op, cancel := context.WithTimeout(ctx, d.c.OpTimeout)
 	defer cancel()
-	if e.Type == EventStasisStart {
-		d.answered(ctx, op, e)
-		return
-	}
 	d.mu.Lock()
 	st := d.calls[e.ChannelID]
 	d.mu.Unlock()
+	if e.Type == EventStasisStart {
+		if st == nil { // else Adopt found the call before its event came
+			d.answered(ctx, op, e)
+		}
+		return
+	}
 	if st == nil {
 		return
 	}
@@ -265,7 +267,7 @@ func (d *DeskCalls) answered(ctx, op context.Context, e Event) {
 	if len(e.Args) == 2 {
 		if id, err := uuid.Parse(e.Args[1]); err == nil {
 			if facts, err := d.c.Store.MessageFacts(op, id); err == nil {
-				st := &deskCall{incident: id, facts: facts}
+				st := &deskCall{incident: id, facts: facts, plays: firstPlay(e)}
 				d.mu.Lock()
 				d.calls[e.ChannelID] = st
 				d.mu.Unlock()

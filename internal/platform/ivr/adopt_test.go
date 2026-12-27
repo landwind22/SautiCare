@@ -1,0 +1,191 @@
+package ivr
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/ari"
+)
+
+// foundRig is an answered call of one kind that Asterisk holds.
+type foundRig struct {
+	ari      *alertARI
+	ch       string
+	process  func() Outbound // another process that places this kind of call
+	first    []string        // what the call says first
+	recorded func() int      // how often key 1 was recorded
+}
+
+// foundRigs runs f for each kind of call with a menu (ADR-0069).
+func foundRigs(t *testing.T, f func(t *testing.T, r foundRig)) {
+	t.Helper()
+	out := func(a AlertARI) Outbound {
+		return Outbound{ARI: a, App: "sauti-alerts", Log: slog.New(slog.DiscardHandler)}
+	}
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		var args []string
+		var process func() Outbound
+		switch c := r.calls.(type) {
+		case *ForwardCalls:
+			c.live.forget() // the process that answered the call has ended
+			args = []string{"forward", uuid.NewV7().String(), "hc_test_1"}
+			process = func() Outbound {
+				o := out(r.ari)
+				var err error
+				if o.Forwards, err = NewForwardCalls(c.c); err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+		case *CoordinatorCalls:
+			c.live.forget()
+			args = r.ari.args[0]
+			process = func() Outbound {
+				o := out(r.ari)
+				var err error
+				if o.Coordinator, err = NewCoordinatorCalls(c.c); err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+		}
+		r.ari.channels = []ari.Channel{{ID: r.ch, App: "sauti-alerts", Args: args, Up: true}}
+		f(t, foundRig{ari: r.ari, ch: r.ch, process: process, first: r.ari.played()[0], recorded: r.acked})
+	})
+	t.Run("alert", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c, a, st := alertRig(t, false)
+			ch := answer(t, c, a, st)
+			c.forget()
+			a.channels = []ari.Channel{{ID: ch, App: "sauti-alerts", Args: a.args[0], Up: true}}
+			f(t, foundRig{ari: a, ch: ch, first: a.played()[0], recorded: func() int { return st.accepted }, process: func() Outbound {
+				o := out(a)
+				var err error
+				if o.Alerts, err = NewAlertCalls(c.c); err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}})
+		})
+	})
+	t.Run("912 desk", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d, a, st := desk(t, gazetteer(t))
+			process := func() Outbound {
+				o := out(&a.alertARI)
+				var err error
+				if o.Desk, err = NewDeskCalls(d.c); err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+			args := []string{"ems-desk", st.id.String()}
+			process().Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: args})
+			a.channels = []ari.Channel{{ID: "c", App: "sauti-alerts", Args: args, Up: true}}
+			f(t, foundRig{ari: &a.alertARI, ch: "c", process: process, first: a.played()[0],
+				recorded: func() int { return st.count(incident.FlagDeskSeen) }})
+		})
+	})
+}
+
+// The process that served an answered call has ended. The next leader begins
+// the call again, and hears its keys. A call that it serves already is left as
+// it is, whether Asterisk's list or its event comes first.
+func TestAnAnsweredCallIsServedByTheNextLeader(t *testing.T) {
+	foundRigs(t, func(t *testing.T, r foundRig) {
+		next := r.process()
+		for range 2 {
+			if err := next.Adopt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			next.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: r.ch, Args: r.ari.channels[0].Args})
+		}
+		if p := r.ari.played(); len(p) != 2 || !slices.Equal(p[1], r.first) || r.ari.pbs[0] == r.ari.pbs[1] {
+			t.Fatalf("played %v as %v, want the message once more under a name of its own", p, r.ari.pbs)
+		}
+		next.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
+		r.ari.finish(t, next, r.ch)
+		if r.recorded() != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("recorded %d, hung up %d", r.recorded(), r.ari.hangups(r.ch))
+		}
+	})
+}
+
+// A process whose term has ended leads again later: it serves the call that it
+// had forgotten.
+func TestALeaderServesTheCallsItLeftBehind(t *testing.T) {
+	foundRigs(t, func(t *testing.T, r foundRig) {
+		p := r.process()
+		if p.Desk != nil {
+			return // desk calls end with the term, and are placed again
+		}
+		term, end := context.WithCancel(t.Context())
+		if err := p.Adopt(term); err != nil {
+			t.Fatal(err)
+		}
+		end()
+		p.Forget()
+		if err := p.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		after(time.Hour) // nobody presses a key: the call ends
+		if n := r.ari.hangups(r.ch); len(r.ari.played()) != 5 || n != 1 {
+			t.Fatalf("plays %d hangups %d", len(r.ari.played()), n)
+		}
+	})
+}
+
+// What is not an answered outbound call is left alone, and so is all of it
+// until Asterisk answers.
+func TestOnlyAnsweredOutboundCallsAreServed(t *testing.T) {
+	a := &alertARI{failList: 1}
+	id := uuid.NewV7().String()
+	a.channels = []ari.Channel{
+		{ID: "ringing", App: "sauti-alerts", Args: []string{"forward", id, "hc_test_1"}},
+		{ID: "bridge", App: "sauti-alerts", Args: []string{"bridge"}, Up: true},
+		{ID: "leg", App: "sauti-alerts", Args: []string{"bridge-leg", id}, Up: true},
+		{ID: "report", App: "sauti-ivr", Args: []string{"forward", id, "hc_test_1"}, Up: true},
+		{ID: "elsewhere", Up: true},
+		{ID: "nobody-knows", App: "sauti-alerts", Args: []string{"forward", id, "hc_test_1"}, Up: true},
+	}
+	o := Outbound{ARI: a, App: "sauti-alerts", Log: slog.New(slog.DiscardHandler)} // calls no health centre
+	if err := o.Adopt(t.Context()); err == nil || len(a.hungUp) != 0 {
+		t.Fatalf("%v, hung up %v", err, a.hungUp)
+	}
+	if err := o.Adopt(t.Context()); err != nil || !slices.Equal(a.hungUp, []string{"nobody-knows"}) {
+		t.Fatalf("%v, hung up %v", err, a.hungUp)
+	}
+}
+
+// Both tiers have answered an escalation when the leader changes. The one that
+// acknowledges it ends the other's call, and until then the line is in use.
+func TestTheNextLeaderKnowsBothTiersOfAnEscalation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inc := uuid.NewV7()
+		a, cs := &alertARI{}, &coordStore{calls: []dispatch.CoordinatorCall{escalation(2)}, acked: map[uuid.UUID]int64{}}
+		k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"escalation", inc.String(), "9", reasonPairs([]string{"no_eligible_responder"}, []string{"vht"}), "1234567894"}
+		a.channels = []ari.Channel{{ID: "line", App: "sauti-alerts", Args: args, Up: true},
+			{ID: "second", App: "sauti-alerts", Args: append(slices.Clone(args), backupArg), Up: true}}
+		if err := (Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}).Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := k.RunOnce(t.Context()); n != 0 {
+			t.Fatal("the line was rung while a coordinator talks on it")
+		}
+		k.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "second", Digit: "1"})
+		if cs.acked[inc] != 9 || a.hangups("line") != 1 || a.hangups("second") != 0 {
+			t.Fatalf("acknowledged %v, hung up %v", cs.acked, a.hungUp)
+		}
+	})
+}

@@ -3,6 +3,7 @@
 package opstore_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"testing"
@@ -185,6 +186,10 @@ func TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas(t *testing.T) {
 		got, err := r.ivr.VoiceAttemptAnswered(ctx, att)
 		if err != nil || got.Settled != tc.want || got.AlertID != a.AlertID || got.IncidentID != inc || got.ResponderID != who {
 			t.Errorf("%s: settled %q %v, want %q", name, got.Settled, err, tc.want)
+		}
+		// Key 1 gets the same answer as the call began with.
+		if out, err := r.ivr.AcceptAlert(ctx, a.AlertID, who); err != nil || out.Result != cmp.Or(tc.want, dispatch.Accepted) {
+			t.Errorf("%s: key 1 gets %q %v, want %q", name, out.Result, err, cmp.Or(tc.want, dispatch.Accepted))
 		}
 	}
 }

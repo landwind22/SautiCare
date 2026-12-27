@@ -311,10 +311,17 @@ func TestAnUpgradeKeepsMergeDecisionsInTurn(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { _, err := dispatchOrMerge(r.intake, call, "trauma", 700); done <- err }()
-	select {
-	case err := <-done:
-		t.Fatalf("decided while the version before was deciding: %v", err)
-	case <-time.After(300 * time.Millisecond):
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("decided while the version before was deciding: %v", err)
+		default:
+		}
+		// One number of 64 bits is shown as two halves, with objsubid 1.
+		if err := before.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND classid = 0 AND objid = 7347010 AND objsubid = 1)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := before.Commit(ctx); err != nil {
 		t.Fatal(err)

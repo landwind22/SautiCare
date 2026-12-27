@@ -1,11 +1,34 @@
 -- What an answered call must know (ADR-0069; UX audit F-24, F-30, F-35).
 
--- 1. A decline stands (F-24). op.accept_alert took an acceptance of an alert
+-- 1. The answer that an alert already has, in the words of op.accept_alert, or
+--    NULL while an acceptance still counts. Both functions below read it, so a
+--    call never says an alert as live that key 1 would refuse, or the reverse.
+--    A stand-down has no word of its own there: the responder is not needed
+--    ('closed'). An acceptance that was released since is over too.
+CREATE FUNCTION op.alert_settled(p_alert uuid) RETURNS text
+LANGUAGE sql STABLE
+SET search_path = op, pg_temp
+AS $$
+    SELECT CASE WHEN a.outcome = 'declined' THEN 'declined'
+                WHEN a.outcome = 'accepted' AND i.state NOT IN ('closed', 'merged')
+                     AND EXISTS (SELECT 1 FROM op.assignments s WHERE s.alert_id = a.id AND s.released_at IS NULL) THEN 'accepted'
+                WHEN a.outcome = 'accepted' OR i.state NOT IN ('dispatching', 'assigned', 'on_scene') THEN 'closed'
+                WHEN EXISTS (SELECT 1 FROM op.assignments s
+                              WHERE s.incident_id = a.incident_id AND s.role = a.role AND s.released_at IS NULL) THEN 'already_taken'
+                WHEN a.outcome = 'stood_down' THEN 'closed'
+           END
+      FROM op.alerts a JOIN op.incidents i ON i.id = a.incident_id
+     WHERE a.id = p_alert
+$$;
+REVOKE ALL ON FUNCTION op.alert_settled(uuid) FROM PUBLIC;
+
+--    A decline stands (F-24). op.accept_alert took an acceptance of an alert
 --    that the same responder had declined, and cleared the reason they gave: a
 --    voice call answered after a decline by USSD said the alert as if it were
---    live, and 1 overturned the decline. It now answers 'declined' and changes
---    nothing. A late acceptance of a lapsed alert still counts (0041, F-26).
---    Everything else is as in 0044.
+--    live, and 1 overturned the decline. It also took one of an alert that was
+--    stood down because its responder is needed nearer. It now answers
+--    op.alert_settled and changes nothing. A late acceptance of a lapsed alert
+--    still counts (0041, F-26). Everything else is as in 0044.
 CREATE OR REPLACE FUNCTION op.accept_alert(p_alert uuid, p_responder uuid)
 RETURNS TABLE (result text, incident_id uuid, role text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
@@ -17,6 +40,7 @@ DECLARE
     v_a  op.alerts%ROWTYPE;
     v_r  op.responders%ROWTYPE;
     v_ev record;
+    v_settled text;
 BEGIN
     SELECT * INTO v_l FROM op.lock_alert(p_alert);
     v_a := v_l.a;
@@ -24,20 +48,13 @@ BEGIN
         RAISE EXCEPTION 'alert % belongs to another responder', p_alert USING ERRCODE = 'SA403';
     END IF;
     SELECT * INTO v_r FROM op.responders r WHERE r.id = p_responder FOR NO KEY UPDATE;
-    IF v_a.outcome IN ('accepted', 'declined') THEN
-        RETURN QUERY SELECT v_a.outcome, v_a.incident_id, v_a.role;
-        RETURN;
-    END IF;
-    IF v_l.state NOT IN ('dispatching', 'assigned', 'on_scene') THEN
-        RETURN QUERY SELECT 'closed'::text, v_a.incident_id, v_a.role;
+    v_settled := op.alert_settled(v_a.id); -- read under the locks above
+    IF v_settled IS NOT NULL THEN
+        RETURN QUERY SELECT v_settled, v_a.incident_id, v_a.role;
         RETURN;
     END IF;
     IF v_r.certified_until IS NOT NULL AND v_r.certified_until <= clock_timestamp() THEN
         RETURN QUERY SELECT 'ineligible'::text, v_a.incident_id, v_a.role;
-        RETURN;
-    END IF;
-    IF EXISTS (SELECT 1 FROM op.assignments s WHERE s.incident_id = v_a.incident_id AND s.role = v_a.role AND s.released_at IS NULL) THEN
-        RETURN QUERY SELECT 'already_taken'::text, v_a.incident_id, v_a.role;
         RETURN;
     END IF;
     IF EXISTS (SELECT 1 FROM op.assignments s JOIN op.incidents i ON i.id = s.incident_id
@@ -65,10 +82,8 @@ ALTER TABLE op.alert_attempts
     ADD COLUMN answered_at timestamptz CHECK (answered_at IS NULL OR channel = 'voice');
 
 -- ivr-controller calls this when a responder picks up. It records the first
--- answer and returns the alert. settled is the answer the alert already has,
--- in the words of op.accept_alert, or NULL while an acceptance still counts
--- (F-24): the call then says that answer, not a live alert. A stand-down has no
--- word of its own there: the responder is not needed ('closed').
+-- answer and returns the alert. If the alert has its answer already, the call
+-- says that, not a live alert (F-24).
 CREATE FUNCTION op.voice_attempt_answered(p_attempt uuid)
 RETURNS TABLE (alert_id uuid, incident_id uuid, responder_id uuid, role text, settled text, reference text, severity text,
                category text, ward text, landmark text, language text)
@@ -79,15 +94,7 @@ AS $$
         UPDATE op.alert_attempts x SET answered_at = coalesce(x.answered_at, clock_timestamp())
          WHERE x.id = p_attempt AND x.channel = 'voice'
         RETURNING x.alert_id)
-    SELECT a.id, a.incident_id, a.responder_id, a.role,
-           CASE WHEN a.outcome = 'declined' THEN 'declined'
-                WHEN a.outcome = 'accepted' AND i.state NOT IN ('closed', 'merged')
-                     AND EXISTS (SELECT 1 FROM op.assignments s WHERE s.alert_id = a.id AND s.released_at IS NULL) THEN 'accepted'
-                WHEN a.outcome = 'accepted' OR i.state NOT IN ('dispatching', 'assigned', 'on_scene') THEN 'closed'
-                WHEN EXISTS (SELECT 1 FROM op.assignments s
-                              WHERE s.incident_id = a.incident_id AND s.role = a.role AND s.released_at IS NULL) THEN 'already_taken'
-                WHEN a.outcome = 'stood_down' THEN 'closed'
-           END,
+    SELECT a.id, a.incident_id, a.responder_id, a.role, op.alert_settled(a.id),
            i.reference, i.severity, i.category, i.ward, i.landmark, i.language
       FROM answered t JOIN op.alerts a ON a.id = t.alert_id JOIN op.incidents i ON i.id = a.incident_id
 $$;

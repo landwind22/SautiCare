@@ -3,6 +3,7 @@ package ivr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -10,6 +11,7 @@ import (
 	"uuid"
 
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
 )
 
 // menuRig is an answered call of one kind that says a menu: 1 acknowledges,
@@ -212,9 +214,9 @@ func TestARefusedHangUpOfASilentCallIsTriedAgain(t *testing.T) {
 	})
 }
 
-// A process that no longer leads cannot hear a key: it says nothing more and
-// ends the call, which the next leader does not know.
-func TestACallOfAnEndedTermIsHungUp(t *testing.T) {
+// A process that no longer leads leaves its calls to the next leader: it says
+// nothing more, and does not hang up on a person whom that leader serves.
+func TestAnOldLeaderLeavesItsCallsToTheNext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, cs := &alertARI{}, &coordStore{calls: []dispatch.CoordinatorCall{escalation(1)}, acked: map[uuid.UUID]int64{}}
 		cc, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
@@ -226,9 +228,101 @@ func TestACallOfAnEndedTermIsHungUp(t *testing.T) {
 		cc.Handle(term, Event{Type: EventStasisStart, ChannelID: "out-1", Args: a.args[0]})
 		cc.Handle(term, Event{Type: EventPlaybackFinished, ChannelID: "out-1", PlaybackID: "out-1-c1"})
 		end()
-		after(menuWait)
-		if n := len(a.played()); n != 1 || a.hangups("out-1") != 1 {
+		after(time.Hour)
+		if n := len(a.played()); n != 1 || a.hangups("out-1") != 0 {
 			t.Fatalf("plays %d hangups %d after the term ended", n, a.hangups("out-1"))
+		}
+	})
+}
+
+// A message longer than its time limit for one recording is heard to its end:
+// each recording that begins starts the wait again.
+func TestALongMessageIsNotCutOff(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		pb := r.ari.pbs[0]
+		r.calls.Handle(t.Context(), Event{Type: EventPlaybackStarted, ChannelID: r.ch, PlaybackID: pb})
+		for range 3 {
+			after(menuPromptMax)
+			r.calls.Handle(t.Context(), Event{Type: EventPlaybackContinuing, ChannelID: r.ch, PlaybackID: pb})
+		}
+		if n := len(r.ari.played()); n != 1 || len(r.ari.stopped) != 0 {
+			t.Fatalf("plays %d, stopped %v during the first hearing", n, r.ari.stopped)
+		}
+	})
+}
+
+// A recording that is missing: nobody heard what to press, so the call ends.
+func TestAMessageThatFailsEndsTheCall(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[0], PlaybackState: playbackFailed})
+		if r.ari.hangups(r.ch) != 1 {
+			t.Fatal("the call goes on without its message")
+		}
+	})
+}
+
+// Only one message is heard at a time: the one before is stopped, also when
+// the answer to its request was lost. Its late end is not the end of the next.
+func TestAMessageReplacesTheOneBefore(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.losePlay = true
+		r.press(t, "3")
+		r.ari.losePlay = false
+		after(menuWait) // Asterisk's answer was lost: the message is tried again
+		if want := r.ari.pbs[:2]; !slices.Equal(r.ari.stopped, want) || len(r.ari.pbs) != 3 {
+			t.Fatalf("stopped %v, want %v (played %v)", r.ari.stopped, want, r.ari.pbs)
+		}
+		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[1]})
+		after(menuWait)
+		if n := len(r.ari.pbs); n != 3 {
+			t.Fatalf("%d messages: the end of the one before was taken for the end of this one", n)
+		}
+	})
+}
+
+// Asterisk never takes the hang-up: Sauti stops asking.
+func TestARefusedHangUpIsNotTriedForEver(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.refuseHangup(r.ch, true)
+		after(10 * time.Minute)
+		r.ari.mu.Lock()
+		before := r.ari.requests
+		r.ari.mu.Unlock()
+		after(time.Hour)
+		r.ari.mu.Lock()
+		defer r.ari.mu.Unlock()
+		if r.ari.requests != before {
+			t.Fatalf("%d more requests", r.ari.requests-before)
+		}
+	})
+}
+
+// The incident ended while the call was open. Its key can never be recorded,
+// and the message is no longer true: it is not said again.
+func TestACallAboutAnIncidentThatIsOverEnds(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.refuse(fmt.Errorf("store: %w", incident.ErrIllegalTransition))
+		r.press(t, "1")
+		if n := len(r.ari.played()); n != 1 || r.ari.hangups(r.ch) != 1 || r.acked() != 0 {
+			t.Fatalf("plays %d hangups %d acknowledged %d", n, r.ari.hangups(r.ch), r.acked())
+		}
+	})
+}
+
+// The call has ended, and Sauti did not hear of it: its line is free at once.
+func TestACallThatIsGoneFreesItsLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, cs := &alertARI{gone: map[string]bool{}}, &coordStore{calls: []dispatch.CoordinatorCall{escalation(1), escalation(2)}, acked: map[uuid.UUID]int64{}}
+		cc, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = cc.RunOnce(t.Context())
+		cc.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "out-1", Args: a.args[0]})
+		a.gone["out-1"] = true
+		cc.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "out-1", Digit: "3"})
+		if n, _ := cc.RunOnce(t.Context()); n != 1 {
+			t.Fatal("the line is held by a call that is over")
 		}
 	})
 }

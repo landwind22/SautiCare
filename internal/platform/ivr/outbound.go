@@ -31,6 +31,8 @@ import (
 // its kind (its first application argument), every other event to all.
 type Outbound struct {
 	ARI         AlertARI
+	App         string // the outbound Stasis application
+	Log         *slog.Logger
 	Alerts      *AlertCalls
 	Forwards    *ForwardCalls
 	Coordinator *CoordinatorCalls
@@ -50,14 +52,78 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	}
 }
 
+// Adopt serves the answered calls that nobody serves: the last leader placed
+// them and has gone, or they were answered while the event stream was down.
+// Else the person would hear nothing, and their keys would do nothing. What
+// they have heard is not known, so the call begins again. A call that this
+// process serves is left as it is. The bridge has an Adopt of its own. ctx is
+// the term's: the calls' timers live as long. An error means that Adopt has to
+// run again.
+func (o Outbound) Adopt(ctx context.Context) error {
+	lister, ok := o.ARI.(interface {
+		ListChannels(ctx context.Context) ([]ari.Channel, error)
+	})
+	if !ok {
+		return nil
+	}
+	chans, err := bounded(ctx, hangupTimeout, lister.ListChannels)
+	if err != nil {
+		o.Log.Error("answered calls not looked for; trying again", "err", err)
+		return err
+	}
+	var all sync.WaitGroup // one slow call holds up no call of another kind
+	for _, ch := range chans {
+		if ch.App != o.App || !ch.Up || ch.Arg(0) == "bridge" || ch.Arg(0) == "bridge-leg" {
+			continue
+		}
+		all.Go(func() {
+			o.Handle(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args, Found: true})
+		})
+	}
+	all.Wait()
+	return nil
+}
+
+// Forget leaves the answered calls to the next leader, at the end of a term.
+// The lines of coordinator calls stay held until reconcile, in case that leader
+// is this process. The bridge has a Forget of its own, and desk calls end with
+// the term (HangUpAll).
+func (o Outbound) Forget() {
+	if o.Alerts != nil {
+		o.Alerts.forget()
+	}
+	if o.Forwards != nil {
+		o.Forwards.live.forget()
+	}
+	if o.Coordinator != nil {
+		o.Coordinator.live.forget()
+	}
+}
+
+// firstPlay is the number of the prompt before a call's first. A call that was
+// found may still play a prompt of the last leader's: the numbers must differ,
+// or the end of the one would be taken for the end of the other.
+func firstPlay(e Event) int {
+	if e.Found {
+		return int(time.Now().Unix())
+	}
+	return 0
+}
+
 // laneDepth is how many events one kind of call may have waiting before the
 // event stream itself waits for it.
 const laneDepth = 1024
 
+// keyGrace is how long after the end of a term a key that somebody pressed
+// before it may still take to be recorded.
+const keyGrace = 2 * time.Second
+
 // Lanes returns a Handle that gives each kind of call its own queue, so that a
 // slow database or Asterisk request for one kind (up to its own deadline)
 // never holds back another: a coordinator's key is heard while a bridge call is
-// being looked up. One kind's events stay in order. wait ends the lanes once
+// being looked up. One kind's events stay in order. Those still queued when the
+// term ends are the next leader's, except a key: the person who pressed it will
+// not press it again, and a health centre is called only once. wait ends the lanes once
 // the stream has: it returns when the event each is on is done.
 func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 	return lanesOf(ctx, o.route)
@@ -66,6 +132,8 @@ func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
 	lanes := map[outboundHandler]chan Event{}
 	var running sync.WaitGroup
+	keys, over := context.WithCancel(context.WithoutCancel(ctx))
+	context.AfterFunc(ctx, func() { time.AfterFunc(keyGrace, over) })
 	return func(e Event) {
 			for _, h := range route(e) {
 				lane := lanes[h]
@@ -74,7 +142,10 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					lanes[h] = lane
 					running.Go(func() {
 						for e := range lane {
-							if ctx.Err() == nil { // the next leader owns the calls from then on
+							switch {
+							case e.Type == EventDTMF:
+								h.Handle(keys, e)
+							case ctx.Err() == nil:
 								h.Handle(ctx, e)
 							}
 						}
@@ -87,6 +158,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 				close(lane)
 			}
 			running.Wait()
+			over()
 		}
 }
 
@@ -288,7 +360,7 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 		return
 	}
 	facility := e.Args[2]
-	f.live.start(ctx, e.ChannelID, &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
+	f.live.start(ctx, e, &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
 		menu: func(context.Context) []string { return f.sounds(facts) },
 		acknowledge: func(c context.Context) error {
 			_, err := f.c.Store.AcknowledgeForward(c, inc, facility)
@@ -589,8 +661,11 @@ func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
 		k.busy[e.ChannelID] = time.Time{}
 		k.mu.Unlock()
 	}
+	if e.Found { // the round of its two tiers was the last leader's
+		k.addLeg(k.beginRound(inc, seq), e.ChannelID)
+	}
 	pairs, reference := pairsOf(e.Args[3]), incident.Reference(e.Args[4])
-	k.live.start(ctx, e.ChannelID, &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
+	k.live.start(ctx, e, &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
 		menu:         k.menu(inc, reference, pairs),
 		acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
 		acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }})

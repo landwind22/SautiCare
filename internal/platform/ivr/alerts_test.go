@@ -42,6 +42,33 @@ type alertARI struct {
 	requests    int   // every Play and Hangup request, refused or not
 	aborted     int   // slow plays that returned because their context ended
 	existsErr   error // ChannelExists fails
+	channels    []ari.Channel
+	failList    int           // how many requests for the live channels fail first
+	took        time.Duration // how long Asterisk takes to answer Answer and Play
+	losePlay    bool          // Asterisk plays, but its answer is lost
+}
+
+func (a *alertARI) ListChannels(context.Context) ([]ari.Channel, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.failList > 0 {
+		a.failList--
+		return nil, errors.New("ari: no answer")
+	}
+	return slices.Clone(a.channels), nil
+}
+
+// request is an HTTP request of the length took.
+func (a *alertARI) request(ctx context.Context) error {
+	if a.took == 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(a.took):
+		return nil
+	}
 }
 
 func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
@@ -71,7 +98,10 @@ func (a *alertARI) ChannelExists(_ context.Context, ch string) (bool, error) {
 	}
 	return !a.gone[ch], nil
 }
-func (a *alertARI) Answer(_ context.Context, ch string) error {
+func (a *alertARI) Answer(ctx context.Context, ch string) error {
+	if err := a.request(ctx); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answered = append(a.answered, ch)
@@ -80,7 +110,12 @@ func (a *alertARI) Answer(_ context.Context, ch string) error {
 	}
 	return nil
 }
-func (a *alertARI) Play(ctx context.Context, _, pb string, sounds []string) error {
+func (a *alertARI) Play(ctx context.Context, ch, pb string, sounds []string) error {
+	if a.took > 0 {
+		if err := a.request(ctx); err != nil {
+			return err
+		}
+	}
 	a.mu.Lock()
 	a.requests++
 	slow := a.slowPlay != nil && a.slowPlay(sounds)
@@ -94,6 +129,9 @@ func (a *alertARI) Play(ctx context.Context, _, pb string, sounds []string) erro
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.gone[ch] {
+		return ari.ErrNotInStasis
+	}
 	if a.failPlay {
 		return errors.New("playback refused")
 	}
@@ -102,6 +140,9 @@ func (a *alertARI) Play(ctx context.Context, _, pb string, sounds []string) erro
 	}
 	a.plays = append(a.plays, sounds)
 	a.pbs = append(a.pbs, pb)
+	if a.losePlay {
+		return context.DeadlineExceeded
+	}
 	return nil
 }
 
@@ -156,9 +197,10 @@ type alertStore struct {
 	accept   dispatch.AcceptResult
 	accepted int
 	declined map[uuid.UUID]string
-	outcome  string // DeclineAlert's answer (default declined)
-	failSave error  // AcceptAlert and DeclineAlert fail (the store is down)
-	hangSave bool   // AcceptAlert waits until its context ends (the store hangs)
+	outcome  string        // DeclineAlert's answer (default declined)
+	took     time.Duration // how long VoiceAttemptAnswered and AcceptAlert take
+	failSave error         // AcceptAlert and DeclineAlert fail (the store is down)
+	hangSave bool          // AcceptAlert waits until its context ends (the store hangs)
 }
 
 func (s *alertStore) DueVoiceAlerts(context.Context, time.Duration, int) ([]dispatch.VoiceAlert, error) {
@@ -190,6 +232,7 @@ func (s *alertStore) ResponderPhone(_ context.Context, id uuid.UUID) (incident.S
 		AAD: crypto.AAD{Store: "operational", Table: "responders", Column: "phone", RowID: id.String()}}, nil
 }
 func (s *alertStore) VoiceAttemptAnswered(_ context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error) {
+	time.Sleep(s.took)
 	s.answered = append(s.answered, attempt)
 	return s.alert, nil
 }
@@ -201,6 +244,7 @@ func (s *alertStore) AcceptAlert(ctx context.Context, _, _ uuid.UUID) (dispatch.
 		<-ctx.Done()
 		return dispatch.AcceptOutcome{}, ctx.Err()
 	}
+	time.Sleep(s.took)
 	s.accepted++
 	return dispatch.AcceptOutcome{Result: s.accept}, nil
 }
@@ -465,7 +509,7 @@ func TestTheLeaderTermEndStopsTheAlertTimers(t *testing.T) {
 		c, a, st := alertRig(t, false)
 		ch := answer(t, c, a, st)
 		a.finish(t, c, ch) // the menu heard: the no-input time runs
-		c.DisarmAll()
+		c.forget()
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if p := a.played(); len(p) != 1 || a.hangups(ch) != 0 {
@@ -736,4 +780,57 @@ func TestAnAlertCallThatCannotBeAnsweredStillSaysTheAlert(t *testing.T) {
 	if p := a.played(); len(p) != 1 || !slices.Contains(p[0], "sauti/en/alert-options") {
 		t.Fatalf("plays %v", p)
 	}
+}
+
+// A slow database takes nothing from what the responder hears: an answer that
+// it records just in time is still said, and so is the alert itself.
+func TestASlowDatabaseDoesNotCutTheWordsOfAnAlertCall(t *testing.T) {
+	const slow, asterisk = 2900 * time.Millisecond, 200 * time.Millisecond
+	for name, settled := range map[string]dispatch.AcceptResult{"live": "", "taken": dispatch.AlreadyTaken} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, a, st := alertRig(t, false)
+				st.alert.Settled, st.took, a.took = settled, slow, asterisk
+				began := time.Now()
+				ch := answer(t, c, a, st)
+				if n := len(a.played()); n != 1 || time.Since(began) > 4*time.Second || a.hangups(ch) != 0 {
+					t.Fatalf("%d prompts and %d hang-ups after %s", n, a.hangups(ch), time.Since(began))
+				}
+				if settled != "" {
+					return
+				}
+				c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+				if p := a.played(); st.accepted != 1 || len(p) != 2 || p[1][0] != "sauti/en/alert-accepted" || a.hangups(ch) != 0 {
+					t.Fatalf("accepted %d, heard %v, hung up %d", st.accepted, p, a.hangups(ch))
+				}
+			})
+		})
+	}
+}
+
+// The responder accepts by code while the call is open, and then presses 2.
+// They are assigned, so they do not hear that nobody needs them.
+func TestDecliningAfterAnAcceptanceSaysItIsAccepted(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	ch := answer(t, c, a, st)
+	st.outcome = dispatch.OutcomeAccepted
+	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+	if p := a.played()[1]; p[0] != "sauti/en/alert-accepted" {
+		t.Fatalf("heard %v", p)
+	}
+}
+
+// Asterisk plays the alert, but its answer is lost: the prompt is stopped before
+// the alert is said again, and a key still counts.
+func TestALostAnswerToAnAlertPromptIsNotSaidTwice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, false)
+		a.losePlay = true
+		ch := answer(t, c, a, st)
+		a.losePlay = false
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if !slices.Equal(a.stopped, a.pbs[:1]) || st.accepted != 1 {
+			t.Fatalf("stopped %v of %v, accepted %d", a.stopped, a.pbs, st.accepted)
+		}
+	})
 }

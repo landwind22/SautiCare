@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/ari"
 )
 
@@ -60,11 +61,19 @@ type menuCalls struct {
 	calls map[string]*menuCall
 }
 
-// start answers a call and says its menu.
-func (m *menuCalls) start(ctx context.Context, ch string, st *menuCall) {
+// start answers a call and says its menu. A call that is already served is
+// left alone: Adopt may find it before its event comes.
+func (m *menuCalls) start(ctx context.Context, e Event, st *menuCall) {
 	m.run.Lock()
 	defer m.run.Unlock()
-	st.until = time.Now().Add(m.limit)
+	ch := e.ChannelID
+	if m.call(ch) != nil {
+		return
+	}
+	if e.Found {
+		m.log.Warn(m.kind+" call found with nobody serving it; it begins again", "incident", st.incident)
+	}
+	st.until, st.plays = time.Now().Add(m.limit), firstPlay(e)
 	m.mu.Lock()
 	m.calls[ch] = st
 	m.mu.Unlock()
@@ -129,20 +138,28 @@ func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit stri
 			}
 			return
 		}
+		if errors.Is(err, incident.ErrIllegalTransition) {
+			// Sauti has ended the incident during the call: the key can never be
+			// recorded, and what the call says is no longer true.
+			m.log.Info(m.kind+" call acknowledged an incident that is over", "incident", st.incident)
+			st.done = true
+			m.hangUp(ctx, ch, st)
+			return
+		}
 		m.log.Error(m.kind+" acknowledgement failed", "incident", st.incident, "err", err)
 	}
 	m.say(ctx, ch, st, st.menu(ctx))
 }
 
 // silent runs when nobody has pressed a key the call offers. A process that no
-// longer leads only hangs up: it cannot hear a key any more.
+// longer leads does nothing: the next leader serves the call (Outbound.Adopt).
 func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int) {
 	m.run.Lock()
 	defer m.run.Unlock()
-	if m.call(ch) != st || st.timerGen != gen {
+	if m.call(ch) != st || st.timerGen != gen || ctx.Err() != nil {
 		return
 	}
-	if st.done || st.replays == menuReplays || ctx.Err() != nil || !time.Now().Before(st.until) {
+	if st.done || st.replays == menuReplays || !time.Now().Before(st.until) {
 		if m.hangUp(ctx, ch, st) && !st.done {
 			m.log.Warn(m.kind+" call hung up after no input", "incident", st.incident)
 		}
@@ -161,7 +178,12 @@ func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []s
 	cut(op, m.ari, &st.current)
 	st.plays++
 	pb := fmt.Sprintf("%s-%s%d", ch, m.tag, st.plays)
+	st.current = pb // whatever Play says: its answer may be lost, and the prompt still plays
 	if err := m.ari.Play(op, ch, pb, sounds); err != nil {
+		if errors.Is(err, ari.ErrNotInStasis) {
+			m.release(ch) // the call is over, and its end was missed
+			return
+		}
 		m.log.Error(m.kind+" call prompt not played", "incident", st.incident, "err", err)
 		if st.done {
 			m.hangUp(ctx, ch, st)
@@ -170,7 +192,6 @@ func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []s
 		m.wait(ctx, ch, st, menuWait) // no end event will come
 		return
 	}
-	st.current = pb
 	m.wait(ctx, ch, st, menuPromptMax+menuWait) // in case the end event is lost
 }
 
@@ -188,8 +209,7 @@ func (m *menuCalls) arm(ctx context.Context, ch string, st *menuCall, d time.Dur
 	st.timer = time.AfterFunc(d, func() { m.silent(ctx, ch, st, gen) })
 }
 
-// hangUp ends a call, even after the term: only this process knows it. The
-// line is free once Asterisk has taken the hang-up (reported), because the
+// hangUp ends a call. The line is free once Asterisk has taken the hang-up (reported), because the
 // StasisEnd may never reach this process. A refused hang-up is tried again for
 // hangupGiveUp; then the line stays held until the call's end or the next
 // reconcile.
@@ -214,6 +234,20 @@ func (m *menuCalls) call(ch string) *menuCall {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.calls[ch]
+}
+
+// forget leaves every call to the next leader, which finds them in Asterisk.
+func (m *menuCalls) forget() {
+	m.run.Lock()
+	defer m.run.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, st := range m.calls {
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+	}
+	clear(m.calls)
 }
 
 // release forgets a call that is over. Its timer then finds nothing to do.

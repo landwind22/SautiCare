@@ -59,6 +59,9 @@ type Event struct {
 	// PlaybackFailed when Asterisk could not play it (a missing recording).
 	PlaybackState string
 	Args          []string // StasisStart: the application arguments of an originated call
+	// Found marks a StasisStart that did not come from Asterisk: the call was
+	// found already answered, with nobody serving it.
+	Found bool
 }
 
 // PlaybackFailed is the state of a playback Asterisk could not play.
@@ -356,16 +359,23 @@ func (c *Client) ChannelExists(ctx context.Context, channelID string) (bool, err
 }
 
 // Channel is a live channel and the Stasis application it is parked in (""
-// when it is not in one). Arg is the first argument that the dialplan gave
-// the application ("" for none).
+// when it is not in one), with the arguments that the application was given.
 type Channel struct {
-	ID, App, Arg string
-	For          string // the second argument: the bridge call that a bridge leg belongs to
-	Up           bool   // answered
+	ID, App string
+	Args    []string
+	Up      bool // answered
 }
 
-// ListChannels lists the live channels (GET /ari/channels). App, Arg and For
-// are read from the channel's dialplan location: the arguments of Stasis().
+// Arg is argument i, or "" if there is none.
+func (c Channel) Arg(i int) string {
+	if i < len(c.Args) {
+		return c.Args[i]
+	}
+	return ""
+}
+
+// ListChannels lists the live channels (GET /ari/channels). App and Args are
+// read from the channel's dialplan location: the arguments of Stasis().
 func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 	body, err := c.doBodyUpTo(ctx, http.MethodGet, "/ari/channels", nil, maxListBody)
 	if err != nil {
@@ -389,10 +399,8 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 		}
 		ch := Channel{ID: r.ID, Up: r.State == "Up"}
 		if strings.EqualFold(r.Dialplan.AppName, "Stasis") {
-			var args string
-			ch.App, args, _ = strings.Cut(r.Dialplan.AppData, ",")
-			ch.Arg, args, _ = strings.Cut(args, ",")
-			ch.For, _, _ = strings.Cut(args, ",")
+			parts := strings.Split(r.Dialplan.AppData, ",")
+			ch.App, ch.Args = parts[0], parts[1:]
 		}
 		out = append(out, ch)
 	}

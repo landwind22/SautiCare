@@ -41,8 +41,8 @@ type BridgeStore interface {
 	CallerContact(ctx context.Context, incidentID uuid.UUID) (incident.SealedContact, bool, error)
 	ResponderPhone(ctx context.Context, responderID uuid.UUID) (incident.SealedContact, error)
 	BeginBridgeCall(ctx context.Context, incidentID uuid.UUID, initiatedBy string) (uuid.UUID, error)
-	// BridgeCallIncident is the open incident that a bridge call belongs to.
-	BridgeCallIncident(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error)
+	// BridgeCallLeft is a bridge call that an earlier leader placed.
+	BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error)
 	BridgeCallAnswered(ctx context.Context, id uuid.UUID) error
 	FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error
 	// OpenIncidentForCaller finds the newest open incident reported from a
@@ -184,6 +184,9 @@ func NewBridge(c BridgeConfig) (*Bridge, error) {
 func (b *Bridge) Handle(ctx context.Context, e Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if ctx.Err() != nil {
+		return // the term has ended: the next leader owns the calls (Forget)
+	}
 	if b.left != nil && (e.Type == EventStasisEnd || e.Type == EventHangupRequest || e.Type == EventChannelDestroyed) {
 		b.left[e.ChannelID] = true
 	}
@@ -191,7 +194,9 @@ func (b *Bridge) Handle(ctx context.Context, e Event) {
 	case EventStasisStart:
 		switch {
 		case len(e.Args) == 1 && e.Args[0] == "bridge":
-			b.start(ctx, e)
+			if b.calls[e.ChannelID] == nil { // Adopt may have found the call before its event came
+				b.start(ctx, e)
+			}
 		case len(e.Args) == 2 && e.Args[0] == "bridge-leg":
 			b.legAnswered(ctx, e)
 		default:
@@ -507,8 +512,9 @@ func (b *Bridge) disarm(st *bridgeCall) {
 }
 
 // noInput ends a wait that ran out: a choice heard no key it offers (a
-// silent try: asked again, or a coordinator after choiceTries), or a closing
-// prompt's end never arrived (the call is hung up all the same).
+// silent try: asked again, or a coordinator after choiceTries), a closing
+// prompt's end never arrived (the call is hung up all the same), or something
+// that Asterisk refused is tried again.
 func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -521,6 +527,8 @@ func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 		b.toCoordinator(ctx, st)
 	case st.hangupOn != "":
 		_ = b.hangup(ctx, st.inbound)
+	case !st.done && st.answered:
+		b.quiet(ctx, st)
 	case !st.done && st.choosing != "":
 		octx, cancel := b.op(ctx)
 		defer cancel()
@@ -627,7 +635,7 @@ func (b *Bridge) legAnswered(ctx context.Context, e Event) {
 	if st.timer != nil {
 		st.timer.Stop()
 	}
-	_ = b.cut(ctx, st)
+	b.quiet(ctx, st)
 	octx, cancel := b.op(ctx)
 	defer cancel()
 	if err := b.c.ARI.AddToBridge(octx, st.bridgeID, e.ChannelID); err != nil {
@@ -719,17 +727,23 @@ func (b *Bridge) noOneAnswered(ctx context.Context, st *bridgeCall) {
 // fails (ADR-0029 rule 3). A failed escalation is logged; the transfer goes
 // ahead.
 func (b *Bridge) unanswered(ctx context.Context, st *bridgeCall, id uuid.UUID) {
-	b.escalate(ctx, st, id)
+	_ = b.escalate(ctx, st, id)
 	b.toCoordinator(ctx, st)
 }
 
 // escalate records, once per call, that its caller reached nobody.
-func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) {
-	if _, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, "bridge:"+st.inbound, 0)
-	}); err != nil {
+func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) error {
+	scope := st.inbound
+	if scope == "" {
+		scope = st.id.String() // the caller has gone
+	}
+	_, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (struct{}, error) {
+		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, "bridge:"+scope, 0)
+	})
+	if err != nil {
 		b.c.Log.Error("bridge escalation not recorded", "incident", id, "err", err)
 	}
+	return err
 }
 
 // fail ends a bridge call that could not be placed: a coordinator takes the
@@ -773,7 +787,7 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		if st.stranded++; st.stranded >= handOverTries {
 			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
 			if st.stranded == handOverTries && st.incident != (uuid.UUID{}) {
-				b.escalate(ctx, st, st.incident)
+				_ = b.escalate(ctx, st, st.incident)
 			}
 			if b.hangUpStranded(ctx, st) {
 				return
@@ -852,6 +866,7 @@ func (b *Bridge) AdoptLost(ctx context.Context) error {
 // are already talking are left to talk; their call is logged and torn down as
 // usual when one of them hangs up. A party who answered Sauti's call while
 // nobody listened is joined to it if it is still open here, and hung up if not.
+// An error means that Adopt has to run again.
 func (b *Bridge) Adopt(ctx context.Context) error {
 	b.mu.Lock()
 	b.left = map[string]bool{}
@@ -867,6 +882,9 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 	defer b.mu.Unlock()
 	left := b.left
 	b.left = nil
+	if err == nil {
+		err = ctx.Err() // the term has ended meanwhile: the next leader owns the calls
+	}
 	if err != nil {
 		return err // who is talking is unknown: cut nobody off
 	}
@@ -875,8 +893,9 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 	for id, members := range bridges {
 		bridges[id] = slices.DeleteFunc(members, func(ch string) bool { return left[ch] })
 	}
+	var unrecorded error
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge" || b.calls[ch.ID] != nil {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge" || b.calls[ch.ID] != nil {
 			continue
 		}
 		st := &bridgeCall{inbound: ch.ID, lang: b.c.Language, current: lookingUp(ch.ID)}
@@ -893,55 +912,61 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		}
 		if st.answered {
 			b.byID[st.id], b.calls[st.leg] = st, st
-			_ = b.cut(ctx, st)   // the last leader may have ended before it stopped the ringing
+			b.quiet(ctx, st)     // the last leader may have ended before it stopped the ringing
 			b.logAnswer(ctx, st) // or logged the answer
 			b.c.Log.Info("bridge call taken over; both parties are talking", "bridge_call", st.id)
 			continue
 		}
 		b.c.Log.Warn("bridge call found with nobody serving it; to a coordinator", "channel", ch.ID)
-		b.teardown(ctx, st, dispatch.BridgeFailed)
-		if id, ok := b.incidentOf(ctx, st); ok {
-			st.incident = id
-			b.unanswered(ctx, st, id)
-			continue
+		if st.id != (uuid.UUID{}) { // else the caller was still being asked something: no call was placed
+			unrecorded = errors.Join(unrecorded, b.recordLeft(ctx, st))
+			delete(bridges, st.bridgeID)
 		}
-		b.toCoordinator(ctx, st)
+		b.toCoordinator(ctx, st) // whether or not it could be recorded
 	}
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
 			continue
 		}
-		id, err := uuid.Parse(ch.For)
+		id, err := uuid.Parse(ch.Arg(1))
 		if st := b.byID[id]; err == nil && st != nil && !st.done {
-			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: []string{ch.Arg, ch.For}})
+			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: ch.Args})
 			continue
 		}
 		b.c.Log.Warn("answered party found with nobody to talk to; hung up", "channel", ch.ID)
-		if members, open := bridges[bridgePrefix+ch.For]; err == nil && open && slices.Equal(members, []string{ch.ID}) {
-			b.teardown(ctx, &bridgeCall{id: id, bridgeID: bridgePrefix + ch.For}, dispatch.BridgeFailed)
-		}
 		_ = b.hangup(ctx, ch.ID)
 	}
-	return nil
+	// A bridge that nobody serves and no caller waits in: they have gone, or
+	// were handed over before their incident could be escalated.
+	for bridgeID := range bridges {
+		name, ours := strings.CutPrefix(bridgeID, bridgePrefix)
+		if id, err := uuid.Parse(name); ours && err == nil && b.byID[id] == nil {
+			unrecorded = errors.Join(unrecorded, b.recordLeft(ctx, &bridgeCall{id: id, bridgeID: bridgeID}))
+		}
+	}
+	return unrecorded
 }
 
-// incidentOf is the open incident of a call that an earlier leader placed.
-func (b *Bridge) incidentOf(ctx context.Context, st *bridgeCall) (uuid.UUID, bool) {
-	if st.id == (uuid.UUID{}) {
-		return uuid.UUID{}, false // still being asked something: no call was placed
-	}
-	type found struct {
-		id uuid.UUID
-		ok bool
-	}
-	f, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (found, error) {
-		id, ok, err := b.c.Store.BridgeCallIncident(c, st.id)
-		return found{id, ok}, err
+// recordLeft escalates the incident of a call that an earlier leader placed,
+// then logs the call's end and destroys its bridge. The bridge comes last: its
+// name is all that leads the next try, or the next leader, to the incident.
+func (b *Bridge) recordLeft(ctx context.Context, st *bridgeCall) error {
+	left, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (dispatch.BridgeCallLeft, error) {
+		return b.c.Store.BridgeCallLeft(c, st.id)
 	})
 	if err != nil {
-		b.c.Log.Error("incident of a bridge call not read; not escalated", "bridge_call", st.id, "err", err)
+		b.c.Log.Error("incident of a bridge call not read; not escalated yet", "bridge_call", st.id, "err", err)
+		return err
 	}
-	return f.id, f.ok && err == nil
+	// A caller who is not there any more may have talked, or been told already.
+	if left.Incident != (uuid.UUID{}) && (st.inbound != "" || left.Waiting) {
+		st.incident = left.Incident
+		if err := b.escalate(ctx, st, left.Incident); err != nil {
+			return err
+		}
+	}
+	b.teardown(ctx, st, dispatch.BridgeFailed)
+	return nil
 }
 
 // teardown logs the result and destroys the bridge, each in a time of its
@@ -1001,11 +1026,8 @@ func (b *Bridge) playAs(ctx context.Context, st *bridgeCall, pb string, media ..
 	if err := b.cut(octx, st); err != nil {
 		return err
 	}
-	if err := b.c.ARI.Play(octx, st.inbound, pb, media); err != nil {
-		return err
-	}
-	st.current = pb
-	return nil
+	st.current = pb // whatever Play says: its answer may be lost, and the tone still plays
+	return b.c.ARI.Play(octx, st.inbound, pb, media)
 }
 
 // cut stops what the calling party hears. A ringing tone that plays on would
@@ -1020,6 +1042,17 @@ func (b *Bridge) cut(ctx context.Context, st *bridgeCall) error {
 	}
 	st.current = ""
 	return nil
+}
+
+// quiet stops the ringing of a call whose other party has answered. It is
+// tried until it stops: the two would have to talk over it.
+func (b *Bridge) quiet(ctx context.Context, st *bridgeCall) {
+	octx, cancel := b.op(ctx)
+	defer cancel()
+	if err := b.cut(octx, st); err != nil {
+		b.c.Log.Warn("ringing tone not stopped; trying again", "bridge_call", st.id, "err", err)
+		b.arm(ctx, st, readoptAfter)
+	}
 }
 
 func (b *Bridge) hangup(ctx context.Context, ch string) error {
