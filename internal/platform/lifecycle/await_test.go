@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -19,14 +20,16 @@ func TestAwaitStopsThenWaitsForEveryLoop(t *testing.T) {
 	for name, tc := range map[string]struct {
 		end  func(stop context.CancelFunc, failed, loop chan error)
 		want error
+		late error // what the loop gives when it is cancelled, if not that
 	}{
-		"signal":                   {func(stop context.CancelFunc, _, _ chan error) { stop() }, nil},
-		"listener fails":           {func(_ context.CancelFunc, failed, _ chan error) { failed <- listen }, listen},
-		"listener closed":          {func(_ context.CancelFunc, failed, _ chan error) { failed <- http.ErrServerClosed }, nil},
-		"a loop ends by itself":    {func(_ context.CancelFunc, _, loop chan error) { loop <- nil }, nil},
-		"a loop fails":             {func(_ context.CancelFunc, _, loop chan error) { loop <- poison }, poison},
-		"a listener, then a loop":  {func(_ context.CancelFunc, failed, loop chan error) { failed <- listen; loop <- poison }, listen},
-		"a cancelled loop is fine": {func(_ context.CancelFunc, _, loop chan error) { loop <- context.Canceled }, nil},
+		"signal":                   {end: func(stop context.CancelFunc, _, _ chan error) { stop() }},
+		"listener fails":           {end: func(_ context.CancelFunc, failed, _ chan error) { failed <- listen }, want: listen},
+		"listener closed":          {end: func(_ context.CancelFunc, failed, _ chan error) { failed <- http.ErrServerClosed }},
+		"a loop ends by itself":    {end: func(_ context.CancelFunc, _, loop chan error) { loop <- nil }},
+		"a loop fails":             {end: func(_ context.CancelFunc, _, loop chan error) { loop <- poison }, want: poison},
+		"a listener, then a loop":  {end: func(_ context.CancelFunc, failed, _ chan error) { failed <- listen }, want: listen, late: poison},
+		"a signal, then a loop":    {end: func(stop context.CancelFunc, _, _ chan error) { stop() }, want: poison, late: poison},
+		"a cancelled loop is fine": {end: func(_ context.CancelFunc, _, loop chan error) { loop <- context.Canceled }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -45,7 +48,7 @@ func TestAwaitStopsThenWaitsForEveryLoop(t *testing.T) {
 						l <- ctx.Err()
 					}()
 				}
-				go func() { <-ctx.Done(); own <- ctx.Err() }()
+				go func() { <-ctx.Done(); own <- cmp.Or(tc.late, ctx.Err()) }()
 				time.Sleep(time.Minute)
 				tc.end(stop, failed, own)
 				if err := Await(ctx, stop, failed, leaders...); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
