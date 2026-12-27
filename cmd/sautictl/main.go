@@ -435,7 +435,11 @@ func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		defer func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second) // a database that stops answering must not hold the command
+			defer cancel()
+			_ = tx.Rollback(rctx)
+		}()
 		store, done = tx, "dry run, nothing written: would load"
 	}
 	loaded, err := opstore.LoadGazetteer(ctx, store, f, raw)

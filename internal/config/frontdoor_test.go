@@ -50,10 +50,10 @@ func TestAPlaceholderNumberThatNoTextNamesBlocksProduction(t *testing.T) {
 	}
 }
 
-// Two or three emergency numbers with a slash between them are no phone number.
+// Emergency numbers with a slash between them are no phone number.
 func TestEmergencyNumbersMayBeWrittenIntoAText(t *testing.T) {
-	for text, ok := range map[string]bool{"Call 999 / 112": true, "Call 999/112/911 now": true, "Call 999 or 112": true,
-		"Call 999 / 112 / 0800 100 200": false, "Call 0800/100/200": false} {
+	for text, ok := range map[string]bool{"Call 999 / 112": true, "Call 999/112/912 now": true, "Call 999 or 112": true,
+		"Call 999 / 112 / 0800 100 200": false, "Call 0800/100/200": false, "Call +256/800/100/200": false} {
 		fs := minimalFS()
 		fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {en: \"" + text + "\", lg: \"Kuba {number}\"}\n")}
 		if _, err := Load(fs); (err == nil) != ok {
