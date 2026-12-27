@@ -230,7 +230,12 @@ func TestACallerCutOffAtTheLastQuestionRingsBack(t *testing.T) {
 		later     time.Duration
 		incidents int
 		rings     int
-	}{"at once": {0, 1, 0}, "after nine minutes": {9 * time.Minute, 1, 0}, "after eleven minutes": {11 * time.Minute, 2, 1}} {
+		hears     string // the last question needs no key: the call shows the number to call back
+	}{
+		"at once":              {0, 1, 0, "sauti/en/complete"},
+		"after nine minutes":   {9 * time.Minute, 1, 0, "sauti/en/complete"},
+		"after eleven minutes": {11 * time.Minute, 2, 1, "sauti/language"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newIntakeRig(t)
 			walk(t, r.ussd.Dial("+256772123456"), "", "1", "1", "4", "3", "2", "1", "1")
@@ -244,7 +249,10 @@ func TestACallerCutOffAtTheLastQuestionRingsBack(t *testing.T) {
 			}
 			fake := startIVR(t, r)
 			fake.StartCall("chan-1", "+256772123456")
-			waitFor(t, "a question", func() bool { return len(fake.Plays("chan-1")) > 0 })
+			waitFor(t, "a prompt", func() bool { return len(fake.Plays("chan-1")) > 0 })
+			if got := fake.Plays("chan-1")[0]; got[0] != tc.hears {
+				t.Errorf("hears %v, want %s", got, tc.hears)
+			}
 			rings := func() (n int) {
 				if err := owner.QueryRow(ctx, `SELECT count(*) FROM op.incident_events WHERE incident_id = $1
 					AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, first.ID).Scan(&n); err != nil {

@@ -260,4 +260,25 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, r.incident).Scan(&n); err != nil || n-escalations != 3 {
 		t.Fatalf("escalations %d %v, want %d, one per bridge call and one in the window", n, err, escalations+3)
 	}
+	// Of two reports the newer one counts, also after Sauti escalated the older.
+	p := openParams(t)
+	p.PhoneMAC = caller[0]
+	newer, err := r.intake.OpenIncident(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, "bridge:in-3", 0); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != newer.IncidentID {
+		t.Errorf("found %+v %v, want the newer report %v", o, err, newer.IncidentID)
+	}
+	// Until the caller goes back to the older one.
+	if _, err := r.intake.ResumeSession(ctx, incident.ResumeParams{IncidentID: r.incident, Channel: p.Channel, SessionID: uuid.NewV7(),
+		ProviderSessionID: "again", IdemKey: "resume:again", Phone: p.Phone, PhoneMAC: p.PhoneMAC}); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != r.incident {
+		t.Errorf("found %+v %v, want the report the caller went back to, %v", o, err, r.incident)
+	}
 }
