@@ -167,14 +167,24 @@ func TestControlChangesAreLogged(t *testing.T) {
 	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "")
 	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
 	do("claim", err)
-	for range 2 { // the second acknowledgement changes nothing
+	for range 2 { // each one is somebody's act
 		do("acknowledge", r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, calls[0].Seq))
 	}
 	_, err = owner.Exec(ctx, "INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00'); DELETE FROM op.config_versions WHERE kind = 'test'")
 	do("config", err)
-	_, err = owner.Exec(ctx, "UPDATE op.bridge_calls SET result = 'failed'; UPDATE op.coordinator_calls SET acked_seq = 0")
+	_, err = owner.Exec(ctx, `UPDATE op.coordinator_calls SET calls = calls;
+		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
+		UPDATE op.coordinator_calls SET last_call_at = NULL;
+		UPDATE op.coordinator_calls SET calls = 7`)
 	do("a hand in the calls", err)
-	for _, sql := range []string{"DELETE FROM op.bridge_calls", "DELETE FROM op.coordinator_calls"} {
+	left, err := r.ivr.BeginBridgeCall(ctx, r.incident, dispatch.BridgeByCaller)
+	do("bridge", err)
+	do("answered", r.ivr.BridgeCallAnswered(ctx, left))
+	for _, sql := range []string{"DELETE FROM op.bridge_calls", "DELETE FROM op.coordinator_calls",
+		"UPDATE op.bridge_calls SET result = 'failed' WHERE ended_at IS NOT NULL",
+		"UPDATE op.bridge_calls SET answered_at = now() WHERE ended_at IS NULL", "UPDATE op.bridge_calls SET started_at = now() WHERE ended_at IS NULL",
+		"UPDATE op.bridge_calls SET initiated_by = 'transporter' WHERE ended_at IS NULL", "UPDATE op.bridge_calls SET incident_id = uuidv7()",
+		"UPDATE op.coordinator_calls SET incident_id = uuidv7()", "UPDATE op.availability SET responder_id = uuidv7()", "UPDATE op.responders SET id = uuidv7()"} {
 		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
 			t.Errorf("%s: %v, want SA403", sql, err)
 		}
@@ -194,10 +204,14 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`bridge.call_ended {"by": "op_ivr", "party": "vht", "result": "connected"} about an incident`,
 		`coordinator.call_started {"by": "op_ivr", "seq": *} about an incident`,
 		`coordinator.acknowledged {"by": "op_ivr", "seq": *} about an incident`,
+		`coordinator.acknowledged {"by": "op_ivr", "seq": *} about an incident`,
 		`config.published {"by": "op_owner", "kind": "test", "version": "v1"}`,
 		`config.withdrawn {"by": "op_owner", "kind": "test", "version": "v1"}`,
-		`bridge.call_ended {"by": "op_owner", "party": "vht", "result": "failed"} about an incident`,
+		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.acknowledged {"by": "op_owner", "seq": 0} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
+		`bridge.call_started {"by": "op_ivr", "party": "caller"} about an incident`,
 	}
 	for i := range max(len(got), len(want)) {
 		if i >= len(got) || i >= len(want) || !regexp.MustCompile("^"+strings.ReplaceAll(regexp.QuoteMeta(want[i]), `\*`, ".*")+"$").MatchString(got[i]) {

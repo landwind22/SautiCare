@@ -113,7 +113,7 @@ $$;
 CREATE TRIGGER log_start AFTER INSERT ON op.bridge_calls
     FOR EACH ROW EXECUTE FUNCTION op.log_bridge_call();
 CREATE TRIGGER log_end AFTER UPDATE ON op.bridge_calls
-    FOR EACH ROW WHEN ((OLD.ended_at, OLD.result) IS DISTINCT FROM (NEW.ended_at, NEW.result)) EXECUTE FUNCTION op.log_bridge_call();
+    FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL) EXECUTE FUNCTION op.log_bridge_call();
 
 --    A coordinator's line: each time Sauti set out to ring it, about which
 --    escalations (up to "seq"), and each acknowledgement. It is not known here
@@ -122,18 +122,26 @@ CREATE FUNCTION op.log_coordinator_call() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
 AS $$
+DECLARE -- OLD is null on an insert
+    v_rung  boolean := NEW.last_call_at IS NOT NULL AND NEW.last_call_at IS DISTINCT FROM OLD.last_call_at;
+    v_acked boolean := (NEW.acked_seq, NEW.acknowledged_at) IS DISTINCT FROM (coalesce(OLD.acked_seq, 0), OLD.acknowledged_at);
 BEGIN
-    IF NEW.last_call_at IS NOT NULL AND NEW.last_call_at IS DISTINCT FROM OLD.last_call_at THEN -- OLD is null on an insert
+    IF v_rung THEN
         PERFORM op.log_change('coordinator.call_started', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
     END IF;
-    IF NEW.acked_seq <> coalesce(OLD.acked_seq, 0) THEN -- lower too: somebody took it back at a terminal
+    IF v_acked THEN
         PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq));
+    END IF;
+    IF NOT v_rung AND NOT v_acked THEN -- no function of Sauti does this: somebody at a terminal
+        PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
     END IF;
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER log_change AFTER INSERT OR UPDATE ON op.coordinator_calls
+CREATE TRIGGER log_insert AFTER INSERT ON op.coordinator_calls
     FOR EACH ROW EXECUTE FUNCTION op.log_coordinator_call();
+CREATE TRIGGER log_update AFTER UPDATE ON op.coordinator_calls
+    FOR EACH ROW WHEN (OLD IS DISTINCT FROM NEW) EXECUTE FUNCTION op.log_coordinator_call();
 
 --    Responders who went on or off duty, or were put on or off. Also what they do
 --    themselves, by code or by phone: Sauti cannot tell that from a program that
@@ -167,6 +175,18 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.bridge_calls FOR EACH STATEMENT
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.coordinator_calls FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
 CREATE TRIGGER no_delete BEFORE DELETE ON op.bridge_calls FOR EACH ROW EXECUTE FUNCTION op.append_only();
 CREATE TRIGGER no_delete BEFORE DELETE ON op.coordinator_calls FOR EACH ROW EXECUTE FUNCTION op.append_only();
+--    A row stays about the same responder or incident, and a call that ended stays
+--    as it ended.
+CREATE TRIGGER fixed BEFORE UPDATE ON op.responders
+    FOR EACH ROW WHEN ((OLD.id, OLD.created_at) IS DISTINCT FROM (NEW.id, NEW.created_at)) EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER fixed BEFORE UPDATE ON op.availability
+    FOR EACH ROW WHEN (OLD.responder_id <> NEW.responder_id) EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER fixed BEFORE UPDATE ON op.bridge_calls
+    FOR EACH ROW WHEN (OLD.ended_at IS NOT NULL OR (OLD.answered_at IS NOT NULL AND OLD.answered_at IS DISTINCT FROM NEW.answered_at)
+                       OR (OLD.id, OLD.incident_id, OLD.initiated_by, OLD.started_at) IS DISTINCT FROM (NEW.id, NEW.incident_id, NEW.initiated_by, NEW.started_at))
+    EXECUTE FUNCTION op.append_only();
+CREATE TRIGGER fixed BEFORE UPDATE ON op.coordinator_calls
+    FOR EACH ROW WHEN (OLD.incident_id <> NEW.incident_id) EXECUTE FUNCTION op.append_only();
 
 -- 4. sautictl verify-coverage reads this log too. As in 0054 in all else.
 CREATE OR REPLACE VIEW op.audit_records AS

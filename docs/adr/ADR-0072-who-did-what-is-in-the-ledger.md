@@ -35,9 +35,9 @@ Proposed option: **the tables log their own changes**. Migration `0055_control_c
 | `responder.duty_set` | a responder went on or off duty, or was put on or off: by code, by phone, on the console or at a terminal. What responders do themselves is there too, because the database cannot tell it from a program that does it in their name. The entry has the database role, and the source that the program gave |
 | `config.published`, `.withdrawn` | a gazetteer came into force |
 | `bridge.call_started`, `.call_ended` | a masked call: who began it, and how it ended |
-| `coordinator.call_started`, `.acknowledged` | Sauti set out to ring a coordinator about an incident, or a coordinator acknowledged, by key 1 or on the console |
+| `coordinator.call_started`, `.acknowledged`, `.changed` | Sauti set out to ring a coordinator about an incident, or a coordinator acknowledged, by key 1 or on the console, also if they did before. `.changed` is any other change of the row, which no function of Sauti makes |
 
-Triggers on the tables write the rows. So a new function, or somebody at a terminal, cannot leave one out. These five tables refuse `TRUNCATE`, which runs no such trigger, and the two tables of calls refuse `DELETE`, which Sauti never does. A test reads the list of tables from the database, and fails for a table that nobody has decided about.
+Triggers on the tables write the rows. So a new function, or somebody at a terminal, cannot leave one out. These five tables refuse `TRUNCATE`, which runs no such trigger, and the two tables of calls refuse `DELETE`, which Sauti never does. A row also cannot be moved to another responder or incident, and a masked call that ended stays as it ended. A test reads the list of tables from the database, and fails for a table that nobody has decided about.
 
 Each row says which database role made the change. It does not say which person: a key press and a command do not show that (F-46, with the Data Protection Officer). The console knows its person, and writes its own entry as before ([ADR-0051](ADR-0051-console-m5-enterprise-hardening-and-boardhub.md)). A change on the console can therefore have two entries, one with the person and one with the columns.
 
