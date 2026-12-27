@@ -179,6 +179,15 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("gaps\n got %q\nwant %q", got, want)
 	}
+	// A record of no time at all, alone in the store, does not make the check begin in the year 1.
+	for _, sql := range []string{"DELETE FROM op.outbox WHERE id <> $1", "DELETE FROM op.incident_events WHERE id <> $1"} {
+		if _, err := pgtest.Rewrite(ctx, owner, sql, ids[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if began, now, err := r.ro.AuditSpan(ctx); err != nil || !began.Equal(now) {
+		t.Errorf("the span is %v to %v, %v; want none", began, now, err)
+	}
 }
 
 // sautictl verify-coverage shows no type that internal/audit does not know. That
@@ -276,6 +285,13 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 		t.Errorf("gaps %v, %v; want the record %s without its entry", gaps, err, o.EventID)
 	}
 	// Whatever else the row says, its hash names the record.
+	upper := strings.ToUpper(o.EventID.String()) // the relay accepts it so
+	rewrite(broken, second, strings.ReplaceAll(good, o.EventID.String(), upper))
+	rewrite(broken, row, `{"payload_sha256":"`+sum+`"}`)
+	if err := correct(row); pgCode(err) != "P0001" {
+		t.Errorf("a record that another entry names as %s: %v, want a refusal", upper, err)
+	}
+	rewrite(broken, second, others)
 	rewrite(broken, row, `{"payload_sha256":"`+sum+`","event_id":"`+other.EventID.String()+`","occurred_at":"never","more":"x"}`)
 	if err := correct(o.EventID.String()); pgCode(err) != "P0001" {
 		t.Errorf("no such row: %v, want a refusal", err)

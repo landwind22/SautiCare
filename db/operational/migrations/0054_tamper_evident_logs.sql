@@ -141,7 +141,7 @@ CREATE FUNCTION op.audit_span() RETURNS TABLE (began timestamptz, now timestampt
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
-    SELECT least((SELECT min(r.at) FROM op.audit_records r WHERE r.at >= op.audit_start()),
+    SELECT least((SELECT min(r.at) FROM op.audit_records r WHERE r.at >= op.audit_start() AND isfinite(r.at)),
                  (SELECT to_timestamp(('\x0000'::bytea || substring(uuid_send(o.id) FROM 1 FOR 6))::bigint / 1000.0) - interval '1 hour' FROM op.outbox o
                    WHERE o.id >= op.id_from(op.audit_start()) ORDER BY o.id LIMIT 1)),
            clock_timestamp()

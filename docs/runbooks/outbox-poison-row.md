@@ -36,7 +36,11 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
 2. A malformed row that cannot be relayed is corrected by a forward migration, under a deviation record. It is never deleted silently.
    1. Keep the row as it was (Diagnosis step 1) with the deviation record. If it holds personal data, keep it with the breach case instead, and write none of it into the migration.
    2. See that the ledger does not have the entry. As `audit_reader`: `SELECT seq FROM audit.entries WHERE entry_id = '<outbox_id>';`. If it has, somebody changed the row after the relay had read it. The relay would leave the ledger's entry as it is and mark the row delivered. Do not correct the row: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)).
-   3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from its record. The row's `payload_sha256` says which record that is: the hash covers the record's own random salt, so no other record has it. The row's `event_id` is no proof, nor is a record that happens to have no entry. If a faulty producer gave the row another record's hash, the entry is still true: it says what that record says, and no other entry does. `verify-coverage` then names the record that has none. The script fails, and changes nothing, unless it corrects exactly one row that is not delivered, from a record that no other entry names and that was made within a minute of the row's own ID:
+   3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from its record. The row's `payload_sha256` says which record that is: the hash covers the record's own random salt, so no other record has it. The row's `event_id` is no proof, nor is a record that happens to have no entry. If a faulty producer gave the row another record's hash, the entry is still true: it says what that record says, and no other entry does. `verify-coverage` then names the record that has none.
+
+      The hash does not cover the record's type, incident, person, logic version and time, and the script takes these from the record as it is now. So compare the record with the row as you kept it first. Each of these fields that can still be read in the row must agree. For one that cannot, find other evidence, such as the incident's other events, the programs' logs, or the code that wrote the row, and write it in the deviation record. If a field does not agree, or nothing confirms it, stop as in step 4.
+
+      The script fails, and changes nothing, unless it corrects exactly one row that is not delivered, from a record that no other entry names and that was made within a minute of the row's own ID:
 
       ```sql
       ALTER TABLE op.outbox DISABLE TRIGGER append_only;
@@ -52,7 +56,8 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
            WHERE o.id = '<outbox_id>' AND o.delivered_at IS NULL
              AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute'
              AND op.payload_sum(r.salt, r.payload) = o.payload ->> 'payload_sha256'
-             AND NOT EXISTS (SELECT 1 FROM op.outbox x WHERE x.id <> o.id AND x.payload ->> 'event_id' = r.id::text);
+             AND NOT EXISTS (SELECT 1 FROM op.outbox x WHERE x.id <> o.id AND CASE WHEN pg_input_is_valid(x.payload ->> 'event_id', 'uuid')
+                             THEN (x.payload ->> 'event_id')::uuid = r.id END);
           GET DIAGNOSTICS v_rows = ROW_COUNT;
           IF v_rows <> 1 THEN
               RAISE EXCEPTION 'no row corrected: a wrong ID, a delivered row, or no record of its time that has its hash and no other entry';

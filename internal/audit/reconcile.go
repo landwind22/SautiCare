@@ -109,15 +109,15 @@ func VerifyCoverage(ctx context.Context, r Records, l Entries, before time.Time,
 		return c, err
 	}
 	c.add(misdated...)
-	if err := c.queued(ctx, r, l, before, now.Add(aheadMax)); err != nil {
+	if err := c.queued(ctx, r, l, began, before, now.Add(aheadMax)); err != nil {
 		return c, err
 	}
 	return c, c.known(ctx, r, l)
 }
 
-// queued looks for each queued entry in the ledger. latest is the last time that
-// an entry's ID may have.
-func (c *Coverage) queued(ctx context.Context, r Records, l Entries, before, latest time.Time) error {
+// queued looks for each queued entry in the ledger. The records were compared from
+// began on, and latest is the last time that an entry's ID may have.
+func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, before, latest time.Time) error {
 	var after *uuid.UUID
 	for {
 		page, err := r.AuditEntriesAfter(ctx, after)
@@ -150,6 +150,8 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, before, lat
 				gap = Gap{Problem: GapUnread, ID: row.ID}
 			case !held[row.ID]:
 				gap.Problem = GapNotInLog
+			case req.OccurredAt.Before(began): // nothing looked for its record
+				gap.Problem = GapMisdated
 			case at.After(latest) || at.Sub(req.OccurredAt).Abs() > entryDelay:
 				gap.Problem = GapTimes
 			default:

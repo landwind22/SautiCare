@@ -107,14 +107,21 @@ func TestVerifyCoverage(t *testing.T) {
 	exec("DELETE FROM op.incident_events")
 	verify("0s", 3, audit.GapNotQueued, first.String(), second.String(), third.String())
 
+	// An entry of a time before Sauti, which agrees with itself and with the ledger,
+	// was compared with no record.
+	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT i, 'audit', jsonb_build_object('entry_id', i, 'event_id', uuidv7(), 'occurred_at', '2025-06-01T00:00:00Z',
+		'event_type', 'screen.answered', 'incident_id', NULL, 'staff_id', NULL, 'logic_version', NULL, 'payload_sha256', repeat('a', 64)) FROM op.id_from('2025-06-01T00:00:00Z') i`)
+	deliver()
+	verify("0s", 4, audit.GapMisdated+": ")
+
 	// What a hand writes into a row is not shown, in a line or in an error. Every
 	// gap is counted, and shown if somebody asks.
 	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT uuidv7(), 'audit', '{"entry_id":"Jane Doe","event_id":"Jane Doe","incident_id":"Jane Doe",
 		"staff_id":"Jane Doe","occurred_at":"Jane Doe","event_type":"Jane Doe"}' FROM generate_series(1, 150)`)
 	exec(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
 		SELECT id, 1000, 'jane.doe', 'system', '{}', 'by-hand' FROM op.incidents LIMIT 1`)
-	verify("0s", 154, "54 gaps are not shown: --all shows each one", "type=(not one of Sauti's)")
-	for args, lines := range map[string]int{"": 100, "--all": 154} {
+	verify("0s", 155, "55 gaps are not shown: --all shows each one", "type=(not one of Sauti's)")
+	for args, lines := range map[string]int{"": 100, "--all": 155} {
 		var out bytes.Buffer
 		Main(strings.Fields("verify-coverage --older-than 0s --dsn "+c.DSN(pg.StoreOperational, "op_readonly")+" --audit-dsn "+c.DSN(pg.StoreAudit, "audit_reader")+" "+args), &out, &out)
 		if got := len(regexp.MustCompile(`(?m): [0-9a-f-]{36}( |$)`).FindAllString(out.String(), -1)); got != lines || strings.Contains(strings.ToLower(out.String()), "jane") {

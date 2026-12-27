@@ -132,6 +132,8 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 			add(*inLedger)
 		}
 	}
+	early := queued(t, r.began.Add(-time.Microsecond)) // no comparison covers it
+	odd(GapMisdated, early, true, &early)
 	late := queued(t, at.Add(-2*time.Hour), at)
 	odd(GapTimes, late, true, &late)
 	odd(GapNotInLog, queued(t, at), true, nil)
@@ -171,8 +173,8 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
 		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1513 || c.Entries != 1509 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1513 and 1509", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1514 || c.Entries != 1510 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1514 and 1510", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
 	for _, g := range found {
