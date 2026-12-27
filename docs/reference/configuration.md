@@ -43,6 +43,7 @@ Behavioural configuration is versioned YAML in Git, loaded by `internal/config/l
 | | `ems_desk_notify` | `false` (PENDING the Ministry, 912 and the Medical Director) | [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md): on, `ivr-controller` rings the 912 dispatch centre of the ward about each red incident. `console-api` reads the same flag to say whether calls are made ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)), so give both the same configuration |
 | | `ems_ambulance_request` | `false` (PENDING the Ministry, 912 and the Medical Director) | ADR-0063: on, a responder who has arrived can ask for an ambulance on the USSD menu, and take it back. 912 decides |
 | `config/gated/screens.yaml` | `internal_error` (`en`, `lg`) | names the free voice line; Luganda `PENDING-TRANSLATION` | blocks production |
+| `config/front-door.yaml` (ungated) | `ussd_code`, `free_number` | `*384*1#`, `0800-XXX-XXX` | [ADR-0070](../adr/ADR-0070-tools-and-tests-reach-nobody-by-mistake.md): what people dial. Every text takes them as `{code}` and `{number}`, and a typed one is refused. `XXX` blocks production |
 | `config/platform.yaml` (ungated) | `checkpoint_interval` | `5m` | Build Prompt §4 |
 | | `outbox_batch_size` / `relay_poll_interval` | `100` / `1s` | tuning |
 | `config/cost_rates.yaml` (ungated) | UGX unit rates (`ugx_per_usd`, telecom, payouts, hosting, training) | published/proposal Uganda rates (`4480` UGX/USD) | ADR-0048: observed-only HTA unit-cost evaluation (`sautictl report financing`); never charged to callers |
@@ -51,5 +52,7 @@ Behavioural configuration is versioned YAML in Git, loaded by `internal/config/l
 `Bundle.ProductionReady()` refuses to start with `SAUTI_ENV=production` while `protocol_status` or the Tool 1 catalogue's `status` is not `approved`, or while any screen contains `XXX`, `PENDING-TOOL1` or `PENDING-TRANSLATION`. `wiring.BuildIntake` also refuses a placeholder gazetteer, a pending or `dev-`signed triage bundle and an empty `approved_sha256`, and `wiring.BuildDispatch` (dispatch-worker) refuses a placeholder gazetteer: its synthetic facilities' numbers reach nobody. `config.Load` fails on any file under `config/gated/` it does not use.
 
 **What is gated.** The gated paths are `config/gated/**`, `config/study.yaml`, `triage-rules/**` and the gate list `governance/gated-paths.txt` itself. The effective gate is the union of this built-in minimum, the list at the base ref and the list in the change, so a change can only widen it. Gated paths must be regular files, not symlinks, and are hashed as tracked at HEAD. `config/platform.yaml` is ungated operational tuning by design.
+
+**Releasing it.** Every process reads the whole directory when it starts, and does not start if any file in it is wrong. Release the configuration with the binaries that it was written for, and roll both back together.
 
 **Changing a value.** Before the study window, change it in a pull request. During the window, add an amendment record to `governance/amendments.yaml` holding the ethics reference, the approval date and the sha256 of the new file content; CI rejects the change otherwise.

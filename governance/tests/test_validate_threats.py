@@ -14,7 +14,7 @@ threats:
     asset: audit ledger
     hard_constraints: [{", ".join(str(c) for c in constraints)}]
     mitigations: [hash chain]
-    verified_by: ["internal/x/x_test.go::TestReal", "planned:M2 failover drill"]
+    verified_by: ["internal/x/x_test.go::TestReal", "planned:M7 failover drill"]
 """
 
 
@@ -26,6 +26,11 @@ class ValidateThreatsTest(unittest.TestCase):
 
     def test_valid_threats_pass(self):
         self.assertEqual(vt.check(self.tree(threats()).root), [])
+
+    # F-73: a merged milestone's proof is late, not planned.
+    def test_planned_marker_of_a_merged_milestone_fails(self):
+        errs = vt.check(self.tree(threats().replace("planned:M7", "planned:M2")).root)
+        self.assertTrue(any("M2 is merged" in e for e in errs), errs)
 
     def test_unknown_category_fails(self):
         errs = vt.check(self.tree(threats(categories="stride: Mischief")).root)
@@ -42,7 +47,7 @@ class ValidateThreatsTest(unittest.TestCase):
     # A repeated `verified_by` would otherwise hide the pointers it replaces
     # (CodeRabbit PR #5).
     def test_duplicate_mapping_key_fails(self):
-        text = threats() + '    verified_by: ["planned:M2 something"]\n'
+        text = threats() + '    verified_by: ["planned:M7 something"]\n'
         errs = vt.check(self.tree(text).root)
         self.assertTrue(any("duplicate key 'verified_by'" in e for e in errs), errs)
 

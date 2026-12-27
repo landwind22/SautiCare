@@ -67,6 +67,7 @@ func Load(fsys fs.FS) (Bundle, error) {
 	}{
 		{"study.yaml", &b.Study},
 		{"platform.yaml", &b.Platform},
+		{"front-door.yaml", &b.FrontDoor},
 		{"gated/protocol.yaml", &proto},
 		{"gated/intake.yaml", &b.Intake},
 		{"gated/dispatch.yaml", &b.Dispatch},
@@ -118,6 +119,9 @@ func Load(fsys fs.FS) (Bundle, error) {
 	}
 	if s := b.Intake.FuzzyMatchMinSimilarity; s <= 0 || s >= 1 {
 		return Bundle{}, fmt.Errorf("config: intake fuzzy_match_min_similarity %v must be between 0 and 1", s)
+	}
+	if err := b.FrontDoor.write(&b); err != nil {
+		return Bundle{}, err
 	}
 	if err := b.Tool1.Validate(); err != nil {
 		return Bundle{}, err

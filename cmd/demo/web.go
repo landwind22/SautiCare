@@ -186,7 +186,7 @@ func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	st, phase, run := a.st, a.phase, a.run
 	a.mu.Unlock()
-	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": sautiCode, "incident": incidentCode},
+	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": a.cfg.FrontDoor.USSDCode, "incident": incidentCode},
 		"map": a.geo, "dispatch": map[string]int64{"cascadeTimeoutMs": a.cfg.Dispatch.CascadeTimeout.Milliseconds()}}
 	if st != nil {
 		phones := make([]phone, len(st.phones))

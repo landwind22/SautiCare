@@ -107,6 +107,14 @@ func run(log *slog.Logger) error {
 		}
 	}
 
+	iss := env.Default("SAUTI_OIDC_ISSUER", "")
+	var issURL *url.URL
+	if iss != "" {
+		if issURL, err = egress.BaseURL(iss); err != nil {
+			return fmt.Errorf("console-api: SAUTI_OIDC_ISSUER %q: %w", iss, err)
+		}
+	}
+
 	dsn, err := env.Required("SAUTI_OP_DSN")
 	if err != nil {
 		return err
@@ -186,7 +194,7 @@ func run(log *slog.Logger) error {
 	}
 
 	var verifier *oidc.Verifier
-	if iss := env.Default("SAUTI_OIDC_ISSUER", ""); iss != "" {
+	if issURL != nil {
 		clientID, err := env.Required("SAUTI_OIDC_CLIENT_ID")
 		if err != nil {
 			return err
@@ -194,10 +202,6 @@ func run(log *slog.Logger) error {
 		redirectURI, err := env.Required("SAUTI_OIDC_REDIRECT_URI")
 		if err != nil {
 			return err
-		}
-		issURL, err := url.Parse(iss)
-		if err != nil || issURL.Hostname() == "" {
-			return fmt.Errorf("console-api: invalid SAUTI_OIDC_ISSUER %q", iss)
 		}
 		allowHosts := append([]string{issURL.Hostname()}, env.List("SAUTI_OIDC_ALLOWED_HOSTS")...)
 		verifier, err = oidc.NewVerifier(oidc.Config{

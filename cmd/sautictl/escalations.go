@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -45,7 +44,7 @@ type taskRow struct {
 // only: never a number or free text.
 func cmdEscalations(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("escalations")
-	dsn := fs.String("dsn", os.Getenv("SAUTI_DSN"), "operational store DSN (op_readonly; default $SAUTI_DSN)")
+	dsn := dsnFlag(fs, "operational store DSN (op_readonly)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -134,7 +133,7 @@ func secs(n int) string { return (time.Duration(n) * time.Second).String() }
 // have written it, on Sauti's servers.
 func cmdEscalateHandover(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("incident escalate-handover")
-	dsn := fs.String("dsn", "", "operational store DSN as op_ivr")
+	dsn := dsnFlag(fs, "operational store DSN as op_ivr")
 	callID := fs.String("call", "", "the call ID from the log line")
 	if err := fs.Parse(args); err != nil {
 		return err

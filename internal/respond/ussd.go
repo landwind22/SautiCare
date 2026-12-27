@@ -36,7 +36,7 @@ import (
 type Store interface {
 	ResponderByPhone(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error)
 	MenuAlert(ctx context.Context, sessionKey []byte, responderID uuid.UUID) (dispatch.ResponderAlert, bool, error)
-	AvailableUntil(ctx context.Context, responderID uuid.UUID) (time.Time, bool, error)
+	Duty(ctx context.Context, responderID uuid.UUID) (responder.Duty, error)
 	SetAvailability(ctx context.Context, responderID uuid.UUID, on bool, source string) (responder.Period, error)
 	AcceptAlert(ctx context.Context, alert, responderID uuid.UUID) (dispatch.AcceptOutcome, error)
 	DeclineAlert(ctx context.Context, alert, responderID uuid.UUID, reason string) (string, error)
@@ -234,7 +234,12 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 				if err != nil {
 					return intake.Screen{}, err
 				}
-				return end("available_until", map[string]string{"until": p.Until.In(eat).Format("15:04")})
+				text := s.dutyLine(responder.Duty{On: true, Until: p.Until}, lang)
+				// They are on duty now, whether or not this read succeeds.
+				if d, err := s.c.Store.Duty(ctx, id); err == nil && d.Paused {
+					text += "\n" + s.dutyLine(d, lang)
+				}
+				return intake.Screen{Text: text, End: true}, nil
 			case "2":
 				if _, err := s.c.Store.SetAvailability(ctx, id, false, "ussd"); err != nil {
 					return intake.Screen{}, err
@@ -259,11 +264,11 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 	case atReasons:
 		return intake.Screen{Text: s.reasonsScreen(alert.Role, invalid, lang)}, nil
 	case atAvailability:
-		until, on, err := s.c.Store.AvailableUntil(ctx, id)
+		d, err := s.c.Store.Duty(ctx, id)
 		if err != nil {
 			return intake.Screen{}, err
 		}
-		return intake.Screen{Text: s.availabilityScreen(until, on, invalid, lang)}, nil
+		return intake.Screen{Text: s.availabilityScreen(d, invalid, lang)}, nil
 	case atField:
 		offer := ""
 		if s.mayAsk(alert) {
@@ -277,7 +282,14 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 	case atTool2:
 		return intake.Screen{Text: s.tool2Screen(invalid, lang)}, nil
 	}
-	return intake.Screen{Text: s.topScreen(alert, pending, assigned, recorded, invalid, lang)}, nil
+	duty := ""
+	if !pending && !assigned && !invalid {
+		// Without the line the menu still works, so a failed read is no error.
+		if d, err := s.c.Store.Duty(ctx, id); err == nil {
+			duty = s.dutyLine(d, lang)
+		}
+	}
+	return intake.Screen{Text: s.topScreen(alert, pending, assigned, recorded, duty, invalid, lang)}, nil
 }
 
 // mayAsk reports whether the responder may ask for an ambulance. 912 hears only
@@ -306,7 +318,7 @@ func (s *Service) accept(ctx context.Context, id uuid.UUID, a dispatch.Responder
 		return intake.Screen{}, err
 	}
 	name := map[dispatch.AcceptResult]string{dispatch.Accepted: "accepted", dispatch.AlreadyTaken: "already_taken",
-		dispatch.AlreadyAssigned: "already_assigned"}[out.Result]
+		dispatch.AlreadyAssigned: "already_assigned", dispatch.Ineligible: "alerts_paused"}[out.Result]
 	if name == "" {
 		name = "no_longer_needed"
 	}
@@ -366,13 +378,26 @@ func names(n location.Names, lang string) string {
 }
 
 func (s *Service) fill(t string, v map[string]string) string {
+	t = config.DropEmpty(t, func(key string) string { return v[key] })
 	for k, val := range v {
 		t = strings.ReplaceAll(t, "{"+k+"}", val)
 	}
 	return t
 }
 
-func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, recorded []field.Status, invalid bool, lang string) string {
+// dutyLine says whether alerts reach the responder: until when, not at all
+// because a check has lapsed, or off duty.
+func (s *Service) dutyLine(d responder.Duty, lang string) string {
+	switch {
+	case !d.On:
+		return s.c.Copy.Text("switched_off", lang)
+	case d.Paused:
+		return s.c.Copy.Text("alerts_paused", lang)
+	}
+	return s.fill(s.c.Copy.Text("available_until", lang), map[string]string{"until": d.Until.In(eat).Format("15:04")})
+}
+
+func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, recorded []field.Status, duty string, invalid bool, lang string) string {
 	var b strings.Builder
 	if invalid {
 		b.WriteString(s.c.Copy.Text("invalid", lang) + "\n")
@@ -386,6 +411,9 @@ func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, r
 		fmt.Fprintf(&b, "\n1 %s", s.c.Copy.Text("field", lang))
 	default:
 		b.WriteString(s.c.Copy.Text("no_alert", lang))
+		if duty != "" {
+			b.WriteString("\n" + duty)
+		}
 	}
 	fmt.Fprintf(&b, "\n3 %s\n4 %s", s.c.Copy.Text("availability", lang), s.c.Copy.Text("report", lang))
 	return b.String()
@@ -510,11 +538,8 @@ func (s *Service) reasonsScreen(role responder.Role, invalid bool, lang string) 
 	return b.String()
 }
 
-func (s *Service) availabilityScreen(until time.Time, on, invalid bool, lang string) string {
-	head := s.c.Copy.Text("switched_off", lang)
-	if on {
-		head = s.fill(s.c.Copy.Text("available_until", lang), map[string]string{"until": until.In(eat).Format("15:04")})
-	}
+func (s *Service) availabilityScreen(d responder.Duty, invalid bool, lang string) string {
+	head := s.dutyLine(d, lang)
 	if invalid {
 		head = s.c.Copy.Text("invalid", lang)
 	}
@@ -533,6 +558,8 @@ func (s *Service) checkScreens() error {
 		}
 		return out
 	}
+	late := time.Date(2026, 1, 1, 20, 59, 0, 0, time.UTC)
+	duties := map[string]responder.Duty{"off": {}, "on": {On: true, Until: late}, "paused": {On: true, Until: late, Paused: true}}
 	var problems []string
 	for _, lang := range s.c.Copy.Languages {
 		var cats, wards, marks []string
@@ -555,7 +582,7 @@ func (s *Service) checkScreens() error {
 					rec = []field.Status{field.Arrived}
 				}
 				alert := dispatch.ResponderAlert{Role: responder.RoleTransporter}
-				t := s.topScreen(alert, kind == "alert", kind == "assigned", rec, invalid, lang)
+				t := s.topScreen(alert, kind == "alert", kind == "assigned", rec, "", invalid, lang)
 				if kind != "none" {
 					t = strings.Replace(t, s.fill(s.c.Copy.Text(kind, lang), s.values(dispatch.MessageFacts{}, lang)),
 						s.fill(s.c.Copy.Text(kind, lang), v), 1)
@@ -573,11 +600,14 @@ func (s *Service) checkScreens() error {
 			for _, role := range responder.Roles() {
 				screens[fmt.Sprintf("reasons/%s/%v", role, invalid)] = s.reasonsScreen(role, invalid, lang)
 			}
-			for _, on := range []bool{true, false} {
-				screens[fmt.Sprintf("availability/%s/%v", map[bool]string{true: "on", false: "off"}[on], invalid)] =
-					s.availabilityScreen(time.Date(2026, 1, 1, 20, 59, 0, 0, time.UTC), on, invalid, lang)
+			for name, d := range duties {
+				screens[fmt.Sprintf("availability/%s/%v", name, invalid)] = s.availabilityScreen(d, invalid, lang)
 			}
 		}
+		for name, d := range duties {
+			screens["top/duty "+name] = s.topScreen(dispatch.ResponderAlert{}, false, false, nil, s.dutyLine(d, lang), false, lang)
+		}
+		screens["end/on, paused"] = s.dutyLine(duties["on"], lang) + "\n" + s.dutyLine(duties["paused"], lang)
 		for name := range s.c.Copy.Menu {
 			screens["end/"+name] = s.fill(s.c.Copy.Text(name, lang), v)
 		}

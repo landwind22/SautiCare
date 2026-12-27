@@ -87,9 +87,9 @@ var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // New validates cfg and builds a client.
 func New(cfg Config) (*Client, error) {
-	u, err := url.Parse(cfg.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("ari: base URL %q must be http(s)://host[:port]", cfg.BaseURL)
+	u, err := egress.BaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("ari: %w", err)
 	}
 	if cfg.User == "" || cfg.Password == "" || cfg.App == "" {
 		return nil, errors.New("ari: user, password and app are required")

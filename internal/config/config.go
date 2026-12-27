@@ -46,6 +46,7 @@ type Bundle struct {
 	Field           Field
 	Tool2           Tool2
 	Platform        Platform
+	FrontDoor       FrontDoor
 	// Fingerprint is "sha256:<hex>" over every gated file (path and content).
 	Fingerprint string
 }
@@ -226,7 +227,10 @@ func (b Bundle) ProductionReady() error {
 	if b.Tool2.Status != "approved" {
 		problems = append(problems, "tool2 status is "+b.Tool2.Status)
 	}
-	texts := append(b.Screens.All(), b.Tool1.Texts()...)
+	// The coordinator, the bridge and the texts use the number, whether or not a
+	// text names it today.
+	texts := append([][3]string{{"front-door", "free_number", b.FrontDoor.FreeNumber}}, b.Screens.All()...)
+	texts = append(texts, b.Tool1.Texts()...)
 	texts = append(texts, b.SMS.texts()...)
 	texts = append(texts, b.Responder.texts()...)
 	texts = append(texts, b.Tool2.texts()...)

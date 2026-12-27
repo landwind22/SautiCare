@@ -436,3 +436,6 @@ func TestDemoScenario1OverHTTP(t *testing.T) {
 		t.Fatalf("left behind: %v", left)
 	}
 }
+
+// sautiCode is the code in config/front-door.yaml, which these tests load.
+const sautiCode = "*384*1#"

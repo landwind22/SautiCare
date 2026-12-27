@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -99,3 +100,34 @@ func TestDeliveryReportsRefuseBadInput(t *testing.T) {
 		t.Fatal("short token accepted")
 	}
 }
+
+// Whatever is posted, the callback answers with a status that it means, and
+// what it records is codes only (F-71).
+func FuzzDeliveryReport(f *testing.F) {
+	f.Add("id=ATXid_1&status=Success")
+	f.Add("id=ATXid_1&status=Failed&failureReason=AbsentSubscriber&phoneNumber=%2B256772000123")
+	f.Add("id=%ZZ&status=")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, body string) {
+		port := &reports{}
+		h, err := NewDeliveryReportHandler(DeliveryReportConfig{Provider: "at", PathToken: drToken}, port, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/sms/delivery/at/"+drToken, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		switch {
+		case rec.Code == http.StatusOK && len(port.got) == 1:
+			if r := port.got[0]; !plainCode.MatchString(r.MessageID) || !plainCode.MatchString(r.Status) || r.FailureReason != "" && !plainCode.MatchString(r.FailureReason) {
+				t.Fatalf("%q recorded %+v", body, r)
+			}
+		case (rec.Code == http.StatusBadRequest || rec.Code == http.StatusRequestEntityTooLarge) && len(port.got) == 0:
+		default:
+			t.Fatalf("%q: status %d, recorded %+v", body, rec.Code, port.got)
+		}
+	})
+}
+
+var plainCode = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)

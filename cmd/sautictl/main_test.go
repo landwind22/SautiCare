@@ -2,12 +2,22 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"sautihealth.com/sauti/internal/triage"
 )
+
+// The tests that give no --dsn must not reach a database that the person who
+// runs them has set.
+func init() { _ = os.Unsetenv("SAUTI_DSN") }
 
 func TestUnknownCommandPrintsUsage(t *testing.T) {
 	var out, errOut bytes.Buffer
@@ -179,6 +189,95 @@ func TestDispatchCommandsGateAndValidate(t *testing.T) {
 		errOut.Reset()
 		if code := Main(args, &out, &errOut); code == 0 || strings.Contains(errOut.String(), "invalid.invalid") {
 			t.Errorf("%v: exit %d, %s", args, code, errOut.String())
+		}
+	}
+}
+
+// question is what the last confirmation asked.
+var question bytes.Buffer
+
+// atTerminal types in at the operator's terminal; nil is no terminal.
+func atTerminal(t *testing.T, in io.Reader) {
+	t.Helper()
+	was := operator
+	question.Reset()
+	operator = func() (io.Reader, io.Writer) { return in, &question }
+	t.Cleanup(func() { operator = was })
+}
+
+// F-70: help is no failure, and lists the commands in order.
+func TestHelpSucceeds(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"dispatch", "status", "-h"}} {
+		var out, errOut bytes.Buffer
+		if code := Main(args, &out, &errOut); code != 0 {
+			t.Errorf("%v: exit %d, %s", args, code, errOut.String())
+		}
+		if len(args) > 1 {
+			continue
+		}
+		at := -1
+		for _, name := range slices.Sorted(maps.Keys(commands)) {
+			i := strings.Index(out.String(), "\n  "+name+" ")
+			if i <= at {
+				t.Fatalf("%s is missing or out of order:\n%s", name, out.String())
+			}
+			at = i
+		}
+	}
+	for name, c := range commands {
+		for _, h := range []string{"-h", "--help"} {
+			var out, errOut bytes.Buffer
+			if code := Main([]string{name, h}, &out, &errOut); code != 0 || !strings.Contains(out.String(), name+" "+c.usage) || errOut.Len() > 0 {
+				t.Errorf("%s %s: exit %d, %s%s", name, h, code, out.String(), errOut.String())
+			}
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"nonsense"}, &out, &errOut); code != 2 {
+		t.Errorf("an unknown command: exit %d", code)
+	}
+}
+
+// F-49: the DSN may come from SAUTI_DSN, and help never prints it.
+func TestTheDSNFromTheEnvironmentIsNotPrinted(t *testing.T) {
+	t.Setenv("SAUTI_DSN", "postgres://op:hunter2@127.0.0.1:1/x")
+	fs := flags("x")
+	var help bytes.Buffer
+	fs.SetOutput(&help)
+	dsn := dsnFlag(fs, "a store")
+	if fs.PrintDefaults(); strings.Contains(help.String(), "hunter2") {
+		t.Fatalf("help prints the password: %s", help.String())
+	}
+	if err := fs.Parse(nil); err != nil || !strings.Contains(*dsn, "hunter2") {
+		t.Fatalf("no --dsn: %q, %v", *dsn, err)
+	}
+	if err := fs.Parse([]string{"--dsn", "given"}); err != nil || *dsn != "given" {
+		t.Fatalf("--dsn given: %q, %v", *dsn, err)
+	}
+	// The password may be in a file of its own instead, as the reference says.
+	file := filepath.Join(t.TempDir(), "pgpass")
+	if err := os.WriteFile(file, []byte("127.0.0.1:1:x:op:from-the-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGPASSFILE", file)
+	if c, err := pgx.ParseConfig("postgres://op@127.0.0.1:1/x"); err != nil || c.Password != "from-the-file" {
+		t.Fatalf("PGPASSFILE: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"dispatch", "status"}, &out, &errOut); code != 1 || strings.Contains(errOut.String(), "hunter2") ||
+		strings.Contains(errOut.String(), "required") {
+		t.Fatalf("status with SAUTI_DSN: exit %d, %s", code, errOut.String())
+	}
+	// pgx prints this one: it does not know a password with spaces around the =.
+	mistyped := "host=127.0.0.1 password = 'hunter2' port=x"
+	t.Setenv("SAUTI_DSN", mistyped)
+	t.Setenv("SAUTI_DEV_DB_PASSWORD", "x")
+	for _, args := range [][]string{{"dispatch", "status"}, {"dev-bootstrap", "--admin-dsn", mistyped}} {
+		out.Reset()
+		errOut.Reset()
+		if code := Main(args, &out, &errOut); code != 1 || strings.Contains(errOut.String()+out.String(), "hunter2") ||
+			!strings.Contains(errOut.String(), "connection string is not valid") {
+			t.Errorf("%v with a mistyped connection string: exit %d, %s", args, code, errOut.String())
 		}
 	}
 }

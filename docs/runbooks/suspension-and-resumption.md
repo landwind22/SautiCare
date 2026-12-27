@@ -24,7 +24,7 @@ While dispatch is suspended, intake continues and records are kept, but no respo
 A caller whose call ended while the suspension was being committed may have heard "help is coming": their closing screen was decided before the suspension. Their incident is in dispatch, so it is escalated like every other incident in flight, and the coordinator line rings about it. If ivr-controller is down and the line does not ring, list the open escalations with `sautictl escalations` ([no-eligible-responders.md](no-eligible-responders.md)).
 
 ## Diagnosis
-1. `sautictl dispatch status --dsn <op_readonly DSN>`: who suspended dispatch, when, and why.
+1. `sautictl dispatch status --dsn <op_readonly DSN>` (keep passwords off the command line: [cli-sautictl.md](../reference/cli-sautictl.md)): who suspended dispatch, when, and why.
 2. For a stopping-rule breach, list the red incidents behind it as `op_readonly`. The register row carries the failure count. For each recent red incident, check its T2 and T4 and whether it was escalated for lack of acceptance (`no_eligible_responder`, `red_no_acceptance`, `forwarded_to_facility` or `no_facility_acknowledged`).
 3. Look for a common cause: responders unavailable in an area or at certain hours, an SMS outage (Part B), wrong gazetteer zones, or a dispatch-worker fault ([dispatch-worker-down.md](dispatch-worker-down.md)).
 
@@ -38,6 +38,8 @@ A caller whose call ended while the suspension was being committed may have hear
    sautictl dispatch suspend --dsn <op_console DSN> --reason coordinator_decision --staff <your staff subject UUID>
    ```
 
+   It asks you to type `suspend`. If dispatch is already suspended, it says so and records nothing: note your own decision in the study's record.
+
    In production this is refused while `messages.dispatch_suspended` carries `PENDING-MD-PI` or `PENDING-TRANSLATION`.
 5. To resume, after review with the Medical Director and PI:
 
@@ -45,7 +47,7 @@ A caller whose call ended while the suspension was being committed may have hear
    sautictl dispatch resume --dsn <op_console DSN> --reason <code, e.g. reviewed_with_md_pi> --staff <your staff subject UUID>
    ```
 
-   A resumption always carries the staff identity. Incidents still open are re-planned at once.
+   It shows the suspension that you are about to end, and asks you to type `resume`. If another decision comes while you type, nothing changes: read the new reason first, then decide again. A resumption always carries the staff identity. Incidents still open are re-planned at once.
 6. Never update `op.dispatch_control` or the register by hand: the register is append-only and the database refuses edits.
 
 ## Escalation

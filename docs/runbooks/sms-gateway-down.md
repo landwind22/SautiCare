@@ -48,7 +48,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
      |---|---|---|---|
      | 100, 101, 102 | Processed, Sent, Queued | `sent` | none: the delivery report follows |
      | 401 | RiskHold | `failed` | Africa's Talking holds the message for risk review: contact their support. **Not** a credential problem |
-     | 402 | InvalidSenderId | `failed` | `SAUTI_AT_SENDER_ID` is not approved for this account: correct it, or unset it until it is registered |
+     | 402 | InvalidSenderId | `failed` | `SAUTI_AT_SENDER_ID` is not approved for this account: correct it, or have it registered. Production does not start without one, so do not unset it |
      | 403 | InvalidPhoneNumber | `failed` | the stored number is not a valid mobile number: the coordinators check the responder's registration or call the caller back through the console (M5; numbers are seen only there) |
      | 404 | UnsupportedNumberType | `failed` | the number's type cannot receive this SMS: contact support |
      | 405 | InsufficientBalance | `failed` | top up (Mitigation step 2) |
@@ -64,7 +64,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
 
 ## Mitigation
 1. Tell the coordinators by voice that SMS is down. If voice alerts are on (see Impact), responders are still rung at 20 s; otherwise coordinators phone the alerted responders. Coordinators call callers back from the list above, using their incident number.
-2. Credentials (HTTP 401 or another 4xx only): rotate the API key in OpenBao (P0) or the environment, and restart dispatch-worker. Balance (per-recipient 405): top up through the account owner. Sender ID (402, 502): correct or unset `SAUTI_AT_SENDER_ID` and restart. Risk hold (401) and routing (404, 407): Africa's Talking support, through the account owner.
+2. Credentials (HTTP 401 or another 4xx only): rotate the API key in OpenBao (P0) or the environment, and restart dispatch-worker. Balance (per-recipient 405): top up through the account owner. Sender ID (402, 502): correct `SAUTI_AT_SENDER_ID` and restart. Risk hold (401) and routing (404, 407): Africa's Talking support, through the account owner.
 3. Never re-send attempts by hand or reset their status: an `unknown` attempt may have been delivered. The ladder covers it.
 4. Once fixed, new attempts go out on the next pass. Nothing is replayed.
 

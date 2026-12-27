@@ -132,31 +132,6 @@ func (q *Queries) AutoSuspendDispatch(ctx context.Context, arg AutoSuspendDispat
 	return changed, err
 }
 
-const availableUntil = `-- name: AvailableUntil :many
-SELECT upper(period)::timestamptz AS until FROM op.availability
-WHERE responder_id = $1::uuid AND period @> clock_timestamp()
-`
-
-func (q *Queries) AvailableUntil(ctx context.Context, responderID pgtype.UUID) ([]pgtype.Timestamptz, error) {
-	rows, err := q.db.Query(ctx, availableUntil, responderID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []pgtype.Timestamptz
-	for rows.Next() {
-		var until pgtype.Timestamptz
-		if err := rows.Scan(&until); err != nil {
-			return nil, err
-		}
-		items = append(items, until)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const beginAttempt = `-- name: BeginAttempt :one
 SELECT a.attempt_id::uuid AS attempt_id, a.fresh::boolean AS fresh
 FROM op.begin_attempt($1::uuid, $2::text, $3::text) AS a(attempt_id, fresh)
@@ -576,6 +551,30 @@ func (q *Queries) DatabaseNow(ctx context.Context) (pgtype.Timestamptz, error) {
 	return now, err
 }
 
+const decideDispatch = `-- name: DecideDispatch :one
+SELECT op.decide_dispatch($1::boolean, $2::text, $3::uuid,
+                          $4::timestamptz)::boolean AS changed
+`
+
+type DecideDispatchParams struct {
+	Suspend bool
+	Reason  string
+	StaffID pgtype.UUID
+	Seen    pgtype.Timestamptz
+}
+
+func (q *Queries) DecideDispatch(ctx context.Context, arg DecideDispatchParams) (bool, error) {
+	row := q.db.QueryRow(ctx, decideDispatch,
+		arg.Suspend,
+		arg.Reason,
+		arg.StaffID,
+		arg.Seen,
+	)
+	var changed bool
+	err := row.Scan(&changed)
+	return changed, err
+}
+
 const declineAlert = `-- name: DeclineAlert :one
 SELECT op.decline_alert($1::uuid, $2::uuid, $3::text)::text AS outcome
 `
@@ -667,6 +666,31 @@ func (q *Queries) DispatchAssignments(ctx context.Context, incidentID pgtype.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const dispatchControl = `-- name: DispatchControl :one
+SELECT suspended, reason, staff_id, changed_at FROM op.dispatch_control
+`
+
+type DispatchControlRow struct {
+	Suspended bool
+	Reason    string
+	StaffID   pgtype.UUID
+	ChangedAt pgtype.Timestamptz
+}
+
+// The state and the decision behind it, in one read: from two, a decision in
+// between would be reported with the other's reason.
+func (q *Queries) DispatchControl(ctx context.Context) (DispatchControlRow, error) {
+	row := q.db.QueryRow(ctx, dispatchControl)
+	var i DispatchControlRow
+	err := row.Scan(
+		&i.Suspended,
+		&i.Reason,
+		&i.StaffID,
+		&i.ChangedAt,
+	)
+	return i, err
 }
 
 const dispatchEscalate = `-- name: DispatchEscalate :one
@@ -929,6 +953,38 @@ func (q *Queries) DueVoiceAlerts(ctx context.Context, arg DueVoiceAlertsParams) 
 	for rows.Next() {
 		var i DueVoiceAlertsRow
 		if err := rows.Scan(&i.ID, &i.ResponderID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const duty = `-- name: Duty :many
+SELECT upper(period)::timestamptz AS until, (NOT op.responder_eligible_now(responder_id))::boolean AS paused FROM op.availability
+WHERE responder_id = $1::uuid AND period @> clock_timestamp()
+`
+
+type DutyRow struct {
+	Until  pgtype.Timestamptz
+	Paused bool
+}
+
+// Until when a responder is on duty, and whether their alerts are paused all
+// the same, because their certificate, insurance or kit check has lapsed.
+func (q *Queries) Duty(ctx context.Context, responderID pgtype.UUID) ([]DutyRow, error) {
+	rows, err := q.db.Query(ctx, duty, responderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DutyRow
+	for rows.Next() {
+		var i DutyRow
+		if err := rows.Scan(&i.Until, &i.Paused); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -40,7 +40,7 @@ func loadGaz(t *testing.T, c *pgtest.TestCluster, doc string) (location.File, bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := opstore.LoadGazetteer(context.Background(), c.Owner(t, pg.StoreOperational), f, []byte(doc))
+	loaded, err := opstore.LoadGazetteer(pgtest.Context(t), c.Owner(t, pg.StoreOperational), f, []byte(doc))
 	return f, loaded, err
 }
 
@@ -55,6 +55,23 @@ func TestGazetteerLoadIsIdempotentPerVersion(t *testing.T) {
 	changed := strings.Replace(gazYAML, `"Clinic"`, `"Health Centre"`, 1)
 	if _, _, err := loadGaz(t, c, changed); !errors.Is(err, opstore.ErrGazetteerVersionExists) {
 		t.Fatalf("different content under the same version: err = %v", err)
+	}
+}
+
+// A release that spells aliases in another way does not match the ones that an
+// older release stored. Loading the same file again says so.
+func TestAliasesStoredInAnOlderSpellingAreReported(t *testing.T) {
+	c := pgtest.Cluster(t)
+	f, err := location.ParseFile([]byte(gazYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Landmarks[0].Aliases = []string{"kawempemarket"}
+	if _, err := opstore.LoadGazetteer(pgtest.Context(t), c.Owner(t, pg.StoreOperational), f, []byte(gazYAML)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadGaz(t, c, gazYAML); !errors.Is(err, opstore.ErrGazetteerVersionExists) || !strings.Contains(err.Error(), "older spelling") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

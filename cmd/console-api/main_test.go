@@ -29,6 +29,20 @@ func TestRunRefusesTheDraftLinkWith912InProduction(t *testing.T) {
 	}
 }
 
+// F-65: a sign-in service that a network could listen to is refused at start,
+// not when the first coordinator signs in.
+func TestRunRefusesAnIssuerInClearOnAnotherMachine(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "dev")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_OIDC_ISSUER", "http://idp.example.ug/realms/sauti")
+	t.Setenv("SAUTI_OIDC_CLIENT_ID", "sauti-console")
+	t.Setenv("SAUTI_OIDC_REDIRECT_URI", "http://127.0.0.1:8081/auth/callback")
+	err := run(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "SAUTI_OIDC_ISSUER") {
+		t.Fatalf("started: %v", err)
+	}
+}
+
 func TestRunRefusesProductionWhileProtocolPending(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "production")
 	t.Setenv("SAUTI_CONFIG_DIR", "../../config")

@@ -8,16 +8,19 @@
 //	sautictl verify-projections --dsn <op_readonly DSN>
 //	sautictl checkpoint --dsn <audit_appender DSN> --devkeys-dir D --witness-dir W [--origin O]
 //	sautictl demo m0 --admin-dsn <superuser DSN> [--config-dir config] [--keep]
-//	sautictl gazetteer load --file config/gated/gazetteer.yaml --dsn <operational owner DSN>
+//	sautictl gazetteer load --file config/gated/gazetteer.yaml --dsn <operational owner DSN> [--dry-run]
 //	sautictl triage keygen --out <seed file> --key-id dev-<name>                  (dev/CI only)
 //	sautictl triage sign --key <seed file> --key-id <id> --rules triage-rules/tool1.yaml
-//	sautictl incident split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff subject UUID>
+//	sautictl incident split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff subject UUID> [--yes]
 //	sautictl responder add --dsn <op_console DSN> --devkeys-dir D --role vht|transporter --name N --phone P --ward W --stage S   (dev/CI only)
 //	sautictl responder available --dsn <op_console DSN> --id <responder id> [--off]                                             (dev/CI only)
-//	sautictl dispatch status --dsn <op_readonly or op_console DSN>
-//	sautictl dispatch suspend|resume --dsn <op_console DSN> --reason <code> --staff <staff subject UUID> [--config config]
+//	sautictl dispatch status --dsn <op_readonly or op_console DSN> [--json]
+//	sautictl dispatch suspend|resume --dsn <op_console DSN> --reason <code> --staff <staff subject UUID> [--config config] [--yes]
 //	sautictl report moh-sp2 --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv] [--min-cell 5]
 //	sautictl report financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--rates config/cost_rates.yaml] [--format json] [--months 0] [--trained 0]
+//
+// Every --dsn falls back to SAUTI_DSN, which keeps a password out of the
+// shell's history.
 package main
 
 import (
@@ -29,6 +32,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -42,6 +46,7 @@ import (
 	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/demo"
@@ -69,10 +74,10 @@ var commands = map[string]command{
 	"verify-projections": {"--dsn <op_readonly DSN>", cmdVerifyProjections},
 	"checkpoint":         {"--dsn <audit_appender DSN> --devkeys-dir D --witness-dir W [--origin O]", cmdCheckpoint},
 	"demo":               {"m0 --admin-dsn <DSN> [--config-dir config] [--keep]", cmdDemo},
-	"gazetteer":          {"load --file <gazetteer.yaml> --dsn <operational owner DSN>", cmdGazetteer},
-	"dispatch":           {"status --dsn <DSN> | suspend|resume --dsn <op_console DSN> --reason <code> --staff <UUID> [--config D]", cmdDispatch},
+	"gazetteer":          {"load --file <gazetteer.yaml> --dsn <operational owner DSN> [--dry-run]", cmdGazetteer},
+	"dispatch":           {"status --dsn <DSN> [--json] | suspend|resume --dsn <op_console DSN> --reason <code> --staff <UUID> [--config D] [--yes]", cmdDispatch},
 	"responder":          {"add --dsn <op_console DSN> --devkeys-dir D --role R --name N --phone P --ward W --stage S | available --dsn <DSN> --id <id> [--off] | import --file <CSV> --dsn <op_console DSN> --lookup-dsn <op_intake DSN> --devkeys-dir D [--commit] | readiness --dsn <op_dispatch DSN>", cmdResponder},
-	"incident":           {"split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff UUID> | escalate-handover --dsn <op_ivr DSN> --call <call ID>", cmdIncident},
+	"incident":           {"split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff UUID> [--yes] | escalate-handover --dsn <op_ivr DSN> --call <call ID>", cmdIncident},
 	"escalations":        {"[--dsn <op_readonly DSN>] [--json] (default $SAUTI_DSN)", cmdEscalations},
 	"report":             {"moh-sp2|financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv]", cmdReport},
 	"triage":             {"keygen --out <file> --key-id dev-<name> | sign --key <file> --key-id <id> --rules <bundle>", cmdTriage},
@@ -84,20 +89,34 @@ func main() {
 
 // Main runs a subcommand and returns the process exit code.
 func Main(args []string, out, errOut io.Writer) int {
+	if len(args) > 0 && slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {
+		usage(out)
+		return 0
+	}
 	if len(args) == 0 || commands[args[0]].run == nil {
-		fmt.Fprintln(errOut, "usage: sautictl <command> [flags]")
-		for name, c := range commands {
-			fmt.Fprintf(errOut, "  %-19s %s\n", name, c.usage)
-		}
+		usage(errOut)
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	if err := commands[args[0]].run(ctx, args[1:], out); err != nil {
-		fmt.Fprintln(errOut, "sautictl "+args[0]+":", err)
+	asked := len(args) > 1 && slices.Contains([]string{"-h", "-help", "--help"}, args[1])
+	if asked {
+		fmt.Fprintln(out, "usage: sautictl", args[0], commands[args[0]].usage)
+	}
+	if err := commands[args[0]].run(ctx, args[1:], out); asked || errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		fmt.Fprintln(errOut, "sautictl "+args[0]+":", pg.HideDSN(err))
 		return 1
 	}
 	return 0
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintln(w, "usage: sautictl <command> [flags]   (every --dsn falls back to SAUTI_DSN)")
+	for _, name := range slices.Sorted(maps.Keys(commands)) {
+		fmt.Fprintf(w, "  %-19s %s\n", name, commands[name].usage)
+	}
 }
 
 func flags(name string) *flag.FlagSet { return flag.NewFlagSet(name, flag.ContinueOnError) }
@@ -105,7 +124,7 @@ func flags(name string) *flag.FlagSet { return flag.NewFlagSet(name, flag.Contin
 func cmdMigrate(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("migrate")
 	store := fs.String("store", "", "store name")
-	dsn := fs.String("dsn", "", "owner DSN")
+	dsn := dsnFlag(fs, "owner DSN")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -218,7 +237,7 @@ const blindWarning = "rewritten-and-recomputed history or deleted checkpoints ca
 
 func cmdVerifyLedger(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("verify-ledger")
-	dsn := fs.String("dsn", "", "audit_reader DSN")
+	dsn := dsnFlag(fs, "audit_reader DSN")
 	devDir := fs.String("devkeys-dir", "", "development key directory")
 	pubFile := fs.String("pubkey-file", "", "base64 ML-DSA-65 public key")
 	witnessDir := fs.String("witness-dir", "", "write-once checkpoint witness directory")
@@ -278,7 +297,7 @@ func cmdVerifyLedger(ctx context.Context, args []string, out io.Writer) error {
 
 func cmdVerifyProjections(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("verify-projections")
-	dsn := fs.String("dsn", "", "op_readonly DSN")
+	dsn := dsnFlag(fs, "op_readonly DSN")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -303,7 +322,7 @@ func cmdVerifyProjections(ctx context.Context, args []string, out io.Writer) err
 
 func cmdCheckpoint(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("checkpoint")
-	dsn := fs.String("dsn", "", "audit_appender DSN")
+	dsn := dsnFlag(fs, "audit_appender DSN")
 	devDir := fs.String("devkeys-dir", "", "development key directory")
 	witness := fs.String("witness-dir", "", "write-once witness directory")
 	origin := fs.String("origin", "sauti-dispatch", "ledger origin")
@@ -384,11 +403,12 @@ func cmdDemo(ctx context.Context, args []string, out io.Writer) error {
 // is a no-op and different content under a loaded version is refused.
 func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "load" {
-		return errors.New("usage: sautictl gazetteer load --file <gazetteer.yaml> --dsn <owner DSN>")
+		return errors.New("usage: sautictl gazetteer load --file <gazetteer.yaml> --dsn <owner DSN> [--dry-run]")
 	}
 	fs := flags("gazetteer load")
 	file := fs.String("file", "config/gated/gazetteer.yaml", "gazetteer file")
-	dsn := fs.String("dsn", "", "operational store owner DSN")
+	dsn := dsnFlag(fs, "operational store owner DSN")
+	dryRun := fs.Bool("dry-run", false, "check the file against the database, and write nothing")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -401,19 +421,33 @@ func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if *dsn == "" {
-		return errors.New("--dsn (the operational store owner) is required")
+		return errors.New("--dsn or SAUTI_DSN (the operational store owner) is required")
 	}
 	conn, err := pgx.Connect(ctx, *dsn)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	loaded, err := opstore.LoadGazetteer(ctx, conn, f, raw)
-	if err != nil {
+	var store opstore.Beginner = conn
+	done, undo := "loaded", func() error { return nil }
+	if *dryRun { // the same writes and checks, inside a transaction that is taken back
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		undo = func() error {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second) // a database that stops answering must not hold the command
+			defer cancel()
+			return tx.Rollback(rctx)
+		}
+		store, done = tx, "dry run, nothing written: would load"
+	}
+	loaded, err := opstore.LoadGazetteer(ctx, store, f, raw)
+	if err = errors.Join(err, undo()); err != nil {
 		return err
 	}
 	if loaded {
-		fmt.Fprintf(out, "gazetteer %s (%s): loaded %d wards, %d landmarks\n", f.Version, f.Status, len(f.Wards), len(f.Landmarks))
+		fmt.Fprintf(out, "gazetteer %s (%s): %s %d wards, %d landmarks\n", f.Version, f.Status, done, len(f.Wards), len(f.Landmarks))
 	} else {
 		fmt.Fprintf(out, "gazetteer %s: already loaded, unchanged\n", f.Version)
 	}
@@ -510,10 +544,11 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("usage: sautictl incident split --dsn <op_console DSN> --survivor <id> --member <id> --staff <UUID> | escalate-handover --dsn <op_ivr DSN> --call <call ID>")
 	}
 	fs := flags("incident split")
-	dsn := fs.String("dsn", "", "operational store DSN as op_console")
+	dsn := dsnFlag(fs, "operational store DSN as op_console")
 	survivorFlag := fs.String("survivor", "", "the incident the call was merged into")
 	memberFlag := fs.String("member", "", "the wrongly merged incident")
 	staffFlag := fs.String("staff", "", "the coordinator's staff identity (identity-provider subject UUID)")
+	yes := fs.Bool("yes", false, "split without asking")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -529,18 +564,42 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("--survivor and --member must differ")
 	}
 	if *dsn == "" {
-		return errors.New("--dsn (op_console) is required")
+		return errors.New("--dsn or SAUTI_DSN (op_console) is required")
 	}
 	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	if err := opstore.New(pool).SplitIncident(ctx, ids[0], ids[1], ids[2]); err != nil {
+	store := opstore.New(pool)
+	merged, err := lastMerge(ctx, store, ids[1])
+	if err != nil {
+		return err
+	}
+	if err := confirm(*yes, "split", fmt.Sprintf("%s was merged at %s. Splitting it from %s sends helpers to it as an emergency of its own.",
+		ids[1], merged.RecordedAt.Format(time.RFC3339), ids[0])); err != nil {
+		return err
+	}
+	if err := store.ConsoleSplitIncidentChecked(ctx, ids[0], ids[1], merged.Seq, ids[2]); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "split %s from %s (logged with staff %s)\n", ids[1], ids[0], ids[2])
 	return nil
+}
+
+// lastMerge is the merge that a split of the incident undoes. The split names
+// it, so that a merge which comes while somebody confirms is left alone.
+func lastMerge(ctx context.Context, store *opstore.Store, member uuid.UUID) (incident.Event, error) {
+	events, err := store.Events(ctx, member)
+	if err != nil {
+		return incident.Event{}, err
+	}
+	for _, e := range slices.Backward(events) {
+		if e.Type == incident.EvMerged {
+			return e, nil
+		}
+	}
+	return incident.Event{}, fmt.Errorf("%s was never merged: nothing to split", member)
 }
 
 // cmdResponder registers synthetic responders and switches availability for
@@ -562,7 +621,7 @@ func cmdResponder(ctx context.Context, args []string, out io.Writer) error {
 		return responderReadiness(ctx, args[1:], out)
 	}
 	fs := flags("responder " + args[0])
-	dsn := fs.String("dsn", "", "operational store DSN as op_console")
+	dsn := dsnFlag(fs, "operational store DSN as op_console")
 	switch args[0] {
 	case "add":
 		keysDir := fs.String("devkeys-dir", ".devkeys", "development key directory")
@@ -617,7 +676,7 @@ func cmdResponder(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New("--id must be a UUID")
 		}
 		if *dsn == "" {
-			return errors.New("--dsn is required")
+			return errors.New("--dsn or SAUTI_DSN is required")
 		}
 		pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
 		if err != nil {
@@ -649,15 +708,17 @@ func cmdDispatch(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("usage: sautictl dispatch status|suspend|resume [flags]")
 	}
 	fs := flags("dispatch " + args[0])
-	dsn := fs.String("dsn", "", "operational store DSN (op_console; op_readonly for status)")
+	dsn := dsnFlag(fs, "operational store DSN (op_console; op_readonly for status)")
 	reason := fs.String("reason", "", "reason code, e.g. coordinator_decision")
 	staffFlag := fs.String("staff", "", "the coordinator's staff subject UUID")
 	cfgDir := fs.String("config", "config", "configuration directory")
+	yes := fs.Bool("yes", false, "suspend or resume without asking")
+	asJSON := fs.Bool("json", false, "print the status as JSON")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	if *dsn == "" {
-		return errors.New("--dsn is required")
+		return errors.New("--dsn or SAUTI_DSN is required")
 	}
 	var staff uuid.UUID
 	if args[0] != "status" {
@@ -690,55 +751,8 @@ func cmdDispatch(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer pool.Close()
 	store := opstore.New(pool)
-	switch args[0] {
-	case "suspend":
-		changed, err := store.SuspendDispatch(ctx, *reason, staff)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "dispatch suspended (changed=%v)\n", changed)
-	case "resume":
-		changed, err := store.ResumeDispatch(ctx, *reason, staff)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "dispatch resumed (changed=%v)\n", changed)
-	default:
-		on, err := store.DispatchSuspended(ctx)
-		if err != nil {
-			return err
-		}
-		state := "active"
-		if on {
-			state = "SUSPENDED"
-		}
-		fmt.Fprintf(out, "dispatch: %s\n", state)
-		// Surge (Build Prompt §10.4): calls waiting for a first acceptance
-		// against responders free now; they queue by severity, then T2.
-		sg, err := store.DispatchSurge(ctx)
-		if err != nil {
-			return err
-		}
-		flag := "no"
-		if sg.Surge {
-			flag = "YES"
-		}
-		fmt.Fprintf(out, "surge: %s (%d waiting, %d free responders)\n", flag, sg.Waiting, sg.Available)
-		log, err := store.ControlLog(ctx, 10)
-		if err != nil {
-			return err
-		}
-		for _, e := range log {
-			who := "automatic"
-			if e.StaffID != nil {
-				who = e.StaffID.String()
-			}
-			fmt.Fprintf(out, "%s  %s %s  by %s", e.At.Format(time.RFC3339), e.Action, e.Reason, who)
-			if e.Action == "stopping_rule_breached" {
-				fmt.Fprintf(out, "  (%d of %d red incidents failed)", e.Failures, e.Window)
-			}
-			fmt.Fprintln(out)
-		}
+	if args[0] == "status" {
+		return dispatchStatus(ctx, store, *asJSON, out)
 	}
-	return nil
+	return setDispatch(ctx, store, args[0] == "suspend", *reason, staff, *yes, out)
 }

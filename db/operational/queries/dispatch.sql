@@ -125,6 +125,15 @@ SELECT op.suspend_dispatch(sqlc.arg(reason)::text, sqlc.narg(staff_id)::uuid)::b
 -- name: ResumeDispatch :one
 SELECT op.resume_dispatch(sqlc.arg(reason)::text, sqlc.narg(staff_id)::uuid)::boolean AS changed;
 
+-- name: DispatchControl :one
+-- The state and the decision behind it, in one read: from two, a decision in
+-- between would be reported with the other's reason.
+SELECT suspended, reason, staff_id, changed_at FROM op.dispatch_control;
+
+-- name: DecideDispatch :one
+SELECT op.decide_dispatch(sqlc.arg(suspend)::boolean, sqlc.arg(reason)::text, sqlc.narg(staff_id)::uuid,
+                          sqlc.arg(seen)::timestamptz)::boolean AS changed;
+
 -- name: AutoSuspendDispatch :one
 SELECT op.auto_suspend_dispatch(sqlc.arg(failures)::int, sqlc.arg(window_size)::int)::boolean AS changed;
 
@@ -207,8 +216,10 @@ FROM op.responder_menu_alert(sqlc.arg(session_key)::bytea, sqlc.arg(responder_id
 -- name: AlertWaits :one
 SELECT op.responder_alert_waits(sqlc.arg(responder_id)::uuid)::boolean AS waits;
 
--- name: AvailableUntil :many
-SELECT upper(period)::timestamptz AS until FROM op.availability
+-- Until when a responder is on duty, and whether their alerts are paused all
+-- the same, because their certificate, insurance or kit check has lapsed.
+-- name: Duty :many
+SELECT upper(period)::timestamptz AS until, (NOT op.responder_eligible_now(responder_id))::boolean AS paused FROM op.availability
 WHERE responder_id = sqlc.arg(responder_id)::uuid AND period @> clock_timestamp();
 
 -- A responder's alerts, newest first (scenario 10: decline reasons shown).

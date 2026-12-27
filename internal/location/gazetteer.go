@@ -333,6 +333,8 @@ func ParseFile(data []byte) (File, error) {
 			DHIS2OrgUnitID: w.DHIS2OrgUnitID, DispatchHubID: w.DispatchHubID})
 	}
 	menuSlots := map[string]map[int]bool{}
+	type wardName struct{ ward, name string }
+	named := map[wardName]string{} // the landmark that a typed name finds
 	for _, l := range raw.Landmarks {
 		if err := validID(l.ID); err != nil {
 			return File{}, err
@@ -372,6 +374,14 @@ func ParseFile(data []byte) (File, error) {
 		}
 		if len(aliases) == 0 {
 			return File{}, fmt.Errorf("location: landmark %s has no matchable name", l.ID)
+		}
+		// A caller who types a name that two places share would be sent help to
+		// the one with the lower ID, with nothing to show the doubt.
+		for _, n := range aliases {
+			if other := named[wardName{l.Ward, n}]; other != "" {
+				return File{}, fmt.Errorf("location: landmarks %s and %s of ward %s are both called %q as a caller's text is compared: give one of them another name", other, l.ID, l.Ward, n)
+			}
+			named[wardName{l.Ward, n}] = l.ID
 		}
 		f.Landmarks = append(f.Landmarks, Landmark{ID: l.ID, WardID: l.Ward, Name: l.Name, Point: l.Point,
 			Cell: cell, Menu: l.Menu, Aliases: aliases})

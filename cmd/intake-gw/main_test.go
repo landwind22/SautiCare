@@ -243,3 +243,19 @@ func TestAHungReadMarksTheGaugesStale(t *testing.T) {
 		}
 	})
 }
+
+// F-34: the texts and the network agree on the code that people dial.
+func TestTheCodeInTheTextsIsServed(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "dev")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_USSD_SERVICE_CODES", "*284*77#")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "SAUTI_USSD_SERVICE_CODES") {
+		t.Fatalf("started without the code in the texts: %v", err)
+	}
+	if err := servesNamedCode([]string{"*384*1#", "*284*77#"}, "*284*77#"); err != nil {
+		t.Fatal(err)
+	}
+	if err := servesNamedCode([]string{"*384*1#"}, "*284*77#"); err == nil || !strings.Contains(err.Error(), "*284*77#") {
+		t.Fatalf("a code that nobody serves: %v", err)
+	}
+}

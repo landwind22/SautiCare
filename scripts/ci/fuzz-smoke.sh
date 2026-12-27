@@ -6,6 +6,8 @@ T=${FUZZTIME:-20s}
 go test -run='^$' -fuzz='^FuzzParseReference$' -fuzztime="$T" ./internal/incident/
 go test -run='^$' -fuzz='^FuzzFoldSeverityNeverFalls$' -fuzztime="$T" ./internal/incident/
 go test -run='^$' -fuzz='^FuzzATForm$' -fuzztime="$T" ./internal/platform/africastalking/
+go test -run='^$' -fuzz='^FuzzDeliveryReport$' -fuzztime="$T" ./internal/platform/africastalking/
+go test -run='^$' -fuzz='^FuzzMenuAlwaysAnswers$' -fuzztime="$T" ./internal/respond/
 go test -run='^$' -fuzz='^FuzzClassifyNeverPanics$' -fuzztime="$T" ./internal/triage/
 go test -run='^$' -fuzz='^FuzzAnswerNeverPanics$' -fuzztime="$T" ./internal/intake/
 go test -run='^$' -fuzz='^FuzzEventDecode$' -fuzztime="$T" ./internal/platform/ari/

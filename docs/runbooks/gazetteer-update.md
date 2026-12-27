@@ -5,7 +5,7 @@
 | Owner | Field Coordinator (content) with the technical operator (load) |
 | Severity | SEV-3 (planned change) |
 | Alert / trigger | new or corrected ward and landmark lists; intake-gw refusing to start with `opstore: no gazetteer loaded` |
-| Last reviewed: | 2026-11-14 |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -16,6 +16,7 @@ Ward menus (screen 6), landmark menus (screen 7) and free-text matching come fro
 - Mobilisation delivers the agreed per-ward landmark lists and GPS points.
 - A ward reports a wrong or missing landmark.
 - intake-gw fails at start-up because no version is loaded.
+- A new release spells aliases in another way (`ng'`, `ng’` and `ŋ` are one letter since migration 0052). After such a release, load the same file once with `--dry-run`. If it says that aliases are stored in an older spelling, give the file a new version and load it. Until then, those names are matched less well, and more callers are rung back about the place. The same holds the other way: an older release that takes over again matches the names of the new version less well. Load the version that was in force before, under a new version name, with the `sautictl` of that release.
 
 ## Impact
 No dispatch-path impact while the version in force stays loaded. A wrong landmark sends responders to the wrong zone. The `needs_location_callback` fallback covers free text only, not a wrong menu entry.
@@ -25,10 +26,10 @@ No dispatch-path impact while the version in force stays loaded. A wrong landmar
 2. Validate the file without a database: `go test ./internal/location/ -run TestRepositoryGazetteer`.
 
 ## Mitigation
-1. Edit `config/gated/gazetteer.yaml` and give it a **new `version`**. Set `status: approved` only when the lists are agreed with ward leadership. At most eight wards: wards 1–8 and "Somewhere else" fill the single-digit ward menu, and a file with more is refused.
+1. Edit `config/gated/gazetteer.yaml` and give it a **new `version`**. Set `status: approved` only when the lists are agreed with ward leadership. At most eight wards: wards 1–8 and "Somewhere else" fill the single-digit ward menu, and a file with more is refused. So is a file in which two landmarks of one ward have the same name or alias, whatever the capitals, the accents and the kind of apostrophe: a caller who types that name could mean either. A version that was loaded before this rule is not checked again, so load the file with `--dry-run` once after the update to this release. console-api reads its own copy of the file at `config/gated/gazetteer.yaml` and does not start with one that is refused: correct that copy too.
 2. Run `go test ./internal/intake/ -run TestEveryRenderedScreenFitsLimitAndGSM7`: every ward's landmark menu must fit the operator limit in both languages.
 3. During the study window: add the amendment record, and record a deviation for the correction.
-4. Load, as the operational store owner: `sautictl gazetteer load --file config/gated/gazetteer.yaml --dsn <owner DSN>`. Loading the same version again is a no-op; different content under a loaded version is refused, and so is any row inserted by hand under a published version (`gazetteer is frozen`).
+4. Check it against the database first with `--dry-run`, which writes nothing. Then load it, as the operational store owner: `sautictl gazetteer load --file config/gated/gazetteer.yaml --dsn <owner DSN>`. Loading the same version again is a no-op; different content under a loaded version is refused, and so is any row inserted by hand under a published version (`gazetteer is frozen`).
 5. Check that every active responder can still be placed: dispatch finds a responder by their stage's zone in the version in force, and new registrations are refused unless the stage is in the responder's ward in that version. As `op_readonly`, list the responders the new version cannot place. Each one is never alerted until re-registered at a stage of the new version, so tell the coordinator lead.
 
    ```sql

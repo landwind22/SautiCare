@@ -72,14 +72,14 @@ func (s *Store) AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, er
 	return waits, mapErr(err)
 }
 
-// AvailableUntil returns when the responder's current availability period
-// ends; false when they are off.
-func (s *Store) AvailableUntil(ctx context.Context, responderID uuid.UUID) (time.Time, bool, error) {
-	rows, err := s.q.AvailableUntil(ctx, pgID(responderID))
+// Duty returns whether the responder is on duty, and whether alerts reach
+// them (op_intake).
+func (s *Store) Duty(ctx context.Context, responderID uuid.UUID) (responder.Duty, error) {
+	rows, err := s.q.Duty(ctx, pgID(responderID))
 	if err != nil || len(rows) == 0 {
-		return time.Time{}, false, err
+		return responder.Duty{}, err
 	}
-	return rows[0].Time.UTC(), true, nil
+	return responder.Duty{On: true, Until: rows[0].Until.Time.UTC(), Paused: rows[0].Paused}, nil
 }
 
 // AlertHistoryFor returns a responder's alerts, newest first (op_readonly,
@@ -333,6 +333,24 @@ func (s *Store) SuspendDispatch(ctx context.Context, reason string, staff uuid.U
 // ResumeDispatch resumes dispatch for a coordinator (op_console).
 func (s *Store) ResumeDispatch(ctx context.Context, reason string, staff uuid.UUID) (bool, error) {
 	ok, err := s.q.ResumeDispatch(ctx, opdb.ResumeDispatchParams{Reason: reason, StaffID: staffArg(staff)})
+	return ok, mapErr(err)
+}
+
+// DispatchControl reads the decision that stands.
+func (s *Store) DispatchControl(ctx context.Context) (dispatch.Control, error) {
+	r, err := s.q.DispatchControl(ctx)
+	if err != nil {
+		return dispatch.Control{}, fmt.Errorf("opstore: dispatch control: %w", err)
+	}
+	return dispatch.Control{Suspended: r.Suspended, At: r.ChangedAt.Time.UTC(), Reason: r.Reason, StaffID: idPtr(r.StaffID)}, nil
+}
+
+// DecideDispatch suspends or resumes dispatch for a coordinator who was shown
+// the decision seen (op_console). It is false, and changes nothing, if another
+// decision has come since.
+func (s *Store) DecideDispatch(ctx context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error) {
+	ok, err := s.q.DecideDispatch(ctx, opdb.DecideDispatchParams{Suspend: suspend, Reason: reason, StaffID: staffArg(staff),
+		Seen: pgtype.Timestamptz{Time: seen.At, Valid: true}})
 	return ok, mapErr(err)
 }
 

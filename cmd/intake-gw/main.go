@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -84,6 +85,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Everyone dials the same code (ADR-0067): a registered responder gets
+	// their menu, everyone else the emergency questions.
+	codes := env.List("SAUTI_USSD_SERVICE_CODES")
+	if err := servesNamedCode(codes, cfg.FrontDoor.USSDCode); err != nil {
+		return err
+	}
 	if senv == "production" {
 		if err := cfg.ProductionReady(); err != nil {
 			return err
@@ -128,8 +135,6 @@ func run(log *slog.Logger) error {
 	svc := built.Service
 	// The error screen comes before the caller's language is known.
 	errorText := cfg.Screens.InternalError["en"]
-	// Everyone dials the same code (ADR-0067): a registered responder gets
-	// their menu, everyone else the emergency questions.
 	menu, err := respond.New(respond.Config{Store: store, Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
 		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: built.Gazetteer, AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended,
 		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2,
@@ -140,7 +145,7 @@ func run(log *slog.Logger) error {
 	reg := metrics.NewRegistry()
 	pg.ExportPool(reg, pool)
 	ussd, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{
-		Provider: "at", PathToken: token, ServiceCodes: env.List("SAUTI_USSD_SERVICE_CODES"),
+		Provider: "at", PathToken: token, ServiceCodes: codes,
 		ErrorText:  errorText,
 		Requests:   reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received with the right path token."),
 		Fallbacks:  reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
@@ -356,4 +361,13 @@ func (d deliveryReports) RecordDeliveryReport(ctx context.Context, r africastalk
 		return africastalking.ErrUnknownMessage
 	}
 	return err
+}
+
+// servesNamedCode refuses to start when the texts tell people to dial a code
+// that this process would turn away (F-34).
+func servesNamedCode(codes []string, named string) error {
+	if !slices.Contains(codes, named) {
+		return fmt.Errorf("intake-gw: config/front-door.yaml tells people to dial %s, and SAUTI_USSD_SERVICE_CODES does not serve it", named)
+	}
+	return nil
 }
