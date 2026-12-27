@@ -22,6 +22,19 @@ type forwardStore struct {
 	settled  []string
 	acked    []string
 	slowRead bool // MessageFacts answers only when its deadline has passed
+	failAck  error
+}
+
+// errStoreHangs makes a store fake answer only when its deadline has passed.
+var errStoreHangs = errors.New("store hangs")
+
+// ackResult is how a store fake answers an acknowledgement.
+func ackResult(ctx context.Context, err error) error {
+	if errors.Is(err, errStoreHangs) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return err
 }
 
 func (s *forwardStore) DueForwardCalls(context.Context, int) ([]dispatch.ForwardCall, error) {
@@ -51,7 +64,10 @@ func (s *forwardStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.
 	}
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma"}, nil
 }
-func (s *forwardStore) AcknowledgeForward(_ context.Context, _ uuid.UUID, facility string) (bool, error) {
+func (s *forwardStore) AcknowledgeForward(ctx context.Context, _ uuid.UUID, facility string) (bool, error) {
+	if err := ackResult(ctx, s.failAck); err != nil {
+		return false, err
+	}
 	s.acked = append(s.acked, facility)
 	return true, nil
 }
@@ -103,9 +119,10 @@ func TestForwardCalls(t *testing.T) {
 }
 
 type coordStore struct {
-	calls  []dispatch.CoordinatorCall
-	acked  map[uuid.UUID]int64
-	limits []int
+	calls   []dispatch.CoordinatorCall
+	acked   map[uuid.UUID]int64
+	limits  []int
+	failAck error
 }
 
 func (s *coordStore) ClaimCoordinatorCalls(_ context.Context, _ time.Duration, limit int) ([]dispatch.CoordinatorCall, error) {
@@ -115,7 +132,10 @@ func (s *coordStore) ClaimCoordinatorCalls(_ context.Context, _ time.Duration, l
 	s.calls = s.calls[n:]
 	return out, nil
 }
-func (s *coordStore) AcknowledgeCoordinatorCall(_ context.Context, id uuid.UUID, seq int64) error {
+func (s *coordStore) AcknowledgeCoordinatorCall(ctx context.Context, id uuid.UUID, seq int64) error {
+	if err := ackResult(ctx, s.failAck); err != nil {
+		return err
+	}
 	s.acked[id] = seq
 	return nil
 }
@@ -631,8 +651,8 @@ func TestASiblingThatCannotBeHungUpKeepsItsLine(t *testing.T) {
 	cc.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: "out-2", Digit: "1"})
 	cc.mu.Lock()
 	_, busy := cc.busy["out-1"]
-	_, tracked := cc.calls["out-1"]
 	cc.mu.Unlock()
+	tracked := cc.live.call("out-1") != nil
 	if !busy || !tracked {
 		t.Fatalf("the sibling that is still live was released: busy %v tracked %v", busy, tracked)
 	}

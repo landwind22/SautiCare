@@ -43,6 +43,8 @@ type alertARI struct {
 }
 
 func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.stopped = append(a.stopped, pb)
 	return nil
 }
