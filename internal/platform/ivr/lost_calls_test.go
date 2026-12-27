@@ -256,6 +256,46 @@ func TestATermThatEndsDuringASlowLogWriteHangsNobodyUp(t *testing.T) {
 	})
 }
 
+// The other phone rang out, and the term ends while the database is slow to log
+// that. The person who called is the next leader's, prompt and hang-up included.
+func TestATermThatEndsAfterNoAnswerHangsNobodyUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resp := uuid.NewV7()
+		st := &bridgeStore{slowFinish: true, responders: map[string]uuid.UUID{responderNum: resp},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		term, end := context.WithCancel(t.Context())
+		b.Handle(term, Event{Type: EventStasisStart, ChannelID: "in-1", CallerNumber: responderNum, Args: []string{"bridge"}})
+		time.AfterFunc(b.c.NoAnswerAfter+b.c.OpTimeout/2, end)
+		time.Sleep(finishFor + 2*time.Minute)
+		if len(a.hungUp)+len(a.continued)+len(a.destroyed) != 0 || a.heard("in-1", "sauti/en/bridge-no-answer") != 0 {
+			t.Fatalf("hung up %v, handed over %v, destroyed %v, played %v", a.hungUp, a.continued, a.destroyed, a.plays)
+		}
+	})
+}
+
+// The event stream drops while a caller whom the last leader left behind cannot
+// be handed over. The term goes on, and so do the tries.
+func TestAnAdoptedCallIsHandedOverAfterTheStreamDrops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		a.channels, a.down = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}, true
+		stream, drops := context.WithCancel(t.Context())
+		if err := b.AdoptLost(t.Context(), stream); err != nil {
+			t.Fatal(err)
+		}
+		drops()
+		a.mu.Lock()
+		a.down = false
+		a.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if got := a.moved(); !slices.Equal(got, []string{"in-1→" + FallbackContext}) {
+			t.Fatalf("handed over %v", got)
+		}
+	})
+}
+
 // A key of a bridge call is handled within the term, unlike the other keys: what
 // it starts must not outlast the term either.
 func TestAKeyOfABridgeCallHasNoGrace(t *testing.T) {
@@ -651,7 +691,7 @@ func TestAdoptionIsTriedAgainUntilAsteriskAnswers(t *testing.T) {
 		a.channels = []ari.Channel{{ID: "asked", App: "sauti-alerts", Arg: "bridge"}}
 		a.failLists = 2
 		done := make(chan error, 1)
-		go func() { done <- b.AdoptLost(t.Context()) }()
+		go func() { done <- b.AdoptLost(t.Context(), t.Context()) }()
 		time.Sleep(adoptGrace + readoptAfter + time.Millisecond)
 		synctest.Wait()
 		if got := a.moved(); len(got) != 0 {
