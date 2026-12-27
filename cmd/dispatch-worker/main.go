@@ -157,8 +157,6 @@ func run(log *slog.Logger) error {
 	adminErr := make(chan error, 1)
 	go func() { adminErr <- adminSrv.ListenAndServe() }()
 
-	log.Info("dispatch-worker starting", "env", senv, "config", cfg.Fingerprint, "mode", built.Params.Mode,
-		"dispatch_logic", built.LogicVersion, "gazetteer", built.Gazetteer.Version)
 	onErr := func(id uuid.UUID, err error) {
 		if errors.Is(err, dispatch.ErrStoppingRuleBreached) {
 			// O6: an alarm for the coordinator and the PI; resuming is a
@@ -189,6 +187,9 @@ func run(log *slog.Logger) error {
 			return err
 		})
 	}()
+
+	log.Info("dispatch-worker starting", "env", senv, "config", cfg.Fingerprint, "mode", built.Params.Mode,
+		"dispatch_logic", built.LogicVersion, "gazetteer", built.Gazetteer.Version)
 
 	err = lifecycle.Await(ctx, stop, adminErr, leaderErr)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
