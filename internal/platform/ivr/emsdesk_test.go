@@ -263,6 +263,7 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		after(2 * DefaultDeskTalk) // others are served first, and the database is slow
 		round("before it is served", 0, 0)
 		serve(t.Context())
 		for range 8 {
