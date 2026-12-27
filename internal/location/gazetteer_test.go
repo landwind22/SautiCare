@@ -75,7 +75,7 @@ func TestParseFileDerivesCells(t *testing.T) {
 func TestParseFileRejectsInvalidGazetteers(t *testing.T) {
 	sixMenu := "version: v\nstatus: placeholder\nwards:\n  - {id: w01, name: {en: A, lg: A}, centre: {lat: 0.38, lon: 32.56}}\nlandmarks:\n"
 	for i := 1; i <= 6; i++ {
-		sixMenu += "  - {id: l" + string(rune('0'+i)) + ", ward: w01, name: {en: L, lg: L}, point: {lat: 0.38, lon: 32.56}, menu: " + string(rune('0'+i)) + "}\n"
+		sixMenu += "  - {id: l" + string(rune('0'+i)) + ", ward: w01, name: {en: L" + string(rune('0'+i)) + ", lg: L" + string(rune('0'+i)) + "}, point: {lat: 0.38, lon: 32.56}, menu: " + string(rune('0'+i)) + "}\n"
 	}
 	// Wards 1-8 and "Somewhere else" fill the single-digit ward menu.
 	nineWards := "version: v\nstatus: placeholder\nwards:\n"
@@ -101,6 +101,29 @@ func TestParseFileRejectsInvalidGazetteers(t *testing.T) {
 	for name, doc := range cases {
 		if _, err := ParseFile([]byte(doc)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Two places of one ward whose names a caller's text cannot tell apart are
+// refused, also when they differ only in how the apostrophe is typed. The same
+// name in two wards is no problem: the caller has chosen the ward before.
+func TestPlacesOfAWardHaveDifferentNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		old, new string
+		want     string
+	}{
+		"the same alias":             {"name: {en: \"Clinic\", lg: \"Ddwaliro\"}", "name: {en: \"Clinic\", lg: \"MARKET\"}", "w01_l1 and w01_l2"},
+		"another apostrophe":         {"\"Kawempe Market\"]", "\"Ng'anda\"]\n  - {id: w01_y, ward: w01, name: {en: \"Ŋanda\", lg: \"Y\"}, point: {lat: 0.37, lon: 32.55}}", "w01_l1 and w01_y"},
+		"the same name in two wards": {"\"Kawempe Market\"]", "\"Kawempe Market\"]\n  - {id: w02_y, ward: w02, name: {en: \"Market\", lg: \"Akatale\"}, point: {lat: 0.39, lon: 32.56}}", ""},
+	} {
+		doc := strings.Replace(sample, tc.old, tc.new, 1)
+		if doc == sample {
+			t.Fatalf("%s: the case changes nothing", name)
+		}
+		_, err := ParseFile([]byte(doc))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
