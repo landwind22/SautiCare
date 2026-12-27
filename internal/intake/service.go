@@ -288,6 +288,14 @@ func (s *Service) HandleUSSD(ctx context.Context, r USSDRequest) (Screen, error)
 		ConsumedLen: len(r.Text), MAC: macs[0], IncidentID: incidentID, MatchedLandmark: sess.landmark})
 }
 
+// Began reports whether this USSD session is already answering Tool 1. On a
+// code that also serves responders, such a session stays with Tool 1: its
+// next key answers a question, never the responder menu.
+func (s *Service) Began(ctx context.Context, provider, sessionID string) (bool, error) {
+	_, ok, err := s.d.Steps.Latest(ctx, provider, sessionID)
+	return ok, err
+}
+
 // newInput returns the answer this callback adds: the text after the input
 // the previous step consumed, which must be an unchanged prefix.
 func (s *Service) newInput(ctx context.Context, r USSDRequest, prev Step) (string, error) {

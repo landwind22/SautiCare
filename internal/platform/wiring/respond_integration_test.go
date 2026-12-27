@@ -43,7 +43,11 @@ func dialMenu(t *testing.T, s *respond.Service, phone pii.Phone, text string) in
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	sc, err := s.HandleUSSD(ctx, intake.USSDRequest{Provider: "at", SessionID: "R", ServiceCode: "*384*2#", Phone: phone, Text: text})
+	id, ok, err := s.Recognise(ctx, phone)
+	if err != nil || !ok {
+		t.Fatalf("responder not recognised: %v %v", ok, err)
+	}
+	sc, err := s.Menu(ctx, id, intake.USSDRequest{Provider: "at", SessionID: "R", ServiceCode: "*384*1#", Phone: phone, Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}

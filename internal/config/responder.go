@@ -28,7 +28,7 @@ type DeclineReason struct {
 // Responder menu texts (keys of Responder.Menu) and the placeholders each
 // may carry.
 var responderMenu = map[string][]string{
-	"not_registered": nil, "alert": {"ref", "colour", "category"}, "accept": nil, "decline": nil, "availability": nil,
+	"alert": {"ref", "colour", "category"}, "accept": nil, "decline": nil, "availability": nil, "report": nil,
 	"no_alert": nil, "accepted": {"ref", "landmark", "ward"}, "assigned": {"ref", "landmark", "ward"}, "already_taken": nil,
 	"already_assigned": nil, "no_longer_needed": nil, "declined": {"ref"}, "decline_why": nil, "switch_on": nil, "switch_off": nil,
 	"available_until": {"until"}, "switched_off": nil, "invalid": nil,

@@ -2,6 +2,7 @@ package respond
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"strings"
@@ -146,7 +147,11 @@ func dial(t *testing.T, s *Service, text string) intake.Screen {
 func dialIn(t *testing.T, s *Service, session, text string) intake.Screen {
 	t.Helper()
 	p, _ := pii.ParsePhone("0772000301")
-	sc, err := s.HandleUSSD(context.Background(), intake.USSDRequest{Provider: "at", SessionID: session, ServiceCode: "*384*2#", Phone: p, Text: text})
+	id, ok, err := s.Recognise(context.Background(), p)
+	if err != nil || !ok {
+		t.Fatalf("%q: responder not recognised: %v %v", text, ok, err)
+	}
+	sc, err := s.Menu(context.Background(), id, intake.USSDRequest{Provider: "at", SessionID: session, ServiceCode: "*384*1#", Phone: p, Text: text})
 	if err != nil {
 		t.Fatalf("%q: %v", text, err)
 	}
@@ -161,10 +166,45 @@ func pending(role responder.Role) dispatch.ResponderAlert {
 		Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: "w01", Landmark: "w01_market"}}
 }
 
-// A number that is not a registered responder hears so and nothing else.
-func TestUnregisteredNumber(t *testing.T) {
-	if sc := dial(t, service(t, &fakeStore{}, false), ""); !sc.End || !strings.Contains(sc.Text, "not registered") {
-		t.Fatalf("%+v", sc)
+// Only a registered number is a responder's; a withheld one is nobody's.
+func TestRecogniseOnlyRegisteredNumbers(t *testing.T) {
+	p, _ := pii.ParsePhone("0772000301")
+	for name, tc := range map[string]struct {
+		known bool
+		phone pii.Phone
+		want  bool
+	}{"registered": {true, p, true}, "not registered": {false, p, false}, "withheld": {true, pii.Phone{}, false}} {
+		_, ok, err := service(t, &fakeStore{id: uuid.NewV7(), known: tc.known}, false).Recognise(context.Background(), tc.phone)
+		if err != nil || ok != tc.want {
+			t.Errorf("%s: %v %v, want %v", name, ok, err, tc.want)
+		}
+	}
+}
+
+// A responder can report an emergency from their own menu, whatever it shows
+// and after stepping through it; no key below the top does.
+func TestResponderCanReportFromTheMenu(t *testing.T) {
+	p, _ := pii.ParsePhone("0772000301")
+	assigned := pending(responder.RoleVHT)
+	assigned.Outcome, assigned.Assigned = dispatch.OutcomeAccepted, true
+	for name, f := range map[string]*fakeStore{
+		"no alert": {id: uuid.NewV7(), known: true},
+		"alert":    {id: uuid.NewV7(), known: true, alert: pending(responder.RoleVHT), hasAlert: true},
+		"assigned": {id: uuid.NewV7(), known: true, alert: assigned, hasAlert: true},
+	} {
+		s := service(t, f, false)
+		if sc := dial(t, s, ""); !strings.HasSuffix(sc.Text, "\n4 New emergency") {
+			t.Errorf("%s: the menu does not offer a report: %q", name, sc.Text)
+		}
+		for text, want := range map[string]bool{"4": true, "8*4": true, "3*4": false} {
+			_, err := s.Menu(context.Background(), f.id, intake.USSDRequest{Provider: "at", SessionID: "S", Phone: p, Text: text})
+			if errors.Is(err, ErrReport) != want {
+				t.Errorf("%s, %q: %v, want a report: %v", name, text, err, want)
+			}
+		}
+		if len(f.accepted) != 0 || len(f.declined) != 0 {
+			t.Errorf("%s: a report answered the alert", name)
+		}
 	}
 }
 
