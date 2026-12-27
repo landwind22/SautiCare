@@ -3,7 +3,6 @@
 package opstore_test
 
 import (
-	"context"
 	"os"
 	"regexp"
 	"slices"
@@ -225,7 +224,7 @@ func TestTheRunbookMovesStrayEvents(t *testing.T) {
 		t.Fatal("the runbook has no script")
 	}
 	c := pgtest.Cluster(t)
-	ctx, owner := context.Background(), c.Owner(t, pg.StoreOperational)
+	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
 	var part string
 	if err := owner.QueryRow(ctx, "SELECT 'op.incident_events_y' || to_char(now() AT TIME ZONE 'UTC', 'YYYY') || 'm' || to_char(now() AT TIME ZONE 'UTC', 'MM')").Scan(&part); err != nil {
 		t.Fatal(err)
