@@ -74,27 +74,27 @@ type DeskCalls struct {
 	live *menuCalls
 
 	mu sync.Mutex
-	// found are the answered calls that Asterisk named last (Outbound.Adopt),
-	// and until when each may wait to be served.
-	found map[string]time.Time
+	// found are the answered calls that Asterisk named last and that wait to be
+	// served (Outbound.Adopt).
+	found map[string]bool
 }
 
 // looked keeps RunOnce from ending a found call that is about to be served.
 func (d *DeskCalls) looked(found []ari.Channel) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.found = map[string]time.Time{}
+	d.found = map[string]bool{}
 	for _, ch := range found {
-		d.found[ch.ID] = time.Now().Add(d.c.Talk)
+		d.found[ch.ID] = true
 	}
 }
 
 // serves reports whether this process serves the call, or is about to.
 func (d *DeskCalls) serves(ch string) bool {
 	d.mu.Lock()
-	until := d.found[ch]
+	found := d.found[ch]
 	d.mu.Unlock()
-	return time.Now().Before(until) || d.live.serves(ch)
+	return found || d.live.serves(ch)
 }
 
 // NewDeskCalls validates the wiring.

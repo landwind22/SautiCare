@@ -75,12 +75,12 @@ func (o Outbound) Adopt(ctx context.Context) (serve func(stream context.Context)
 	if o.Coordinator != nil {
 		o.Coordinator.looked(chans, err == nil)
 	}
+	if o.Desk != nil {
+		o.Desk.looked(chans)
+	}
 	if err != nil {
 		o.Log.Error("answered calls not looked for; trying again", "err", err)
 		return nil, err
-	}
-	if o.Desk != nil {
-		o.Desk.looked(chans)
 	}
 	kinds := map[string][]ari.Channel{}
 	for _, ch := range chans {
@@ -543,7 +543,8 @@ const lineUnknownFor = 15 * time.Second
 
 // looked records whether Asterisk said which calls it holds (Outbound.Adopt).
 // The lines of the calls that it found are held before the line may be rung
-// again, for as long as it takes to serve them: Handle then holds them.
+// again. Serving a call frees its line at the end, also if the call is gone by
+// then; if it is never served, because the event stream drops, reconcile does.
 func (k *CoordinatorCalls) looked(found []ari.Channel, ok bool) {
 	served := map[string]bool{}
 	for _, ch := range found {
@@ -561,7 +562,7 @@ func (k *CoordinatorCalls) looked(found []ari.Channel, ok bool) {
 	for _, ch := range found {
 		_, held := k.busy[ch.ID]
 		if ch.Arg(0) == "escalation" && ch.Arg(5) != backupArg && !held && !served[ch.ID] {
-			k.busy[ch.ID] = k.c.Now().Add(lineUnknownFor)
+			k.busy[ch.ID] = time.Time{}
 		}
 	}
 }
