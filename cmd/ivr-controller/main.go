@@ -485,9 +485,6 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			if out.Bridge != nil {
 				out.Bridge.Forget()
 			}
-			if out.Desk != nil {
-				out.Desk.HangUpAll(context.WithoutCancel(lctx))
-			}
 		}()
 		var sub sync.WaitGroup
 		defer sub.Wait()

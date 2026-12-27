@@ -5,9 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -59,6 +58,7 @@ type menuCalls struct {
 	limit     time.Duration   // the longest a call goes without a key it offers
 	fixed     bool            // limit is the call's whole time: no key moves it
 	freed     func(ch string) // the call is over
+	waiting   atomic.Int64    // events of this kind not handled yet (Lanes)
 
 	run   sync.Mutex // serialises the calls' events and their timers
 	mu    sync.Mutex // guards calls; RunOnce also ends calls, without run
@@ -127,7 +127,11 @@ func (m *menuCalls) handle(ctx context.Context, e Event) {
 			return
 		}
 		st.current = ""
+		if failed(e) {
+			m.log.Error(m.kind+" call prompt not played", "incident", st.incident)
+		}
 		if st.done || failed(e) {
+			st.until = time.Now() // if the hang-up is refused, it is tried again and the prompt is not
 			m.hangUp(ctx, e.ChannelID, st)
 			return
 		}
@@ -177,6 +181,10 @@ func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int
 		return
 	}
 	if st.over {
+		if m.waiting.Load() > 0 { // perhaps the key
+			m.arm(ctx, ch, st, menuWait)
+			return
+		}
 		m.release(ch)
 		return
 	}
@@ -260,8 +268,8 @@ func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
 }
 
 // linger frees the line of a call that is over. A key that was pressed before
-// may still wait in the lane, so the call's state stays until its end event, or
-// for menuWait if that never comes.
+// may still wait in the lane, so the call's state stays until its end event. If
+// that never comes, it stays for menuWait, and then until the lane is empty.
 func (m *menuCalls) linger(ctx context.Context, ch string, st *menuCall) {
 	st.over = true
 	m.free(ch)
@@ -274,9 +282,8 @@ func (m *menuCalls) call(ch string) *menuCall {
 	return m.calls[ch]
 }
 
-// forget leaves every call to the next leader, which finds them in Asterisk. It
-// returns their channels.
-func (m *menuCalls) forget() []string {
+// forget leaves every call to the next leader, which finds them in Asterisk.
+func (m *menuCalls) forget() {
 	m.run.Lock()
 	defer m.run.Unlock()
 	m.mu.Lock()
@@ -286,9 +293,7 @@ func (m *menuCalls) forget() []string {
 			st.timer.Stop()
 		}
 	}
-	left := slices.Collect(maps.Keys(m.calls))
 	clear(m.calls)
-	return left
 }
 
 // release forgets a call that is over. Its timer then finds nothing to do.

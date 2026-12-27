@@ -141,11 +141,14 @@ GRANT EXECUTE ON FUNCTION op.bridge_targets_for_caller(bytea[]) TO op_ivr;
 --    that a new leader takes over can be acknowledged late, or once more. The
 --    newer one then rang again at once, and the backup line later than it should.
 --    rung_seq is the newest escalation that the last ring announced. The claim is
---    0051's in all else.
+--    0051's in all else. For the rings before this migration it is a guess, and a
+--    careful one: an escalation of the last minute before the ring may have come
+--    too late for it. If the guess is too old, the line rings once too often. If
+--    it is too new, an escalation waits.
 ALTER TABLE op.coordinator_calls ADD COLUMN rung_seq bigint;
 UPDATE op.coordinator_calls c
    SET rung_seq = (SELECT max(e.seq) FROM op.incident_events e
-                    WHERE e.incident_id = c.incident_id AND e.type = 'incident.escalated' AND e.recorded_at <= c.last_call_at)
+                    WHERE e.incident_id = c.incident_id AND e.type = 'incident.escalated' AND e.recorded_at <= c.last_call_at - interval '1 minute')
  WHERE c.last_call_at IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION op.claim_coordinator_calls(p_retry interval, p_limit int)

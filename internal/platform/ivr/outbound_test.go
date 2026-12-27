@@ -82,6 +82,9 @@ func (s *forwardStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.
 	}
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma"}, nil
 }
+func (s *forwardStore) ForwardAcknowledged(_ context.Context, _ uuid.UUID, facility string) (bool, error) {
+	return slices.Contains(s.acked, facility), s.failAck
+}
 func (s *forwardStore) AcknowledgeForward(ctx context.Context, _ uuid.UUID, facility string) (bool, error) {
 	if err := ackResult(ctx, s.failAck); err != nil {
 		return false, err
