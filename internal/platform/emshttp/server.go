@@ -159,7 +159,11 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner)
 		return
 	}
 	if s.Read != nil {
-		s.Read(p.ID, after, page.Next)
+		next := page.Next
+		if r.Method == http.MethodHead { // its answer carries no messages
+			next = after
+		}
+		s.Read(p.ID, after, next)
 	}
 	write(w, http.StatusOK, "application/json", page)
 }

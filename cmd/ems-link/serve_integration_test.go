@@ -76,12 +76,22 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var pushed []emslink.Message
+	var admin string
+	during := make(chan []emslink.Thread, 1) // what the console reads while 912 takes the request
 	partner := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		if m, err := emslink.Decode(data); err == nil {
 			mu.Lock()
 			pushed = append(pushed, m)
+			from := admin
 			mu.Unlock()
+			if m.Type == emslink.AmbulanceRequested {
+				var a emshttp.Answers
+				if reader, err := emshttp.NewAnswersReader(from + "/answers"); err == nil {
+					a, _, _ = reader.Answers(r.Context())
+				}
+				during <- a.Incidents
+			}
 		}
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -96,7 +106,9 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 	text, stop := begin(t, ctx, "serve", "-addr", "127.0.0.1:0", "-admin", "127.0.0.1:0", "-dir", dir, "-facilities", "hc_test_1",
 		"-to", partner.URL+"/in", "-to-ca", ca, "-to-pin", emshttp.Pin(cert.TLS.Leaf))
 	defer stop()
-	admin := regexp.MustCompile(`http://[0-9.:]+`).FindString(text)
+	mu.Lock()
+	admin = regexp.MustCompile(`http://[0-9.:]+`).FindString(text)
+	mu.Unlock()
 	api := regexp.MustCompile(`https://\S+/messages`).FindString(text)
 
 	// The incident comes after the start.
@@ -211,6 +223,9 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatalf("console-api reads %+v, want a request that 912 has", threads.Incidents)
 		}
+	}
+	if x := <-during; len(x) != 1 || x[0].RequestID == nil || x[0].Received || x[0].NotGiven {
+		t.Errorf("while 912 takes the request, console-api reads %+v, want that nobody can tell", x)
 	}
 	// A new gazetteer version shows in the reference data without a restart.
 	next := []byte(strings.Replace(string(raw), `version: "`+places.Version+`"`, `version: "next"`, 1))

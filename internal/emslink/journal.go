@@ -43,7 +43,7 @@ type Journal struct {
 	order    []Message
 	readTo   int                // 912 has all that is before this place in out
 	givenTo  int                // 912 was given all that is before this place
-	taken    map[uuid.UUID]bool // the messages that 912's own address took, or false if it may have
+	pushed   map[uuid.UUID]push // the messages that went to 912's own address
 }
 
 // receivedKey keeps the message IDs of two partners apart.
@@ -84,7 +84,7 @@ func (j *Journal) ready() {
 	j.seal, _ = aes.NewCipher(key)
 	j.known, j.about = map[uuid.UUID][sha256.Size]byte{}, map[incident.Reference][]int{}
 	j.erased, j.received = map[incident.Reference]bool{}, map[receivedKey][sha256.Size]byte{}
-	j.taken = map[uuid.UUID]bool{}
+	j.pushed = map[uuid.UUID]push{}
 }
 
 // Publish adds messages to the feed. The same message again changes nothing.
@@ -282,14 +282,37 @@ func (j *Journal) ReadBy912(after, next string) {
 	}
 }
 
-// PushedTo912 notes how sending a message to 912's own address went. A later
-// failure or refusal says nothing about the copy that went out before it.
+// push is what is known about a message that went to 912's own address.
+type push int
+
+const (
+	pushing push = iota + 1 // the first try is under way
+	maybe                   // a try ended, and 912 may have the message or not
+	taken
+)
+
+// PushingTo912 notes that a message is about to go to 912's own address. From
+// now on 912 may have it.
+func (j *Journal) PushingTo912(id uuid.UUID) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	j.pushed[id] = max(j.pushed[id], pushing)
+}
+
+// PushedTo912 notes how it went. A later failure or refusal says nothing about
+// the copy that went out before it.
 func (j *Journal) PushedTo912(id uuid.UUID, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ready()
-	if err == nil || errors.Is(err, ErrUncertain) {
-		j.taken[id] = j.taken[id] || err == nil
+	switch {
+	case err == nil:
+		j.pushed[id] = taken
+	case errors.Is(err, ErrUncertain):
+		j.pushed[id] = max(j.pushed[id], maybe)
+	case j.pushed[id] == pushing:
+		delete(j.pushed, id)
 	}
 }
 
@@ -399,10 +422,9 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		switch {
 		case m.AmbulanceRequest != nil:
 			id, when, published := m.AmbulanceRequest.RequestID, m.OccurredAt, j.outAt[n]
-			taken, tried := j.taken[m.ID]
 			out[i].RequestID, out[i].RequestedAt, out[i].PublishedAt = &id, &when, &published
-			out[i].Received = n < j.readTo || taken
-			out[i].NotGiven = n >= max(j.readTo, j.givenTo) && !tried && !when.Before(j.Since)
+			out[i].Received = n < j.readTo || j.pushed[m.ID] == taken
+			out[i].NotGiven = n >= max(j.readTo, j.givenTo) && j.pushed[m.ID] == 0 && !when.Before(j.Since)
 		case m.Withdrawal != nil:
 			out[i].RequestID, out[i].RequestedAt, out[i].PublishedAt = nil, nil, nil
 			out[i].Received, out[i].NotGiven = false, false
