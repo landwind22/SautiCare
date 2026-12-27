@@ -35,7 +35,7 @@ Chosen: two sources, each shown for what it is.
 
 It gives the 500 open incidents that were shared first. The board lists the 200 oldest. The console says how many reports and incidents are left out, and says "cannot tell" about those incidents. So a fault at 912 on one incident cannot crowd out the others, and the largest reply can still be read.
 
-**"No answer yet" needs proof that 912 has the request.** Sauti publishing it is no proof. `ems-link` counts three things: 912 asked for what follows it in the feed, 912's own address took it, or 912 answered it. It keeps this in memory. After a restart 912 reads from the beginning, and the proof comes again.
+**"No answer yet" needs proof that 912 has the request.** Sauti publishing it is no proof. `ems-link` counts three things: 912 asked for what follows it in the feed, 912's own address took it, or 912 answered it. It keeps this in memory. After a restart 912 reads from the beginning, and the proof comes again. Until then the console says that it cannot tell about an earlier request.
 
 912 may still have a request that the responder has taken back since, when the feed has stopped. The console compares the times of the two requests, both from the database. An answer to the older one is marked "for an earlier request" and never counts for the new one.
 

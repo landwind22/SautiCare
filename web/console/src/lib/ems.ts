@@ -102,6 +102,8 @@ export function requestDelivery(
   if (link.state !== "current") return "unknown";
   // The link leaves out some incidents when there are very many. This may be one.
   if (!thread && (link.data?.moreIncidents ?? 0) > 0) return "unknown";
+  // What 912 had read is lost when the link starts again, so it may have this one.
+  if (published && ms(ems.ambulanceAskedAt) < ms(link.data?.keptSince)) return "unknown";
   const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
   const lag = published ? RECEIPT_LAG_MS : FEED_LAG_MS;
   return link.feedStopped || readSince > lag ? "missing" : "on_its_way";

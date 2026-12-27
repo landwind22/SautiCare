@@ -119,6 +119,20 @@ describe("whether 912 has the request", () => {
       "missing",
     ],
     [
+      "the link started again since, and forgot what 912 had read",
+      asked,
+      readLink(linkData({ keptSince: ago(MIN / 2) }), false, 0),
+      { ...thread, received: false },
+      "unknown",
+    ],
+    [
+      "the link started again since, and does not have the request itself",
+      asked,
+      readLink(linkData({ keptSince: ago(MIN / 2) }), false, 0),
+      bare,
+      "missing",
+    ],
+    [
       "it was published, and the link is lost",
       asked,
       readLink(linkData(), true, 0),
