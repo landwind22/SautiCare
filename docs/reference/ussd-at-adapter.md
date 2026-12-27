@@ -30,6 +30,18 @@ Once the token and service code show the request is ours, nothing else is answer
 | malformed form encoding, missing or invalid `sessionId`, or `text` over 1024 characters or containing line breaks | `END` with the internal-error copy (the free voice line) |
 | an unparseable or withheld `phoneNumber` | processed normally with an **unknown** phone; dispatch proceeds on location |
 
+## Who gets which screens
+
+Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `internal/platform/wiring/frontdoor.go` decides on each callback:
+
+| Number, and session | Screens |
+|---|---|
+| not a registered responder, or withheld | Tool 1 |
+| a registered responder | the responder menu; key `4` starts Tool 1 |
+| a session that has begun Tool 1 | Tool 1 until it ends |
+| the lookup fails or takes over 250 ms, first screen | Tool 1 |
+| the same, later in a responder's menu | `END` with the internal-error copy (the free voice line) |
+
 ## Behaviour
 
 - **Idempotency.** The reply to each callback is stored in `op.ussd_steps` under a keyed HMAC of `(provider, sessionId, text)` (never a plain hash: the text can hold a callback number; ADR-0021), and the first stored reply wins. A retried or concurrent duplicate callback gets the stored screen; event appends are idempotent on their keys.

@@ -20,7 +20,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_ARI_APP` | ivr-controller | Stasis application the dialplan hands calls to; after a restart or a reconnect, calls left in it with no worker are handed to a coordinator | `sauti-ivr` |
 | `SAUTI_ARI_ALERT_APP` | ivr-controller | Stasis application of outbound alert calls | `sauti-alerts` |
 | `SAUTI_ARI_DIAL` | ivr-controller | endpoint template for alert calls with `{number}` (e.g. `PJSIP/{number}@sauti-trunk`; the trunk is provisioned in P0); unset: no voice alerts | — |
-| `SAUTI_ARI_CALLER_ID` | ivr-controller | Sauti's number: what responders see on an alert call, what both parties of the masked bridge see, and what coordinators see on escalation calls (placeholder until P0); unset: no masked bridge | — |
+| `SAUTI_ARI_CALLER_ID` | ivr-controller | Sauti's one toll-free number, so that a person who rings back reaches the front door ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)): what responders see on an alert call, what both parties of the masked bridge see, and what coordinators see on escalation calls (placeholder until P0); unset, or `SAUTI_ARI_DIAL` unset: no masked bridge, and every call goes straight to the emergency questions | — |
 | `SAUTI_CALLER_ID` | Asterisk dialplan (`[globals]` in `telephony/asterisk/extensions.conf`, not a process variable) | the number a coordinator sees on a call the fallback puts through, set before it answers or dials; P0 sets it to the value of `SAUTI_ARI_CALLER_ID`. The name is "SAUTI" and the reference (`SAUTI_REF`, set by ivr-controller). Empty: no number is shown, never the caller's (rule 5; ADR-0034) | empty |
 | `SAUTI_COORDINATOR_DIAL` | ivr-controller (and the dialplan fallback) | the coordinator line rung about every escalation until a coordinator presses 1 (an endpoint; placeholder until P0); works with or without `SAUTI_ARI_DIAL`; unset: escalations are not rung | — |
 | `SAUTI_COORDINATOR_BACKUP_DIAL` | ivr-controller | tier 2: the backup line rung as well once an escalation has had `escalation.backup_after_calls` unanswered rings; the first 1 on either acknowledges (an endpoint; placeholder until P0; ADR-0034). Lab/dev: unset warns. Production refuses to start without a non-placeholder value | — |
@@ -32,8 +32,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_AT_USERNAME` | dispatch-worker | Africa's Talking application username | `sandbox` |
 | `SAUTI_AT_SMS_URL` | dispatch-worker | messaging base URL (the egress allowlist holds exactly its host) | `https://api.sandbox.africastalking.com` |
 | `SAUTI_AT_SENDER_ID` | dispatch-worker | optional alphanumeric sender ID (≤ 11) | — |
-| `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes | — (required) |
-| `SAUTI_USSD_RESPONDER_CODES` | intake-gw | comma-separated service codes of the responder menu (accept, decline, availability); unset: no responder menu | — |
+| `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes. Each serves callers and responders ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `SAUTI_USSD_RESPONDER_CODES` is gone: intake-gw refuses to start while it is set | — (required) |
 | `SAUTI_RULES_ROOT` | intake-gw | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
 | `SAUTI_WITNESS_DIR` | outbox-relay | write-once checkpoint witness directory | `var/witness` |
 | `SAUTI_ORIGIN` | outbox-relay | ledger origin name in checkpoints | `sauti-dispatch` |

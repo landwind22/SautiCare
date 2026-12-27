@@ -124,7 +124,7 @@ The repository owner, by the team's usual chat. The demo holds no clinical matte
 ## Verification
 1. The status line says "Live".
 2. Caller A: dial `*384*1#`, answer 1, 1, 1, 3, 2, 1, 2, 1. The last screen says "HELP IS COMING" with an incident number.
-3. Within seconds, VHT 1, VHT 2, VHT 3 and Transporters 1 and 2 have the alert SMS. VHT 1 dials `*384*2#` and presses 1: "Accepted". The other two VHTs get "no longer needed", and Caller A gets "help is on the way".
+3. Within seconds, VHT 1, VHT 2, VHT 3 and Transporters 1 and 2 have the alert SMS. VHT 1 dials `*384*1#` and presses 1: "Accepted". The other two VHTs get "no longer needed", and Caller A gets "help is on the way".
 4. The board shows the incident as red, "Help assigned", with T1–T4, the alerts with "alert by sms: sent (Success)", and the event timeline.
 5. **Verify audit ledger** reports "Audit ledger verified", 0 waiting for the relay, and the projections matching.
 6. The map shows a red pin at Test Clinic 1 with solid green lines from VHT 1 and Transporter 1 once they accept, and the activity feed lists the events from `intake-gw`, `dispatch-worker` and `SMS`, each sealed by `outbox-relay`.

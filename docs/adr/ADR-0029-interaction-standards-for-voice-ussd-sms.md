@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; superseded in part by ADR-0067 (2026-12-27)
 date: 2026-11-13
 decision-makers: Sauti engineering (repository owner)
 consulted: Build Prompt §3 rules 5, 6, 14; §10.1, §10.2, §10.4, §10.5, §14; the November 2026 UX audit

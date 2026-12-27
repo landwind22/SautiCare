@@ -1,0 +1,49 @@
+# What is automatic, and when a person steps in
+
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Code:** `internal/incident/reasons.go`, `internal/dispatch/plan.go`, `internal/intake/sweeper.go`, `internal/intake/watchdog.go` · **ADRs:** [ADR-0019](../adr/ADR-0019-signed-triage-decision-table.md), [ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md), [ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)
+
+Sauti triages and dispatches without a person. A coordinator is rung when an automatic step fails, or when nobody has come. The times below are the values in `config/gated/`.
+
+## What Sauti does by itself
+
+| Step | How it decides |
+|---|---|
+| Who is calling | the keyed hash of the number: a responder gets their menu, everyone else the emergency questions |
+| How severe it is: red, yellow or green | a signed table of rules, read on the caller's keys. No model takes part |
+| Where it is | the ward and landmark that the caller chose, or the centre of the ward |
+| Whether it is a repeat of another call | same category, neighbouring zone, within 15 minutes |
+| Who is asked to go | the nearest available responders for each role. Red: the 3 nearest at once. Yellow and green: one after another |
+| How they are asked | SMS at once, then a voice call after 20 seconds. The code answers at any time |
+| Who gets the job | the first to accept, for each role. The others are told that they are no longer needed |
+| What the caller is told | "help is on the way", after the first acceptance |
+
+## When a coordinator is rung
+
+The coordinator line rings every 2 minutes until somebody presses 1. After 3 unanswered rings the backup line rings too. After 10 minutes the engineer on call is paged.
+
+| What happened | When | Reason code |
+|---|---|---|
+| The rules could not run. The case is treated as red | at once | `triage_rule_error` |
+| A red case has a role that nobody has accepted | 3 minutes after dispatch began | `red_no_acceptance` |
+| Nobody is left to ask for a role | at once | `no_eligible_responder` |
+| Dispatch has done nothing, or could not process the case | after 2 minutes, or at once | `dispatch_stalled`, `dispatch_error` |
+| The caller stopped answering after a danger sign, after a red result, or after giving a ward | after 120 seconds of silence | `abandoned_after_danger_yes`, `abandoned_red_before_dispatch`, `dispatch_not_started` |
+| The voice line could not go on: three wrong keys, silence after an answer, or a fault. The caller is also put through | at once | `voice_handed_over` |
+| The caller rang their helper and nobody answered. The caller is also put through | at once | `bridge_unanswered` |
+| Dispatch is suspended, by staff or by the stopping rule | at once | `dispatch_suspended` |
+| Somebody accepted, but the patient has not left the scene and the case is still open | 20 minutes after the first acceptance | `assigned_follow_up` |
+
+The [runbook](../runbooks/no-eligible-responders.md) says what to do for each, and lists the codes that only a flag or an old record can give.
+
+A person also closes each finished case on the console. Nothing waits for that: a responder is free as soon as their part is recorded as done.
+
+## What would leave less for people to do
+
+None of these is a fault to fix. Each changes the study protocol, so the Principal Investigator (PI) or the Medical Director decides, through the amendment gate.
+
+| Change | Effect | State |
+|---|---|---|
+| `mode: amended` in `config/gated/dispatch.yaml` | When nobody close by can go, Sauti widens the search to 2.5 km by itself and then calls the nearest health centre. The coordinator is still told, but no longer has to find the helper | built, off |
+| Ask the caller whether help came, before ringing a coordinator about it | Replaces the ring at 20 minutes in most cases | planned in M3 |
+
+No setting lets a model decide or lower the severity. That is a rule in `governance/ai_risk_manifest.yaml`.

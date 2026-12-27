@@ -482,7 +482,7 @@ threats:
       - internal/platform/africastalking/delivery_test.go::TestDeliveryReportsAreRecordedWithoutTheNumber
       - internal/platform/africastalking/delivery_test.go::TestDeliveryReportsRefuseBadInput
       - internal/platform/pg/opstore/sms_integration_test.go::TestNoticeAttemptsAndDeliveryReports
-      - internal/respond/ussd_test.go::TestUnregisteredNumber
+      - internal/respond/ussd_test.go::TestRecogniseOnlyRegisteredNumbers
       - internal/respond/ussd_test.go::TestARetriedDeclineGetsTheSameAnswer
       - internal/platform/pg/opstore/respond_integration_test.go::TestResponderMenuReads
       - internal/platform/wiring/respond_integration_test.go::TestConcurrentAcceptsThroughTheMenu
@@ -554,13 +554,15 @@ threats:
       - A responder is recognised only by the keyed hash of their registered number; an ambiguous or unknown number is not recognised
       - The database lets a responder answer only their own alert and serialises a responder's acceptances (one open assignment at a time); the first acceptance per role wins
       - A menu session is pinned to its alert, so a later alert cannot be answered by a replayed choice
+      - An incoming voice call accepts no alert, because its caller ID can be forged; a responder who rings back is told to dial the USSD code (ADR-0067)
     verified_by:
+      - internal/platform/ivr/frontdoor_test.go::TestTheFrontDoorOffers
       - internal/platform/pg/opstore/review10cr_integration_test.go::TestAcceptsSerialisePerResponder
       - internal/platform/wiring/respond_integration_test.go::TestConcurrentAcceptsThroughTheMenu
       - internal/platform/pg/opstore/respond_integration_test.go::TestResponderMenuReads
-      - internal/respond/ussd_test.go::TestUnregisteredNumber
+      - internal/respond/ussd_test.go::TestRecogniseOnlyRegisteredNumbers
   - id: T-030
-    title: Someone calls the bridge number pretending to be a responder or a caller, to reach the other party
+    title: Someone calls Sauti's number pretending to be a responder or a caller, to reach the other party or to learn who they are
     stride: Spoofing
     linddun: Identifying
     asset: the masked bridge
@@ -570,7 +572,9 @@ threats:
       - "UX-1 (ADR-0034): a caller handed to a coordinator from the bridge (unanswered, key 0, three silent tries, a failure) goes through the fallback dialplan, which masks the caller ID before it dials"
       - "UX-1 (ADR-0034): a number whose report is open with nobody assigned yet hears exactly what an unknown number hears (the same prompts, the same key 0 for a coordinator, the same timing and hand-over), so the bridge is no oracle for whether a number has reported an emergency; the open report is escalated quietly (bridge_unanswered), off the call's path, at most once per incident per 10-minute window on the database's clock"
       - Neither party ever learns the other's number; a spoofed caller ID reaches only the voice of the other party, never a number or a record
+      - "ADR-0067: the toll-free line offers a connection only where the bridge would make one, and says that an alert waits only while it can be answered. Every other number, also one whose report has nobody assigned, hears the emergency questions. Accepted residual: a forged number learns that one of these two things waits for it, with no name, place or number"
     verified_by:
+      - internal/platform/ivr/frontdoor_test.go::TestOffers
       - internal/platform/ivr/bridge_test.go::TestBridgeUnknownNumber
       - internal/platform/ivr/bridge_test.go::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber
       - internal/platform/ivr/dialplan_test.go::TestFallbackMasksTheCallerBeforeAnyDial

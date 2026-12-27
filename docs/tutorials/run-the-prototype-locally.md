@@ -171,13 +171,13 @@ Your incident number will differ.
 Then:
 
 1. **The responders get the alert.** Within a few seconds, all five Test Ward 1 responders (VHT 1 to 3 and Transporters 1 and 2) have this SMS:
-   `PENDING-SMS Sauti 284 262 7491: RED Injury or accident. Dial *384*2# to accept or decline.`
+   `PENDING-SMS Sauti 284 262 7491: RED Injury or accident. Dial *384*1# to accept or decline.`
    The board shows the incident as **RED** with its timeline. On the map, a red pin marked `R` appears at Test Clinic 1, with a dashed blue line from each of the five responders: their alerts wait for an answer. The **Activity** feed lists each step, such as `intake-gw` "Triaged RED by rule red-danger-sign" and `dispatch-worker` "Alert to VHT 1: ring 1, wave 1", and notes when `outbox-relay` sealed each event into the audit ledger.
-2. **VHT 1 accepts.** Open **VHT 1** and dial `*384*2#`. The menu shows `PENDING-RESPONDER Sauti 284 262 7491: RED Injury or accident` with `1 Accept`, `2 Decline` and `3 Availability`. Press `1`:
+2. **VHT 1 accepts.** Open **VHT 1** and dial `*384*1#`. The menu shows `PENDING-RESPONDER Sauti 284 262 7491: RED Injury or accident` with `1 Accept`, `2 Decline`, `3 Availability` and `4 New emergency`. Press `1`:
    `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. Caller: Sauti bridge line.`
    The responder never sees the caller's number, only the masked bridge line.
-3. **The first acceptance wins, for each role.** A few seconds later, VHT 2 and VHT 3 get `PENDING-SMS Sauti 284 262 7491: no longer needed. Thank you.`, and their `*384*2#` menu shows `PENDING-RESPONDER Sauti: no active alert.` with only `3 Availability`. Caller A's inbox gets `PENDING-SMS Sauti 284 262 7491: help is on the way.` The transporters keep their alerts: a transporter accepts separately.
-4. **Transporter 1 accepts.** Open **Transporter 1**, dial `*384*2#` and press `1`. The menu is the same as VHT 1's, and the answer is:
+3. **The first acceptance wins, for each role.** A few seconds later, VHT 2 and VHT 3 get `PENDING-SMS Sauti 284 262 7491: no longer needed. Thank you.`, and their `*384*1#` menu shows `PENDING-RESPONDER Sauti: no active alert.` with only `3 Availability` and `4 New emergency`. Caller A's inbox gets `PENDING-SMS Sauti 284 262 7491: help is on the way.` The transporters keep their alerts: a transporter accepts separately.
+4. **Transporter 1 accepts.** Open **Transporter 1**, dial `*384*1#` and press `1`. The menu is the same as VHT 1's, and the answer is:
    `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. Caller: Sauti bridge line.`
    Transporter 2 then gets `PENDING-SMS Sauti 284 262 7491: no longer needed. Thank you.` The live queue shows the incident as **Help assigned**, with VHT 1 and Transporter 1 accepted and the other three alerts stood down. On the map, the two acceptances are solid green lines and the stood-down alerts thin grey ones. In the incident's detail, **Wave 1** lists each alerted responder with their outcome and how long it took, and the timeline bar shows the intervals from the call to the acceptance. **Call to acceptance** at the top now shows that time.
 5. **Find the incident from the map.** Click the red pin, or press Tab until it has focus and press Enter. The queue selects the incident and shows it in full. Pointing at a row lights its pin on the map.
@@ -197,7 +197,7 @@ Arrival, departure and arrival at the facility are a preview of milestone M3: no
 
 On **Caller B**, dial `*384*1#` and press `1`, `1`, `1`, `3`, `2`, then `2` (**Test Ward 2**), `1`, `1`. VHT 4 and Transporter 3 get the alert.
 
-On **VHT 4**, dial `*384*2#` and press `2`. The screen shows `PENDING-RESPONDER Declined … Thank you.` The board marks VHT 4 **declined**, and dispatch goes on to alert more responders in its list.
+On **VHT 4**, dial `*384*1#` and press `2`. The screen shows `PENDING-RESPONDER Declined … Thank you.` The board marks VHT 4 **declined**, and dispatch goes on to alert more responders in its list.
 
 Pressing `3` on a responder menu shows the availability screen instead: `You are available until …`, with `1 Available for 8 hours` and `2 Off duty`.
 
@@ -227,7 +227,7 @@ A transporter (a boda-boda rider) cannot know where the VHT is. Once both have a
 Press **Reset demo**. Leave the VHT and the transporter on **Basic phone** for now.
 
 1. **The call.** On **Caller A**, dial `*384*1#` and press `1` (English), `1` (bleeding a lot: yes), `2` (**Pregnancy or birth**), `3`, `2`, `1` (Test Ward 1), `3` (**Test School 1**), `1`. It is triaged RED. VHTs 1 to 3 and Transporters 1 and 2 are alerted.
-2. **Both accept.** On **Transporter 1**, dial `*384*2#` and press `1`. On **VHT 1**, do the same.
+2. **Both accept.** On **Transporter 1**, dial `*384*1#` and press `1`. On **VHT 1**, do the same.
 3. **The VHT is reminded.** If VHT 1 has not sent their details 8 seconds after both accepted, their inbox gets:
    `PENDING-SMS Sauti …: Transporter 1 is coming to help. Call +256•••••••••. Dial *384*3# to send them where you are.`
 4. **The VHT sends where they are.** On **VHT 1**, dial `*384*3#`, the **My incident** menu:
@@ -265,11 +265,11 @@ Five minutes is long to wait in a presentation. Under **Has help arrived?** besi
 1. **The call.** On **Caller B**, report a red emergency in Test Ward 2: dial `*384*1#` and press `1`, `1`, `2`, `3`, `2`, `2`, `1`, `1`. VHT 4, Transporter 3 and the nearest responders of Test Ward 1 are alerted. Accept none of them yet.
 2. **Nobody has come.** 30 seconds after the call, the question appears on Caller B. Answer **No**. Nobody has accepted, so Sauti looks harder for help without going past what the dispatch mode allows:
    - it retries dispatch at once;
-   - it reminds every responder still holding an alert by SMS: `… the caller is still waiting and nobody has taken this. Dial *384*2# to accept.`;
+   - it reminds every responder still holding an alert by SMS: `… the caller is still waiting and nobody has taken this. Dial *384*1# to accept.`;
    - if nobody is being asked for a role and no coordinator has it yet, it alerts a coordinator.
 
    The caller sees `Sorry. Sauti is looking harder for help. We will ask again in 30 s.`
-3. **Help is on the way, but not there yet.** VHT 4 and Transporter 3 accept on `*384*2#`. At the next question, answer **No** again. Both get `… the caller says help has not arrived yet and is still waiting.`
+3. **Help is on the way, but not there yet.** VHT 4 and Transporter 3 accept on `*384*1#`. At the next question, answer **No** again. Both get `… the caller says help has not arrived yet and is still waiting.`
 4. **Help is here.** At the next question, answer **Yes**. The questions stop.
 
 In the queue, the incident's **Has help arrived?** section lists each question, the answer, how it came (USSD or app) and what Sauti did. Once the caller says yes, it reads `Help arrived between … and …`: after the caller's last "no" and before their "yes". If a responder recorded the arrival (T5), it shows beside it. The activity feed lists each question and answer as **Arrival check**, and a smartphone caller's tracker marks **Help has arrived (you said so)**.
@@ -300,7 +300,7 @@ Now let the responders answer by themselves:
 
 1. Under **Responder autopilot**, tick **Answer new alerts on the responder phones**. The line under it reads `On. New alerts are answered on the responder phones after the delay.`
 2. Set the sliders. Each share is the chance that a responder accepts, declines or ignores an alert; the percentages beside them always add up to 100.
-3. Report an emergency on a caller phone, as in scenario A. After the delay you chose, the responder phone dials `*384*2#` by itself and presses `1` or `2`. The line reports it, for example `VHT 4 accepted 233 039 2428 on *384*2#.`
+3. Report an emergency on a caller phone, as in scenario A. After the delay you chose, the responder phone dials `*384*1#` by itself and presses `1` or `2`. The line reports it, for example `VHT 4 accepted 233 039 2428 on *384*1#.`
 
 The autopilot answers each alert at most once, and only alerts sent while it is on. An ignored alert stays unanswered until dispatch marks it **no response**, 90 seconds after it was sent. The autopilot waits while a scenario plays.
 
@@ -320,7 +320,7 @@ After the scenarios above it reports **Audit ledger verified**, with counts such
 - **To stop,** press **Ctrl-C** in the terminal from step 5. The prototype stops every part within a few seconds and deletes its data.
 - **To start again,** repeat step 5. You do not need to rebuild unless the code changed.
 
-Seeded responders are marked available for 8 hours. After that, a responder switches back on through `*384*2#`, then `3`, then `1`, or you press **Reset demo**.
+Seeded responders are marked available for 8 hours. After that, a responder switches back on through `*384*1#`, then `3`, then `1`, or you press **Reset demo**.
 
 ## 11. Optional: run it in a container instead
 
