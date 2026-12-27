@@ -197,7 +197,7 @@ func openRead(ctx context.Context, t *testing.T, c *pgx.Conn) (tx pgx.Tx, pid in
 // F-18: a migration that cannot get its lock lets the writes behind it go on,
 // tries again a few times, and then fails naming the session in its way.
 func TestMigrationGivesUpOnALockInsteadOfQueueingWrites(t *testing.T) {
-	const lock = 300 * time.Millisecond
+	const lock = 500 * time.Millisecond
 	dsn := pgtest.EmptyDB(t)
 	c, ctx := conn(t, dsn), pgtest.Context(t)
 	if _, err := migrate.Run(ctx, c, "test", files()); err != nil {
@@ -231,6 +231,7 @@ func TestMigrationGivesUpOnALockInsteadOfQueueingWrites(t *testing.T) {
 	defer cancel()
 	applied, err := migrate.Run(mctx, c, "test", addColumn())
 	close(stop)
+	worst := <-slowest // the writer has ended, whatever the checks find
 	var pe *pgconn.PgError
 	if len(applied) != 0 || !errors.As(err, &pe) || pe.Code != "55P03" {
 		t.Fatalf("applied %v, err %v; want lock_not_available", applied, err)
@@ -238,7 +239,7 @@ func TestMigrationGivesUpOnALockInsteadOfQueueingWrites(t *testing.T) {
 	if !strings.Contains(err.Error(), fmt.Sprintf("pid %d ", pid)) {
 		t.Fatalf("err = %v, want it to name pid %d", err, pid)
 	}
-	if worst := <-slowest; worst < lock/2 || worst > lock+time.Second {
+	if worst < lock/2 || worst > lock+time.Second {
 		t.Fatalf("the slowest write waited %v; want about the lock timeout, %v", worst, lock)
 	}
 }

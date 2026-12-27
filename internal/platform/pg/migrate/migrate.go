@@ -47,7 +47,10 @@ var (
 	retryAfter  = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 )
 
-const statementTimeout = time.Minute
+const (
+	statementTimeout = time.Minute
+	watchTimeout     = 5 * time.Second // each step of watchHolders
+)
 
 const ledgerDDL = `CREATE TABLE IF NOT EXISTS public.schema_migrations (
 	version    text PRIMARY KEY,
@@ -184,32 +187,40 @@ func lockRefused(err error) bool {
 }
 
 // watchHolders asks, from a second connection, which sessions block conn: once
-// its lock is refused, nobody can tell any more. The result stops the watch and
-// gives the last answer.
+// its lock is refused, nobody can tell any more. It connects before it returns,
+// so that it is watching when the caller starts to wait. The result stops the
+// watch and gives the last answer.
 func watchHolders(ctx context.Context, conn *pgx.Conn) func() string {
-	ctx, cancel := context.WithCancel(ctx)
-	last := make(chan string, 1)
+	const unknown = "an unknown session"
+	cctx, cancel := context.WithTimeout(ctx, watchTimeout)
+	defer cancel()
+	c, err := pgx.ConnectConfig(cctx, conn.Config())
+	if err != nil {
+		return func() string { return unknown }
+	}
+	stop, last := make(chan struct{}), make(chan string, 1)
 	go func() {
-		who := "an unknown session"
+		who := unknown
 		defer func() { last <- who }()
-		c, err := pgx.ConnectConfig(ctx, conn.Config())
-		if err != nil {
-			return
-		}
 		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-		for ctx.Err() == nil {
+		for {
 			var now *string
-			if err := c.QueryRow(ctx, `SELECT string_agg(format('pid %s (%s)', pid, application_name), ', ')
+			qctx, cancel := context.WithTimeout(ctx, watchTimeout)
+			if err := c.QueryRow(qctx, `SELECT string_agg(format('pid %s (%s)', pid, application_name), ', ')
 				FROM pg_stat_activity WHERE pid = ANY (pg_blocking_pids($1))`, conn.PgConn().PID()).Scan(&now); err == nil && now != nil {
 				who = *now
 			}
+			cancel()
 			select {
+			case <-stop:
+				return
 			case <-ctx.Done():
+				return
 			case <-time.After(lockTimeout / 10):
 			}
 		}
 	}()
-	return func() string { cancel(); return <-last }
+	return func() string { close(stop); return <-last }
 }
 
 func apply(ctx context.Context, conn *pgx.Conn, f file) error {
