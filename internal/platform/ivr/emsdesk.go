@@ -29,9 +29,16 @@ type DeskStore interface {
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
+// DeskARI is the telephone exchange as desk calls see it.
+type DeskARI interface {
+	AlertARI
+	OriginateAs(ctx context.Context, channelID, endpoint, callerID string, args []string, timeout time.Duration) error
+	ChannelExists(ctx context.Context, channelID string) (bool, error)
+}
+
 // DeskCallsConfig wires desk calls.
 type DeskCallsConfig struct {
-	ARI       AlertARI
+	ARI       DeskARI
 	Store     DeskStore
 	Dial      string // endpoint template with {number}
 	CallerID  string
@@ -88,8 +95,7 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	if c.MaxCalls <= 0 {
 		c.MaxCalls = DefaultDeskCalls
 	}
-	// The next call, and the word "unanswered", come only when the call before
-	// must be over. This needs no memory, so it holds after a restart as well.
+	// The call before is due to be over when the next one begins. over checks it.
 	if c.Retry < c.Ring+c.Talk+deskMargin {
 		return nil, fmt.Errorf("ivr: desk calls need at least %s between two calls", c.Ring+c.Talk+deskMargin)
 	}
@@ -115,6 +121,9 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			return n, err
 		}
+		if x.Calls > 0 && !d.over(ctx, x) {
+			continue
+		}
 		number, ok := d.number(facts.Ward)
 		if !ok || x.Calls >= d.c.MaxCalls {
 			fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
@@ -134,13 +143,38 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 			continue
 		}
 		n++
-		if _, err := bounded(ctx, originateTimeout, func(c context.Context) (string, error) {
-			return d.c.ARI.Originate(c, strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
+		if _, err := bounded(ctx, originateTimeout, func(c context.Context) (struct{}, error) {
+			return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
 		}); err != nil {
 			d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
 		}
 	}
 	return n, nil
+}
+
+// deskChannel is the ID of the n-th call about an incident. It is the same in
+// every process, so a later one can find a call that an earlier one placed.
+func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf("ems-desk-%s-%d", id, n) }
+
+// over reports whether the call before is gone from the exchange. One that is
+// still open is past its time: a crash lost its timer, or a hang-up failed. It
+// is ended here, and the next round looks again. Without an answer from the
+// exchange nobody is rung twice, and nobody is called silent.
+func (d *DeskCalls) over(ctx context.Context, x opstore.DeskCall) bool {
+	ch := deskChannel(x.IncidentID, x.Calls)
+	live, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (bool, error) { return d.c.ARI.ChannelExists(c, ch) })
+	switch {
+	case err != nil:
+		d.c.Log.Error("the exchange did not say whether a desk call is over", "incident", x.IncidentID, "err", err)
+	case live:
+		d.c.Log.Warn("ending a desk call that is past its time", "incident", x.IncidentID)
+		if err := hangupFresh(ctx, d.c.ARI, ch); err != nil {
+			d.c.Log.Error("a desk call could not be ended", "incident", x.IncidentID, "err", err)
+		}
+	default:
+		return true
+	}
+	return false
 }
 
 // claim records what follows from x, if x still holds.

@@ -3,6 +3,7 @@ package ivr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,24 @@ import (
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 )
+
+// deskARI is an exchange that also knows calls by the IDs that Sauti gave them.
+type deskARI struct {
+	alertARI
+	named  []string
+	exists map[string]bool
+	silent error // the exchange does not say
+}
+
+func (a *deskARI) OriginateAs(ctx context.Context, ch, endpoint, callerID string, args []string, ring time.Duration) error {
+	a.named = append(a.named, ch)
+	_, err := a.Originate(ctx, endpoint, callerID, args, ring)
+	return err
+}
+
+func (a *deskARI) ChannelExists(_ context.Context, ch string) (bool, error) {
+	return a.exists[ch], a.silent
+}
 
 // deskStore keeps one incident's flags as the database does.
 type deskStore struct {
@@ -70,9 +89,9 @@ func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFa
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: s.ward, Landmark: "w01_market"}, nil
 }
 
-func desk(t *testing.T, g location.File) (*DeskCalls, *alertARI, *deskStore) {
+func desk(t *testing.T, g location.File) (*DeskCalls, *deskARI, *deskStore) {
 	t.Helper()
-	a, st := &alertARI{}, &deskStore{id: uuid.NewV7(), ward: "w01", keys: map[string]string{}, ver: 8}
+	a, st := &deskARI{}, &deskStore{id: uuid.NewV7(), ward: "w01", keys: map[string]string{}, ver: 8}
 	d, err := NewDeskCalls(DeskCallsConfig{ARI: a, Store: st, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: g})
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +106,9 @@ func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
 	d, a, st := desk(t, g)
 	if n, err := d.RunOnce(t.Context()); err != nil || n != 1 {
 		t.Fatalf("%d calls, %v", n, err)
+	}
+	if want := "ems-desk-" + st.id.String() + "-1"; a.named[0] != want {
+		t.Errorf("the call is %q, want %q", a.named[0], want)
 	}
 	if a.originated[0] != "PJSIP/"+g.DispatchHubs[0].Phone+"@sauti-trunk" || !slices.Equal(a.args[0], []string{"ems-desk", st.id.String()}) {
 		t.Fatalf("rang %v with %v", a.originated, a.args)
@@ -207,9 +229,50 @@ func TestACallEndsBeforeTheNextCanBegin(t *testing.T) {
 			t.Errorf("%d hang-ups after the time limit", a.hangups("c"))
 		}
 	})
-	_, err := NewDeskCalls(DeskCallsConfig{ARI: &alertARI{}, Store: &deskStore{}, Dial: "{number}", Retry: 2 * time.Minute})
+	_, err := NewDeskCalls(DeskCallsConfig{ARI: &deskARI{}, Store: &deskStore{}, Dial: "{number}", Retry: 2 * time.Minute})
 	if err == nil {
 		t.Error("a second call was allowed while the first may still be open")
+	}
+}
+
+// A crash loses the timer, and a hang-up can fail. The next process finds the
+// earlier call at the exchange and ends it before it rings again or says that
+// nobody answered.
+func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
+	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
+		_, a, st := desk(t, gazetteer(t))
+		for n := range before {
+			st.keys[fmt.Sprintf("ems-desk:call:%d", n+1)] = incident.FlagDeskCalled // by a process that is gone
+		}
+		ch := fmt.Sprintf("ems-desk-%s-%d", st.id, before)
+		a.exists = map[string]bool{ch: true}
+		again, err := NewDeskCalls(DeskCallsConfig{ARI: a, Store: st, Dial: "{number}", Gazetteer: gazetteer(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		round := func() {
+			t.Helper()
+			if _, err := again.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.refuseHangup(ch, true)
+		round()
+		a.refuseHangup(ch, false)
+		round()
+		if len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 0 || a.hangups(ch) == 0 {
+			t.Errorf("%s: %d calls and flags %v while the earlier call is open", name, len(a.originated), st.keys)
+		}
+		a.exists[ch], a.silent = false, errors.New("503")
+		round()
+		if len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 0 {
+			t.Errorf("%s: %d calls and flags %v although the exchange did not say", name, len(a.originated), st.keys)
+		}
+		a.silent = nil
+		round()
+		if len(a.originated)+st.count(incident.FlagDeskUnanswered) != 1 {
+			t.Errorf("%s: %d calls, flags %v after it ended", name, len(a.originated), st.keys)
+		}
 	}
 }
 

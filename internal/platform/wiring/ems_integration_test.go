@@ -312,12 +312,16 @@ func TestTheDeskConfirmsByTelephone(t *testing.T) {
 			}
 		}
 	}
-	fake.Answered("d1", "ems-desk", id.String())
-	wait("the message", func() bool { return len(fake.Plays("d1")) > 0 })
-	if p := fake.Plays("d1")[0]; !slices.Contains(p, "sauti/en/landmark-w01_market") {
+	ch := "ems-desk-" + id.String() + "-1"
+	if o[0].Get("channelId") != ch {
+		t.Errorf("the call is %q", o[0].Get("channelId"))
+	}
+	fake.Answered(ch, "ems-desk", id.String())
+	wait("the message", func() bool { return len(fake.Plays(ch)) > 0 })
+	if p := fake.Plays(ch)[0]; !slices.Contains(p, "sauti/en/landmark-w01_market") {
 		t.Errorf("the desk hears %v", p)
 	}
-	fake.Press("d1", "1")
+	fake.Press(ch, "1")
 	flags := func() []string {
 		p, err := r.ivr.Projection(r.ctx, id)
 		if err != nil {
@@ -326,7 +330,7 @@ func TestTheDeskConfirmsByTelephone(t *testing.T) {
 		return p.Flags
 	}
 	wait("the confirmation", func() bool { return slices.Contains(flags(), incident.FlagDeskSeen) })
-	wait("the end of the call", func() bool { return fake.HungUp("d1") })
+	wait("the end of the call", func() bool { return fake.HungUp(ch) })
 	if n, err := desk.RunOnce(r.ctx); err != nil || n != 0 {
 		t.Errorf("rung again: %d, %v", n, err)
 	}

@@ -155,6 +155,23 @@ func (e *statusError) Error() string {
 // channel's ID. When the callee answers, the channel's StasisStart carries
 // args. timeout is how long it rings.
 func (c *Client) Originate(ctx context.Context, endpoint, callerID string, args []string, timeout time.Duration) (string, error) {
+	return c.originate(ctx, "", endpoint, callerID, args, timeout)
+}
+
+// OriginateAs is Originate with a channel ID that the caller chooses. After a
+// restart the caller can still ask ChannelExists about that very call.
+func (c *Client) OriginateAs(ctx context.Context, channelID, endpoint, callerID string, args []string, timeout time.Duration) error {
+	if err := ids(channelID); err != nil {
+		return err
+	}
+	got, err := c.originate(ctx, channelID, endpoint, callerID, args, timeout)
+	if err == nil && got != channelID {
+		return errors.New("ari: originate answered with another channel")
+	}
+	return err
+}
+
+func (c *Client) originate(ctx context.Context, channelID, endpoint, callerID string, args []string, timeout time.Duration) (string, error) {
 	if endpoint == "" || len(endpoint) > 256 || strings.ContainsAny(endpoint, "\r\n&") {
 		return "", errors.New("ari: invalid endpoint")
 	}
@@ -165,6 +182,9 @@ func (c *Client) Originate(ctx context.Context, endpoint, callerID string, args 
 		"timeout": {strconv.Itoa(max(1, int(timeout.Seconds())))}}
 	if callerID != "" {
 		q.Set("callerId", callerID)
+	}
+	if channelID != "" {
+		q.Set("channelId", channelID)
 	}
 	body, err := c.doBody(ctx, http.MethodPost, "/ari/channels", q)
 	if err != nil {

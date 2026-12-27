@@ -166,11 +166,14 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "channels":
 		f.mu.Lock()
 		f.originated = append(f.originated, r.URL.Query())
-		id := fmt.Sprintf("out-%d", len(f.originated))
+		id := r.URL.Query().Get("channelId")
+		if id == "" {
+			id = fmt.Sprintf("out-%d", len(f.originated))
+		}
 		f.live[id], f.apps[id] = true, r.URL.Query().Get("app")
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"id":%q}`, id)
+		_, _ = fmt.Fprintf(w, `{"id":%q}`, id) //nolint:gosec // G705: JSON of a test double, never HTML
 		return
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "channels":
 		type dialplan struct {
