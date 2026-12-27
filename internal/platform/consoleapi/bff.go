@@ -100,6 +100,10 @@ type ServerConfig struct {
 	MaxConcurrentStreams int
 	GeneralRPM           float64
 	RevealRPM            float64
+	// EMS reads what 912 has answered. Without it the console says that it
+	// cannot tell. DeskCallsOn is the gated flag ems_desk_notify.
+	EMS         EMSSource
+	DeskCallsOn bool
 }
 
 // NewHandler constructs the full Console API + BFF + optional static SPA handler.

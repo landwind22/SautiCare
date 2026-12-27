@@ -94,9 +94,9 @@ func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) 
 	reg.GaugeFunc("sauti_ems_feed_age_seconds", "Seconds since the 912 feed last read the operational store.", func() float64 { return time.Since(feed.ReadAt()).Seconds() })
 	reg.GaugeFunc("sauti_ems_withheld_incidents", "Incidents whose latest state could not be shared with 912.", func() float64 { return float64(feed.Withheld()) })
 	var push *emslink.Delivery
-	var waiting atomic.Int64
+	var waiting, taken atomic.Int64 // taken is when 912's own address last took a message
 	if c.to.url != "" {
-		if push, err = pushTo(c.to, certs, j, log); err != nil {
+		if push, err = pushTo(c.to, certs, j, &taken, log); err != nil {
 			return err
 		}
 		reg.GaugeFunc("sauti_ems_waiting_messages", "Messages that the partner's own address has not taken yet.", func() float64 { return float64(waiting.Load()) })
@@ -113,7 +113,19 @@ func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: adminHandler(ln.Addr().String(), feed, j, reg), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 10 * time.Second}
+	since := time.Now().UTC()
+	answers := func() emshttp.Answers {
+		a := emshttp.Answers{KeptSince: since, FeedReadAt: feed.ReadAt().UTC(), Withheld: feed.Withheld(), Incidents: j.Threads()}
+		at, ok := l.api.LastContact(emslink.EMS912().ID)
+		if ns := taken.Load(); ns > 0 && time.Unix(0, ns).After(at) {
+			at, ok = time.Unix(0, ns), true
+		}
+		if at = at.UTC(); ok {
+			a.LastContact = &at
+		}
+		return a
+	}
+	srv := &http.Server{Handler: adminHandler(ln.Addr().String(), feed, reg, answers), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 10 * time.Second}
 	go func() { l.served <- srv.Serve(ln) }()
 	defer func() { _ = srv.Close() }()
 	go feed.Run(ctx, syncEvery)
@@ -141,8 +153,8 @@ func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) 
 }
 
 // adminHandler is for this computer: health, counters, and what 912 has
-// answered. Coordinators have no page for that yet.
-func adminHandler(host string, feed *emsfeed.Publisher, j *emslink.Journal, reg *metrics.Registry) http.Handler {
+// answered, which console-api reads for the coordinators (ADR-0064).
+func adminHandler(host string, feed *emsfeed.Publisher, reg *metrics.Registry, answers func() emshttp.Answers) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /livez", health.Handler(map[string]health.Check{}, nil))
 	mux.Handle("GET /readyz", health.Handler(nil, map[string]health.Check{"feed": func(context.Context) error {
@@ -155,7 +167,7 @@ func adminHandler(host string, feed *emsfeed.Publisher, j *emslink.Journal, reg 
 	mux.HandleFunc("GET /answers", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.MarshalWrite(w, append([]emslink.Message{}, j.Received()...))
+		_ = json.MarshalWrite(w, answers())
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host { // a page elsewhere must not read it through a browser
@@ -167,7 +179,7 @@ func adminHandler(host string, feed *emsfeed.Publisher, j *emslink.Journal, reg 
 }
 
 // pushTo prepares sending to a partner's own address, on this computer only.
-func pushTo(to target, c *certs, j *emslink.Journal, log *slog.Logger) (*emslink.Delivery, error) {
+func pushTo(to target, c *certs, j *emslink.Journal, taken *atomic.Int64, log *slog.Logger) (*emslink.Delivery, error) {
 	u, err := url.Parse(to.url)
 	if err != nil || loopback(u.Host) != nil {
 		return nil, errors.New("ems-link: -to must be an https address on 127.0.0.1 or [::1]")
@@ -185,9 +197,23 @@ func pushTo(to target, c *certs, j *emslink.Journal, log *slog.Logger) (*emslink
 	if err != nil {
 		return nil, err
 	}
-	return &emslink.Delivery{Feed: j, Scope: emslink.EMS912().Reads, To: client, Refused: func(m emslink.Message, err error) {
+	return &emslink.Delivery{Feed: j, Scope: emslink.EMS912().Reads, To: noting{client, taken}, Refused: func(m emslink.Message, err error) {
 		log.Error("912 refused a message; a person must look at it", "type", m.Type, "message", m.ID, "err", err)
 	}}, nil
+}
+
+// noting remembers when the partner last took a message.
+type noting struct {
+	emslink.Sender
+	at *atomic.Int64
+}
+
+func (n noting) Send(ctx context.Context, m emslink.Message) error {
+	err := n.Sender.Send(ctx, m)
+	if err == nil {
+		n.at.Store(time.Now().UnixNano())
+	}
+	return err
 }
 
 func deliver(ctx context.Context, d *emslink.Delivery, waiting *atomic.Int64, log *slog.Logger) {

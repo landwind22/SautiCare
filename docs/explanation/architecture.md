@@ -118,7 +118,7 @@ The laboratory path now covers Tool 1 on USSD and the voice line, signed triage,
 
 ## Link with 912 (draft, not live)
 
-Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident, and [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) builds three ways to work together. All ship off. Neither the Ministry of Health nor 912 has agreed to it.
+Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident, and [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) builds three ways to work together. All ship off. [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) shows coordinators what 912 has answered. Neither the Ministry of Health nor 912 has agreed to it.
 
 The link sits beside the core and changes nothing in it. Every change to an incident is already an event with a time from the database, so the messages are derived from the event log and need no table of their own. Dispatch never waits for the link.
 
@@ -137,6 +137,9 @@ sequenceDiagram
     S->>E: Sauti asks for an ambulance
     E->>S: 912 accepts or declines, then unit status
     S-->>E: recorded, and whether the request still stands
+    participant C as console-api
+    C->>S: what has 912 answered? (this computer only)
+    S-->>C: each request and 912's answers, not stored
 ```
 
 | Layer | Where | What it holds |
@@ -146,6 +149,7 @@ sequenceDiagram
 | Adapter | `internal/platform/emshttp` | certificates, limits, log, counters |
 | Feed | `internal/platform/emsfeed` | reads the event log and fills the messages |
 | Process | `cmd/ems-link` | `demo`, `sandbox`, `desk` and `serve`, on this computer only |
+| Console | `GetEMSLink` in `internal/platform/consoleapi`, `web/console/src/components/EmsView.tsx` | shows 912's answers and unconfirmed calls, and what it cannot know |
 | Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, off by default |
 | Option C | `internal/responder/community.go`, in `sautictl` | moves community users with their consent |
 

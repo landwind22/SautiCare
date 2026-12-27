@@ -15,6 +15,7 @@ import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Empty } from "../ui/QueryState";
 import { Stat, StatGrid } from "../ui/Stat";
+import { EmsBadges } from "./EmsIncident";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FacilityMap } from "./FacilityMap";
 import { IncidentDrawer } from "./IncidentDrawer";
@@ -101,6 +102,7 @@ function queueColumns(onOpen: (id: string) => void): Column<IncidentSummary>[] {
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
           {labelFor(i.state)}
           {i.escalated ? <Badge tone="red">Escalated</Badge> : null}
+          <EmsBadges incident={i} />
         </span>
       ),
     },

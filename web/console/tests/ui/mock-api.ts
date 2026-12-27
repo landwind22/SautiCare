@@ -29,7 +29,7 @@ const CSP = [
   "form-action 'self'",
 ].join("; ");
 
-type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended";
+type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost";
 
 const ago = (ms: number) => timestampFromMs(Date.now() - ms);
 const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
@@ -63,6 +63,56 @@ function incident(n: number): MessageInitShape<typeof pb.IncidentSummarySchema> 
     absorbedCount: n === 0 ? 2 : 0,
     t1: ago((n * 7 + 3) * MIN),
     ...(n % 5 === 0 ? {} : { t2: ago((n * 7 + 2) * MIN) }),
+    ...(EMS[n] ? { ems: EMS[n] } : {}),
+  };
+}
+
+/** What Sauti has recorded about 912, on some of the red incidents. */
+const EMS: Record<number, MessageInitShape<typeof pb.EMSRecordSchema>> = {
+  0: { deskCalls: 3, deskLastCallAt: ago(6 * MIN), deskUnansweredAt: ago(3 * MIN) },
+  3: { deskCalls: 1, deskConfirmedAt: ago(20 * MIN), ambulanceAskedAt: ago(8 * MIN) },
+  6: { deskCalls: 1, deskLastCallAt: ago(MIN) },
+  9: { deskUnansweredAt: ago(60 * MIN), ambulanceAskedAt: ago(5 * MIN) },
+};
+const REQUEST = "01930000-0000-7000-8000-0000000000a1";
+
+function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSchema> {
+  if (s === "empty") return {};
+  const lost = s === "ems_lost";
+  return {
+    deskCallsOn: true,
+    configured: true,
+    reachable: !lost,
+    readAt: ago(lost ? 4 * MIN : 0),
+    keptSince: ago(3 * HOUR),
+    lastContactAt: ago(lost ? 4 * MIN : 3_000),
+    feedReadAt: ago(lost ? 4 * MIN : 1_000),
+    withheld: 1,
+    incidents: [
+      { reference: "100-204-7710" },
+      {
+        reference: "103-204-7713",
+        requestId: REQUEST,
+        requestedAt: ago(8 * MIN),
+        answers: [
+          { status: "seen", partnerIncidentId: "TEST-2026-000417", at: ago(20 * MIN) },
+          { status: "accepted", requestId: REQUEST, at: ago(7 * MIN) },
+          {
+            status: "dispatched",
+            unit: "TEST-UNIT-04",
+            requestId: REQUEST,
+            at: ago(6 * MIN),
+            expectedArrivalAt: ahead(9 * MIN),
+          },
+        ],
+      },
+      { reference: "106-204-7716", answers: [{ status: "seen", at: ago(MIN) }] },
+      {
+        reference: "109-204-7719",
+        requestId: `${REQUEST.slice(0, -1)}2`,
+        requestedAt: ago(5 * MIN),
+      },
+    ],
   };
 }
 
@@ -106,6 +156,8 @@ function snapshot(s: Scenario) {
         : {
             unackedEscalations: 2,
             locationCallbacks: 2,
+            deskUnanswered: 2,
+            deskWaiting: 1,
             followUpsPending: 3,
             dsrsOpen: 2,
             dsrsOverdue: 1,
@@ -153,6 +205,7 @@ const RPC: Record<string, Handler> = {
   GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s) => ({
     snapshot: snapshot(s),
   })),
+  GetEMSLink: reply(pb.GetEMSLinkResponseSchema, (_b, s) => emsLink(s)),
   GetIncident: reply(pb.GetIncidentResponseSchema, (b) => {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {

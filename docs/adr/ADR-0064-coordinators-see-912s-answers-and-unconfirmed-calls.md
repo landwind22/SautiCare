@@ -1,0 +1,64 @@
+---
+status: accepted
+date: 2026-12-27
+decision-makers: Sauti engineering (repository owner)
+consulted: ADR-0051; ADR-0056; ADR-0061; ADR-0062; ADR-0063
+informed: Principal Investigator, Medical Director, Data Protection Officer
+---
+# ADR-0064: Coordinators see what 912 has answered, and the calls that nobody confirmed
+
+## Context and Problem Statement
+
+[ADR-0063](ADR-0063-three-ways-to-work-with-912.md) built three ways to work with 912. The console showed none of it. A call to the 912 desk that nobody confirmed was recorded and seen by nobody. What 912 answered could be read only with a command on the computer that runs `ems-link`. How can coordinators see both without a new kind of record, and without a console that says more than it knows?
+
+## Decision Drivers
+
+* What 912 sends is a new kind of record. Storing it needs the DPO first (hard constraint 12).
+* "No answer" and "we cannot tell" lead to different actions. A coordinator must never read one for the other ([ADR-0061](ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md): unknown is not zero).
+* Dispatch never waits for another system (hard constraint 14).
+* 912 decides about ambulances. The console shows and does not instruct.
+
+## Considered Options
+
+* **Read the recorded calls from the store, and the answers live from `ems-link`.**
+* Store the answers and read both from the store. Deferred until the DPO approves the record.
+* Let the browser read `ems-link`. Rejected. It would open a second way in, past sign-in and roles.
+* Work out the open request in the console from the incident's events. Rejected. When a state could not be sent at first, the request that 912 has carries another ID, and 912's answers would not match.
+
+## Decision Outcome
+
+Chosen: two sources, each shown for what it is.
+
+**The calls and the responder's request** come from the `incident.flagged` events of ADR-0063. The board, the incident and a new section, "912", show them. The section lists the calls that nobody confirmed, first those that Sauti has given up on. The board marks the incident. The section's badge turns red and a screen reader hears "912 did not confirm 1 incident", whichever section is open. If the last call is more than five minutes old and nothing followed, the console says that Sauti has stopped ringing, because the next call is due after three. It also says how many red incidents 912 was not rung about, and whether calls are switched on at all.
+
+**What 912 has answered** comes from `ems-link serve`. `console-api` reads its loopback address (`SAUTI_EMS_ANSWERS_URL`) when a coordinator looks, at most every two seconds for all of them together, and stores nothing. The new call `GetEMSLink` has the roles of `GetIncident`. For each incident, `ems-link` gives the request that 912 has and 912's messages about it. The newest answer to that request counts, and the newest status of each unit, by 912's own times, as the contract says.
+
+**The console says what it cannot know:**
+
+| State | What it says |
+|---|---|
+| no connection to the link | it cannot show what 912 has answered |
+| connected, never read | the link does not answer, and nothing is known |
+| read before, not now | since when it was not read; "No answer when last read" |
+| 912 silent for two minutes, or never in contact | since when; it may not know of later incidents |
+| Sauti's own feed has stopped for 30 seconds | since when 912 was given nothing new |
+| the request is not in the feed | 912 has not been given it |
+| `ems-link` started after the request | an earlier answer would not show |
+
+`console-api` refuses `SAUTI_EMS_ANSWERS_URL` in production. The address must be a loopback IP. No table, column, event or flag is added.
+
+## Consequences
+
+An unconfirmed call can no longer pass unseen. Who then telephones 912 is still not agreed, so the console gives no instruction.
+
+A coordinator cannot record that they telephoned 912. The incident stays on the list until it ends, and a second coordinator may telephone again. Recording it would be a sixth code, which is for the Medical Director, the coordinators and the DPO to decide.
+
+The answers are lost when `ems-link` restarts, and the page says so. Another program on the same computer could answer in place of `ems-link`. That is acceptable on a development system. Before live use, the answers must be stored, or the two programs must prove to each other who they are.
+
+A partner that only receives messages at its own address, and never reads, is shown as silent in quiet times.
+
+The words are new. They are on the [list for sign-off](../reference/console-wording.md#912), and nobody has approved them.
+
+## Confirmation
+
+`internal/platform/consoleapi/consoleapi_test.go::TestTheConsoleSaysHowFar912sAnswersCanBeTrusted`, `::TestWhoMaySee912sAnswers`; `internal/platform/emshttp/answers_test.go::TestALostLinkKeepsTheLastAnswersAndSaysSo`, `::TestAnswersAreReadOnlyFromThisComputer`, `::TestAConsoleThatGoesAwaySaysNothingAboutTheLink`; `internal/emslink/threads_test.go::TestAThreadHasTheRequestThatStandsAndTheAnswersOf912`; `cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction`. On PostgreSQL, with the console's own login role: `internal/platform/wiring/ems_integration_test.go::TestDeskCallsAreDueUntilSomebodyConfirms`, `::TestTheLastWordAboutAnAmbulanceCounts`; `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays`. In the browser: `web/console/src/lib/ems.test.ts`, `web/console/src/components/ems.test.tsx`, `web/console/tests/ui/console-ui.spec.ts`.

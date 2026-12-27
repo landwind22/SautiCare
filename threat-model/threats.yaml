@@ -821,3 +821,25 @@ threats:
       - internal/responder/community_test.go::TestEveryProblemOfTheListIsNamedWithoutAValue
       - cmd/sautictl/community_integration_test.go::TestCommunityUsersMoveOnceAndOnlyWithTheirConsent
       - "planned:P0 check of each centre's number, and lines for desk calls beside alert calls"
+
+  - id: T-044
+    title: The console misleads a coordinator about 912, or shows its answers to somebody who may not see the incident (ADR-0064)
+    stride: Spoofing
+    asset: what 912 has answered about a red incident, and the calls that nobody at 912 confirmed
+    hard_constraints: [12, 14]
+    mitigations:
+      - An answer that is old, was never read or cannot be read is never shown as "no answer", and a lost link shows since when
+      - A request that is not in the feed, a feed that has stopped and a silent 912 are each named
+      - An answer counts only for the request that 912 has now, and every message is checked against the contract again
+      - The roles of GetIncident; the browser never reaches ems-link
+      - The address must be a loopback IP and production refuses it. Which program answers there is not proved, so before live use the answers are stored or the two programs identify each other
+      - Nothing that 912 sends is stored, and an erased incident leaves the answers too
+      - No dispatch step reads or waits for any of it
+    verified_by:
+      - internal/platform/consoleapi/consoleapi_test.go::TestTheConsoleSaysHowFar912sAnswersCanBeTrusted
+      - internal/platform/consoleapi/consoleapi_test.go::TestWhoMaySee912sAnswers
+      - internal/platform/emshttp/answers_test.go::TestAnswersAreReadOnlyFromThisComputer
+      - internal/platform/emshttp/answers_test.go::TestALostLinkKeepsTheLastAnswersAndSaysSo
+      - internal/emslink/threads_test.go::TestAThreadHasTheRequestThatStandsAndTheAnswersOf912
+      - cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction
+      - "planned:P0 stored answers, or proof between console-api and ems-link of who answers"

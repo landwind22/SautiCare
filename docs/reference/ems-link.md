@@ -1,6 +1,6 @@
 # Link with 912: interface reference
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.3 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md), [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.3 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
 
 This page says what each message carries, where Sauti gets it, and what it waits for. The contract file is the source for exact types and rules.
 
@@ -35,7 +35,20 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 
 **The desk** shows the emergencies that wait for an answer first. It sends nothing by itself. "Practise a lost link" cuts the connection, so that staff can practise going back to the telephone. The page works on a phone, with a keyboard alone, and with a screen reader's announcements. No person who uses a screen reader has tested it.
 
-**`serve`** reads the database once a second and changes nothing in it. Its certificates are in `var/ems-serve`, apart from those of the sandbox. Name the facilities whose handovers the facility system may read with `-facilities`; without it that system reads nothing. A new gazetteer version shows in the reference data within seconds. An incident whose latest state cannot be sent counts in `withheld`, and 912 should then telephone Sauti. Health, counters and what 912 has answered are at `http://127.0.0.1:7872` (`/readyz`, `/metrics`, `/answers`). With `-to`, `-to-ca` and `-to-pin` it also sends each message to a partner's own address on this computer. It shares incidents that changed in the last 48 hours.
+**`serve`** reads the database once a second and changes nothing in it. Its certificates are in `var/ems-serve`, apart from those of the sandbox. Name the facilities whose handovers the facility system may read with `-facilities`; without it that system reads nothing. A new gazetteer version shows in the reference data within seconds. An incident whose latest state cannot be sent counts in `withheld`, and 912 should then telephone Sauti. Health, counters and what 912 has answered are at `http://127.0.0.1:7872` (`/readyz`, `/metrics`, `/answers`). [The console](#what-coordinators-see) shows the answers. With `-to`, `-to-ca` and `-to-pin` it also sends each message to a partner's own address on this computer. It shares incidents that changed in the last 48 hours.
+
+## What coordinators see
+
+The console's section "912" shows two things ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)). The board marks the same incidents, and an open incident has a part about 912.
+
+| Part | Where it comes from | What it needs |
+|---|---|---|
+| Calls to the desk that nobody confirmed (Option A), and the responder's request | the incident's own events | nothing |
+| What 912 has answered (Option B) | `ems-link serve`, read live | `SAUTI_EMS_ANSWERS_URL=http://127.0.0.1:7872/answers` for `console-api`, on a development system only |
+
+The console says since when it could not read the answers, since when 912 has been silent, and whether 912 was given a request at all. It never says "no answer" when it cannot tell. The answers are not stored: after a restart of `ems-link` the earlier ones are gone, and the page says so. A partner that only receives messages at its own address (`-to`) and never reads shows as silent in quiet times.
+
+A coordinator cannot record that they telephoned 912. The incident stays on the list until it ends.
 
 ## Messages
 
@@ -98,7 +111,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 | What do both sides do while the link is down? This belongs to [P-12](open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down). | the Medical Director and 912 |
 | What must be erased, by when, and how is it confirmed? | the DPO and 912 |
 | Which 912 centre receives which incidents? | the Ministry and 912 |
-| Who telephones 912 when nobody at the desk confirms a call of Option A? | the Medical Director and the coordinators |
+| Who telephones 912 when nobody at the desk confirms a call of Option A, and is that recorded? | the Medical Director, the coordinators and the DPO |
 | When may a responder ask for an ambulance? | the clinical team and the Ministry |
 | Which wards move to Sauti, when, and who asks each community user for consent? | the PI, the Ministry and the DPO |
 | How does each side tell the other about a data breach, and how fast? | the DPO and 912 |
@@ -125,7 +138,7 @@ EENA's [overview of 2024](https://eena.org/wp-content/uploads/2024_01_17_PSAPs-a
 3. The DPO approves the records for what 912 and a facility send.
 4. Both servers are in Uganda, and the hosts are on the egress allowlist.
 5. Each side has issued certificates and given the pins of its servers, and names a contact for day and night.
-6. Sauti adds storage for the read positions and the messages that wait, alerts on a silent partner and on messages that wait, and a view for coordinators. That view shows what 912 answered, and calls of Option A that nobody confirmed.
+6. Sauti adds storage for the read positions and the messages that wait, and alerts on a silent partner and on messages that wait. The console's view of 912 then reads the stored answers, and not those in memory.
 7. Both sides test together with synthetic data, including a lost link, and 912 staff have practised.
 
 `cmd/ems-link` refuses production until this work is done.

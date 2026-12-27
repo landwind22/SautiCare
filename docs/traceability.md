@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 (ADR-0062 draft link with 912) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0064 what coordinators see of 912) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -265,4 +265,16 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | **B.** A failed read shows in `as_of`, an incident that cannot be sent in full shows in `withheld`, and neither hides another | `internal/platform/emsfeed/feed_test.go::TestAStoreThatFailsLeavesTheTimeOfTheLastRead`, `::TestOneIncidentThatCannotBeReadDoesNotStopTheOthers`; `internal/emslink/build_test.go::TestAStateThatCannotBeSentIsPassedOver` |
 | **B.** The responder's last word counts, and a repeated answer changes nothing | `internal/platform/wiring/ems_integration_test.go::TestTheLastWordAboutAnAmbulanceCounts`; `internal/respond/ussd_test.go::TestAResponderOnSceneAsksForAnAmbulance` |
 | **C.** A community user moves once, only with consent, and is not alerted before the checks | `internal/platform/pg/opstore/responder_integration_test.go::TestANumberMovesOnceHoweverManyTryAtOnce`; `cmd/sautictl/community_integration_test.go::TestCommunityUsersMoveOnceAndOnlyWithTheirConsent`; `internal/responder/community_test.go::TestEveryProblemOfTheListIsNamedWithoutAValue`, `::TestAWardIsReadyOnlyWithSomebodyWhoPassesTheGates` |
-| A coordinator sees what 912 answered, and calls that nobody confirmed | none: the console does not show them |
+
+### What coordinators see of it (ADR-0064)
+
+| Capability / invariant | Proof |
+|---|---|
+| Calls that nobody confirmed are counted and listed, a late confirmation counts, and an incident that is over leaves the list | `internal/platform/wiring/ems_integration_test.go::TestDeskCallsAreDueUntilSomebodyConfirms`; `web/console/src/components/ems.test.tsx` |
+| Every page says that the desk did not confirm | `web/console/src/components/shell.test.tsx` |
+| Only the request that stands is shown, with its own time | `internal/platform/wiring/ems_integration_test.go::TestTheLastWordAboutAnAmbulanceCounts`; `internal/emslink/threads_test.go::TestAThreadHasTheRequestThatStandsAndTheAnswersOf912` |
+| "No answer" is said only when the console can tell. A lost link keeps the last answers and their age | `internal/platform/consoleapi/consoleapi_test.go::TestTheConsoleSaysHowFar912sAnswersCanBeTrusted`; `internal/platform/emshttp/answers_test.go::TestALostLinkKeepsTheLastAnswersAndSaysSo`; `web/console/src/lib/ems.test.ts`, `web/console/tests/ui/console-ui.spec.ts` |
+| `console-api` reads what the running `ems-link` gives | `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays` |
+| The same roles as for an incident. Loopback only, and refused in production (T-044) | `internal/platform/consoleapi/consoleapi_test.go::TestWhoMaySee912sAnswers`; `internal/platform/emshttp/answers_test.go::TestAnswersAreReadOnlyFromThisComputer`; `cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction` |
+| A coordinator records that they telephoned 912 | none: it needs a decision about who telephones, and a new code |
+| The words are approved | none: [P-10](reference/open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) |

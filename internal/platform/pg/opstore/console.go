@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"sautihealth.com/sauti/internal/consent"
 	"sautihealth.com/sauti/internal/crypto"
@@ -104,6 +107,36 @@ type ConsoleIncident struct {
 	LastScreen      int
 	AbsorbedCount   int
 	UpdatedAt       time.Time
+	EMS             *ConsoleEMS // nil when nothing about 912 is recorded
+}
+
+// ConsoleEMS is what Sauti has recorded about 912 on an incident (ADR-0063).
+type ConsoleEMS struct {
+	DeskCalls                                         int
+	DeskLastCallAt, DeskConfirmedAt, DeskUnansweredAt *time.Time
+	AmbulanceAskedAt                                  *time.Time
+}
+
+// aboutEMS reports whether a flag of the incident is about 912. The records are
+// read only then, so the board costs nothing more while the link is off.
+func aboutEMS(flags []string) bool {
+	return slices.ContainsFunc(flags, func(f string) bool { return strings.HasPrefix(f, "ems_") })
+}
+
+func consoleEMS(ctx context.Context, q *opdb.Queries, ids []pgtype.UUID) (map[uuid.UUID]*ConsoleEMS, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.ConsoleEMSRecords(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("opstore: records about 912: %w", err)
+	}
+	out := make(map[uuid.UUID]*ConsoleEMS, len(rows))
+	for _, r := range rows {
+		out[uuid.UUID(r.IncidentID.Bytes)] = &ConsoleEMS{DeskCalls: int(r.DeskCalls), DeskLastCallAt: tsOpt(r.DeskLastCallAt),
+			DeskConfirmedAt: tsOpt(r.DeskConfirmedAt), DeskUnansweredAt: tsOpt(r.DeskUnansweredAt), AmbulanceAskedAt: tsOpt(r.AmbulanceAskedAt)}
+	}
+	return out, nil
 }
 
 // ConsoleAlert is a single responder alert row.
@@ -272,6 +305,8 @@ type ConsolePendingAuth struct {
 type ConsoleTaskCounts struct {
 	ActiveIncidents        int
 	LocationCallbacks      int
+	DeskUnanswered         int
+	DeskWaiting            int
 	FollowUpsPending       int
 	DSRsOpen               int
 	DSRsOverdue            int
@@ -445,6 +480,16 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 	if err != nil {
 		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board escalations: %w", err)
 	}
+	var about []pgtype.UUID
+	for _, r := range incRows {
+		if aboutEMS(r.Flags) {
+			about = append(about, r.ID)
+		}
+	}
+	ems, err := consoleEMS(ctx, q, about)
+	if err != nil {
+		return ConsoleBoardSnapshot{}, err
+	}
 	cntRow, err := q.ConsoleTaskCounts(ctx)
 	if err != nil {
 		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board counts: %w", err)
@@ -467,6 +512,7 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 		if err != nil {
 			return ConsoleBoardSnapshot{}, err
 		}
+		ci.EMS = ems[ci.ID]
 		incidents = append(incidents, ci)
 	}
 	escalations := make([]ConsoleEscalation, 0, len(escRows))
@@ -519,6 +565,8 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 		Counts: ConsoleTaskCounts{
 			ActiveIncidents:        int(cntRow.ActiveIncidents),
 			LocationCallbacks:      int(cntRow.LocationCallbacks),
+			DeskUnanswered:         int(cntRow.DeskUnanswered),
+			DeskWaiting:            int(cntRow.DeskWaiting),
 			FollowUpsPending:       int(cntRow.FollowUpsPending),
 			DSRsOpen:               int(cntRow.DsrsOpen),
 			DSRsOverdue:            int(cntRow.DsrsOverdue),
@@ -627,6 +675,12 @@ func (s *Store) ConsoleIncidentDetail(ctx context.Context, incidentID uuid.UUID)
 	if err != nil {
 		return ConsoleIncidentDetail{}, fmt.Errorf("opstore: incident forwards: %w", err)
 	}
+	var ems map[uuid.UUID]*ConsoleEMS
+	if aboutEMS(p.Flags) {
+		if ems, err = consoleEMS(ctx, ts.q, []pgtype.UUID{id}); err != nil {
+			return ConsoleIncidentDetail{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return ConsoleIncidentDetail{}, err
 	}
@@ -657,6 +711,7 @@ func (s *Store) ConsoleIncidentDetail(ctx context.Context, incidentID uuid.UUID)
 		AbsorbedCount:   len(p.Absorbed),
 		UpdatedAt:       updatedAt.Time.UTC(),
 	}
+	ci.EMS = ems[incidentID]
 	if p.T[1] != nil {
 		ci.T1 = *p.T[1]
 	} else {

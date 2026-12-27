@@ -276,6 +276,64 @@ func (q *Queries) ConsoleDispatchControl(ctx context.Context) (ConsoleDispatchCo
 	return i, err
 }
 
+const consoleEMSRecords = `-- name: ConsoleEMSRecords :many
+SELECT e.incident_id,
+       (count(*) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called'))::int AS desk_calls,
+       (max(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called'))::timestamptz AS desk_last_call_at,
+       (min(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_seen'))::timestamptz AS desk_confirmed_at,
+       (min(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_unanswered'))::timestamptz AS desk_unanswered_at,
+       (min(e.recorded_at) FILTER (
+           WHERE e.payload ->> 'flag' = 'ems_ambulance_needed'
+             AND i.state NOT IN ('at_facility', 'closed', 'merged')
+             AND e.seq > coalesce((SELECT max(n.seq) FROM op.incident_events n
+                                    WHERE n.incident_id = e.incident_id AND n.type = 'incident.flagged'
+                                      AND n.payload ->> 'flag' = 'ems_ambulance_not_needed'), 0)
+       ))::timestamptz AS ambulance_asked_at
+FROM op.incident_events e
+JOIN op.incidents i ON i.id = e.incident_id
+WHERE e.incident_id = ANY($1::uuid[]) AND e.type = 'incident.flagged'
+GROUP BY e.incident_id
+`
+
+type ConsoleEMSRecordsRow struct {
+	IncidentID       pgtype.UUID
+	DeskCalls        int32
+	DeskLastCallAt   pgtype.Timestamptz
+	DeskConfirmedAt  pgtype.Timestamptz
+	DeskUnansweredAt pgtype.Timestamptz
+	AmbulanceAskedAt pgtype.Timestamptz
+}
+
+// What Sauti has recorded about 912 on these incidents (ADR-0063). The request
+// that stands is the first one after the last word against it. It ends when the
+// patient arrives or the incident does, as in the messages of internal/emslink.
+func (q *Queries) ConsoleEMSRecords(ctx context.Context, incidentIds []pgtype.UUID) ([]ConsoleEMSRecordsRow, error) {
+	rows, err := q.db.Query(ctx, consoleEMSRecords, incidentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConsoleEMSRecordsRow
+	for rows.Next() {
+		var i ConsoleEMSRecordsRow
+		if err := rows.Scan(
+			&i.IncidentID,
+			&i.DeskCalls,
+			&i.DeskLastCallAt,
+			&i.DeskConfirmedAt,
+			&i.DeskUnansweredAt,
+			&i.AmbulanceAskedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const consoleGetResponderByID = `-- name: ConsoleGetResponderByID :one
 SELECT r.id, r.role, r.ward, r.stage, r.certified_at, r.certified_until,
        r.insured_until, r.kit_ok, r.research_consent, r.status,
@@ -1635,6 +1693,12 @@ SELECT (SELECT count(*)::int FROM op.incidents i
          WHERE i.state NOT IN ('closed', 'merged')) AS active_incidents,
        (SELECT count(*)::int FROM op.incidents i
          WHERE i.state NOT IN ('closed', 'merged') AND 'needs_location_callback' = ANY (i.flags)) AS location_callbacks,
+       (SELECT count(*)::int FROM op.incidents i
+         WHERE i.state NOT IN ('closed', 'merged') AND 'ems_desk_unanswered' = ANY (i.flags)
+           AND NOT 'ems_desk_seen' = ANY (i.flags)) AS desk_unanswered,
+       (SELECT count(*)::int FROM op.incidents i
+         WHERE i.state NOT IN ('closed', 'merged') AND 'ems_desk_called' = ANY (i.flags)
+           AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']) AS desk_waiting,
        (SELECT count(*)::int FROM op.follow_ups f
          WHERE f.status IN ('queued', 'awaiting_consent')) AS follow_ups_pending,
        (SELECT count(*)::int FROM op.dsr_requests d
@@ -1653,6 +1717,8 @@ SELECT (SELECT count(*)::int FROM op.incidents i
 type ConsoleTaskCountsRow struct {
 	ActiveIncidents        int32
 	LocationCallbacks      int32
+	DeskUnanswered         int32
+	DeskWaiting            int32
 	FollowUpsPending       int32
 	DsrsOpen               int32
 	DsrsOverdue            int32
@@ -1666,6 +1732,8 @@ func (q *Queries) ConsoleTaskCounts(ctx context.Context) (ConsoleTaskCountsRow, 
 	err := row.Scan(
 		&i.ActiveIncidents,
 		&i.LocationCallbacks,
+		&i.DeskUnanswered,
+		&i.DeskWaiting,
 		&i.FollowUpsPending,
 		&i.DsrsOpen,
 		&i.DsrsOverdue,

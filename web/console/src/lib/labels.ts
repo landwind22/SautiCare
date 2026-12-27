@@ -19,6 +19,11 @@ const LABELS: Record<string, string> = {
   pending_pdpo: "Pending PDPO direction",
   directed_notify: "PDPO directed notify subjects",
   directed_no_notify: "PDPO directed no subject notice",
+  ems_desk_called: "Sauti rang the 912 desk",
+  ems_desk_seen: "The 912 desk confirmed",
+  ems_desk_unanswered: "The 912 desk did not confirm",
+  ems_ambulance_needed: "The responder asked for an ambulance",
+  ems_ambulance_not_needed: "The responder no longer asks for an ambulance",
 };
 
 export function labelFor(code: string): string {

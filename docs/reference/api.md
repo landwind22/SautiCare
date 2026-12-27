@@ -28,6 +28,7 @@
 - `WatchBoard` coalesces concurrent subscribers in `boardHub` (shared `REPEATABLE READ` snapshot including `DispatchSurge` and truncation counts, role-filtered `TaskCounts`, immediate wake on console mutations, `X-Accel-Buffering: no`, and passive `touch=false` session expiry checks).
 - A call with the header `Sauti-Unattended: 1` is answered but does not extend an idle session. The console sends it on reloads that nobody asked for.
 - `ListTasks` enforces the same per-section RBAC as the standalone `ListFollowUps`, `ListDSRs`, and `ListBreaches` RPCs (e.g., `readonly_observer` receives escalations, location callbacks, and expiring responders only; `pi` does not receive breaches).
+- `GetEMSLink` gives what 912 has answered, read live from `ems-link` and never stored ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)). A link that cannot be read is no error: `reachable` is false, and `read_at` tells the age of the answers below. Each `IncidentSummary` has `ems`: the recorded calls to the 912 desk and the responder's request.
 - `POST /auth/logout` returns `503` and retains the cookie when database revocation fails so the client can retry.
 - `SAUTI_DPOP_ENABLED=true` is restricted to proof-capable non-browser clients; `cmd/console-api` refuses combining it with `SAUTI_CONSOLE_WEB_DIR` until browser WebCrypto key enrolment ships.
 - `GetFinancingSummary` returns observed unit costs immediately, while RBF verified referral claim counts remain unavailable until M3 arrival-grade and audit-reference corroboration are wired (reported in `disclaimer` and surfaced in the console UI rather than as a verified zero).
@@ -39,7 +40,7 @@
 
 | Capability | coordinator | dpo | pi | medical_director | readonly_observer |
 |---|:---:|:---:|:---:|:---:|:---:|
-| Board, stream, incident, tasks, responders, gazetteer, control log | yes | yes | yes | yes | yes |
+| Board, stream, incident, what 912 has answered, tasks, responders, gazetteer, control log | yes | yes | yes | yes | yes |
 | Reports, financing, DHIS2 CSV | yes | yes | yes | yes | no |
 | Reliability snapshot (`GET /api/v1/ops/snapshot`) | yes | yes | yes | yes | yes, without security counters |
 | `ListRevealLog` | yes | yes | yes | yes | no |

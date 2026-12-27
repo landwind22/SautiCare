@@ -132,6 +132,9 @@ func (s *Server) withPartner(next func(http.ResponseWriter, *http.Request, emsli
 // is broken looks the same as one with nothing to say, so somebody must watch it.
 func (s *Server) Silence() time.Duration { return s.guarded().silence() }
 
+// LastContact is when a partner was last answered, if it ever was.
+func (s *Server) LastContact(id string) (time.Time, bool) { return s.guarded().contact(id) }
+
 func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner) {
 	limit := defaultLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {

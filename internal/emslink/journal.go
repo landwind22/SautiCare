@@ -265,3 +265,42 @@ func (j *Journal) Received() []Message {
 	defer j.mu.RUnlock()
 	return slices.Clone(j.order)
 }
+
+// Thread is one incident as the 912 centre has it: the request that stands, and
+// what 912 has said about the incident, in the order of arrival.
+type Thread struct {
+	Reference   incident.Reference `json:"reference"`
+	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
+	RequestedAt *time.Time         `json:"requested_at,omitzero"`
+	Answers     []Message          `json:"answers"`
+}
+
+// Threads lists the incidents that were shared and not erased, the first one first.
+func (j *Journal) Threads() []Thread {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	out, at := []Thread{}, map[incident.Reference]int{}
+	for _, m := range j.out {
+		if j.erased[m.Reference] {
+			continue
+		}
+		i, ok := at[m.Reference]
+		if !ok {
+			i = len(out)
+			at[m.Reference], out = i, append(out, Thread{Reference: m.Reference, Answers: []Message{}})
+		}
+		switch {
+		case m.AmbulanceRequest != nil:
+			id, when := m.AmbulanceRequest.RequestID, m.OccurredAt
+			out[i].RequestID, out[i].RequestedAt = &id, &when
+		case m.Withdrawal != nil:
+			out[i].RequestID, out[i].RequestedAt = nil, nil
+		}
+	}
+	for _, m := range j.order {
+		if i, ok := at[m.Reference]; ok && (m.Acknowledgement != nil || m.Ambulance != nil) {
+			out[i].Answers = append(out[i].Answers, m)
+		}
+	}
+	return out
+}

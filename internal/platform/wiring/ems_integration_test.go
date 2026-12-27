@@ -41,6 +41,30 @@ func (r *engineRig) as(t *testing.T, role string) *opstore.Store {
 	return opstore.New(p)
 }
 
+// board checks what a coordinator sees about 912, on the board and in the
+// incident itself, with the console's own login role.
+func (r *engineRig) board(t *testing.T, id uuid.UUID, counts opstore.ConsoleTaskCounts, ok func(*opstore.ConsoleEMS) bool) {
+	t.Helper()
+	snap, err := r.console.ConsoleBoardSnapshot(r.ctx, true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Counts.DeskWaiting != counts.DeskWaiting || snap.Counts.DeskUnanswered != counts.DeskUnanswered {
+		t.Errorf("the board counts %d waiting and %d unanswered, want %d and %d", snap.Counts.DeskWaiting, snap.Counts.DeskUnanswered, counts.DeskWaiting, counts.DeskUnanswered)
+	}
+	i := slices.IndexFunc(snap.Incidents, func(x opstore.ConsoleIncident) bool { return x.ID == id })
+	if i < 0 {
+		t.Fatalf("incident %s is not on the board", id)
+	}
+	d, err := r.console.ConsoleIncidentDetail(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok(snap.Incidents[i].EMS) || !ok(d.Incident.EMS) {
+		t.Errorf("the board has %+v and the incident %+v", snap.Incidents[i].EMS, d.Incident.EMS)
+	}
+}
+
 // answered is an incident in the order in which intake writes it: the answers,
 // the classification, and then the place with the gazetteer version.
 func (r *engineRig) answered(t *testing.T, sev incident.Severity) uuid.UUID {
@@ -206,6 +230,7 @@ func TestAResponderOnTheMenuReaches912(t *testing.T) {
 func TestTheLastWordAboutAnAmbulanceCounts(t *testing.T) {
 	r := newEngineRig(t, nil)
 	id := r.answered(t, incident.SevRed)
+	var asked []time.Time // when the request that stands was made
 	for i, want := range []bool{true, false, true, false} {
 		ok, err := r.intake.SetAmbulanceNeeded(r.ctx, id, want, fmt.Sprintf("k%d", i))
 		if err != nil || !ok {
@@ -214,10 +239,23 @@ func TestTheLastWordAboutAnAmbulanceCounts(t *testing.T) {
 		if got, err := r.intake.AmbulanceNeeded(r.ctx, id); err != nil || got != want {
 			t.Errorf("after word %d: needed %v, want %v (%v)", i, got, want, err)
 		}
+		r.board(t, id, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool {
+			if e != nil && e.AmbulanceAskedAt != nil {
+				asked = append(asked, *e.AmbulanceAskedAt)
+			}
+			return e != nil && (e.AmbulanceAskedAt != nil) == want
+		})
+	}
+	if len(asked) < 2 || !asked[len(asked)-1].After(asked[0]) {
+		t.Errorf("the second request has the time of the first: %v", asked)
+	}
+	if ok, err := r.intake.SetAmbulanceNeeded(r.ctx, id, true, "again"); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: id, Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
 		t.Fatal(err)
 	}
+	r.board(t, id, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.AmbulanceAskedAt == nil })
 	if ok, err := r.intake.SetAmbulanceNeeded(r.ctx, id, true, "late"); err != nil || ok {
 		t.Errorf("an incident that is over: %v, %v", ok, err)
 	}
@@ -248,12 +286,16 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 {
 		t.Fatalf("due %+v, want the red incident %s and not %s", d, red, yellow)
 	}
+	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e == nil })
 	if !flag(red, incident.FlagDeskCalled, "ems-desk:call:1") || flag(red, incident.FlagDeskCalled, "ems-desk:call:1") {
 		t.Error("the same call was claimed twice, or not at all")
 	}
 	if d := due(time.Minute); len(d) != 0 {
 		t.Errorf("due again at once: %+v", d)
 	}
+	r.board(t, red, opstore.ConsoleTaskCounts{DeskWaiting: 1}, func(e *opstore.ConsoleEMS) bool {
+		return e != nil && e.DeskCalls == 1 && e.DeskLastCallAt != nil && e.DeskConfirmedAt == nil && e.DeskUnansweredAt == nil && e.AmbulanceAskedAt == nil
+	})
 	if d := due(0); len(d) != 1 || d[0].Calls != 1 {
 		t.Errorf("after the retry time: %+v", d)
 	}
@@ -265,6 +307,25 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(0); len(d) != 0 {
 		t.Errorf("due after a person confirmed: %+v", d)
 	}
+	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskConfirmedAt != nil })
+
+	// Two calls that nobody confirmed, a ward without a number, and an incident that is over.
+	other, unknown, over := r.answered(t, incident.SevRed), r.answered(t, incident.SevRed), r.answered(t, incident.SevRed)
+	flag(other, incident.FlagDeskCalled, "ems-desk:call:1")
+	flag(other, incident.FlagDeskCalled, "ems-desk:call:2")
+	for _, id := range []uuid.UUID{other, unknown, over} {
+		flag(id, incident.FlagDeskUnanswered, "ems-desk:unanswered")
+	}
+	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: over, Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
+		t.Fatal(err)
+	}
+	r.board(t, other, opstore.ConsoleTaskCounts{DeskUnanswered: 2}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskCalls == 2 && e.DeskUnansweredAt != nil })
+	r.board(t, unknown, opstore.ConsoleTaskCounts{DeskUnanswered: 2}, func(e *opstore.ConsoleEMS) bool {
+		return e != nil && e.DeskCalls == 0 && e.DeskLastCallAt == nil && e.DeskUnansweredAt != nil
+	})
+	// A confirmation that comes after all counts.
+	flag(other, incident.FlagDeskSeen, "ems-desk:seen")
+	r.board(t, other, opstore.ConsoleTaskCounts{DeskUnanswered: 1}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskConfirmedAt != nil })
 	// Dispatch goes on beside all this: the responder is alerted.
 	r.responder(t, responder.RoleVHT)
 	snap := r.mustProcess(t, red)

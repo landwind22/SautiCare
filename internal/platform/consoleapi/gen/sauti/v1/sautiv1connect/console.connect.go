@@ -31,6 +31,8 @@ const (
 	ConsoleServiceWatchBoardProcedure = "/sauti.v1.ConsoleService/WatchBoard"
 	// ConsoleServiceGetIncidentProcedure is the procedure name of the ConsoleService's GetIncident RPC.
 	ConsoleServiceGetIncidentProcedure = "/sauti.v1.ConsoleService/GetIncident"
+	// ConsoleServiceGetEMSLinkProcedure is the procedure name of the ConsoleService's GetEMSLink RPC.
+	ConsoleServiceGetEMSLinkProcedure = "/sauti.v1.ConsoleService/GetEMSLink"
 	// ConsoleServiceListTasksProcedure is the procedure name of the ConsoleService's ListTasks RPC.
 	ConsoleServiceListTasksProcedure = "/sauti.v1.ConsoleService/ListTasks"
 	// ConsoleServiceListControlLogProcedure is the procedure name of the ConsoleService's
@@ -127,6 +129,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("GetIncident"),
 			Procedure:  ConsoleServiceGetIncidentProcedure,
+		}
+	})
+	consoleServiceGetEMSLinkSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("GetEMSLink"),
+			Procedure:  ConsoleServiceGetEMSLinkProcedure,
 		}
 	})
 	consoleServiceListTasksSpec = sync.OnceValue(func() connect.Spec {
@@ -318,6 +327,7 @@ type ConsoleServiceClient interface {
 	GetBoardSnapshot(context.Context, *v1.GetBoardSnapshotRequest) (*v1.GetBoardSnapshotResponse, error)
 	WatchBoard(context.Context, *v1.WatchBoardRequest) (ConsoleServiceWatchBoardClientStream, error)
 	GetIncident(context.Context, *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error)
+	GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error)
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	ListControlLog(context.Context, *v1.ListControlLogRequest) (*v1.ListControlLogResponse, error)
 	ListRevealLog(context.Context, *v1.ListRevealLogRequest) (*v1.ListRevealLogResponse, error)
@@ -378,6 +388,7 @@ type ConsoleServiceHandler interface {
 	GetBoardSnapshot(context.Context, *v1.GetBoardSnapshotRequest) (*v1.GetBoardSnapshotResponse, error)
 	WatchBoard(context.Context, *v1.WatchBoardRequest, ConsoleServiceWatchBoardServerStream) error
 	GetIncident(context.Context, *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error)
+	GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error)
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	ListControlLog(context.Context, *v1.ListControlLogRequest) (*v1.ListControlLogResponse, error)
 	ListRevealLog(context.Context, *v1.ListRevealLogRequest) (*v1.ListRevealLogResponse, error)
@@ -414,6 +425,7 @@ func RegisterConsoleServiceHandler(server *connect.Server, svc ConsoleServiceHan
 		connect.Method{Spec: consoleServiceGetBoardSnapshotSpec(), Handler: adapter.getBoardSnapshot},
 		connect.Method{Spec: consoleServiceWatchBoardSpec(), Handler: adapter.watchBoard},
 		connect.Method{Spec: consoleServiceGetIncidentSpec(), Handler: adapter.getIncident},
+		connect.Method{Spec: consoleServiceGetEMSLinkSpec(), Handler: adapter.getEMSLink},
 		connect.Method{Spec: consoleServiceListTasksSpec(), Handler: adapter.listTasks},
 		connect.Method{Spec: consoleServiceListControlLogSpec(), Handler: adapter.listControlLog},
 		connect.Method{Spec: consoleServiceListRevealLogSpec(), Handler: adapter.listRevealLog},
@@ -472,6 +484,10 @@ func (UnimplementedConsoleServiceHandler) WatchBoard(context.Context, *v1.WatchB
 
 func (UnimplementedConsoleServiceHandler) GetIncident(context.Context, *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.GetIncident is not implemented")
+}
+
+func (UnimplementedConsoleServiceHandler) GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.GetEMSLink is not implemented")
 }
 
 func (UnimplementedConsoleServiceHandler) ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error) {
@@ -601,6 +617,14 @@ func (c *consoleServiceClient) WatchBoard(ctx context.Context, req *v1.WatchBoar
 func (c *consoleServiceClient) GetIncident(ctx context.Context, req *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error) {
 	var res v1.GetIncidentResponse
 	if err := c.client.CallUnary(ctx, consoleServiceGetIncidentSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *consoleServiceClient) GetEMSLink(ctx context.Context, req *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error) {
+	var res v1.GetEMSLinkResponse
+	if err := c.client.CallUnary(ctx, consoleServiceGetEMSLinkSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -842,6 +866,18 @@ func (h consoleServiceHandler) getIncident(ctx context.Context, _ connect.Spec, 
 		return err
 	}
 	res, err := h.svc.GetIncident(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h consoleServiceHandler) getEMSLink(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetEMSLinkRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetEMSLink(ctx, &req)
 	if err != nil {
 		return err
 	}

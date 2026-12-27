@@ -115,6 +115,7 @@ func (c *certs) client(cert emshttp.TestCert) *tls.Config {
 type lab struct {
 	url     string
 	journal *emslink.Journal
+	api     *emshttp.Server
 	served  chan error
 	srv     *http.Server
 }
@@ -160,6 +161,7 @@ func start(ctx context.Context, c labConfig) (*lab, error) {
 	}
 	l := &lab{journal: c.journal, served: make(chan error, 1)}
 	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: c.places, Log: c.log, Metrics: emshttp.NewMetrics(c.metrics)}
+	l.api = api
 	api.SetPartners(map[string]emslink.Partner{emshttp.Pin(c.certs.desk.TLS.Leaf): emslink.EMS912(),
 		emshttp.Pin(c.certs.facility.TLS.Leaf): emslink.Facility("facility-module", c.facilities...)})
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.addr)

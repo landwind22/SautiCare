@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 
-const VIEWS = ["board", "tasks", "responders", "audit", "ops", "reports"];
+const VIEWS = ["board", "tasks", "ems", "responders", "audit", "ops", "reports"];
 const RPC = "**/sauti.v1.ConsoleService";
 
 async function signIn(context: BrowserContext, baseURL: string | undefined, scenario = "busy") {
@@ -194,6 +194,40 @@ test("the queue shows every field of an incident on a phone", async ({
   }
   const label = row.locator("[data-label]").first();
   expect(await label.evaluate((el) => getComputedStyle(el, "::before").fontSize)).toBe("16px");
+});
+
+test("an unconfirmed call to 912 leads from any page to the incident", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await signIn(context, baseURL);
+  await openView(page, "reports");
+  await page.getByRole("link", { name: /^912/ }).click();
+  await expect(page).toHaveTitle(/912 · Sauti Dispatch$/);
+  await expect(page.getByText("Nobody confirmed, and Sauti has stopped ringing.")).toBeVisible();
+  await page.getByRole("button", { name: "Open incident 100-204-7710" }).click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByRole("heading", { name: "912" })).toBeVisible();
+  await expect(drawer.getByText("Nobody confirmed, and Sauti has stopped ringing.")).toBeVisible();
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map((v) => v.id)).toEqual([]);
+});
+
+test("a lost 912 link never reads as an answer or as none", async ({ page, context, baseURL }) => {
+  await signIn(context, baseURL, "ems_lost");
+  await openView(page, "ems");
+  await expect(page.getByText("The 912 link has not been read since")).toBeVisible();
+  await expect(page.getByText("No answer when last read")).toBeVisible();
+  await expect(page.getByText("No answer yet")).toHaveCount(0);
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map((v) => v.id)).toEqual([]);
+
+  await page.route(`${RPC}/GetEMSLink`, (route) => route.abort());
+  await page.reload();
+  await expect(page.getByText("Unable to load what 912 has answered.")).toBeVisible();
+  await expect(page.getByText("No answer")).toHaveCount(0);
+  await expect(page.getByText("Sauti has shared no incident")).toHaveCount(0);
 });
 
 test("sections have addresses, titles and a focus target", async ({ page, context, baseURL }) => {

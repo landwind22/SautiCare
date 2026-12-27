@@ -59,6 +59,7 @@ type guard struct {
 type partnerState struct {
 	tokens   float64
 	at, seen time.Time
+	met      bool // has been answered at least once
 	inFlight int
 }
 
@@ -120,8 +121,18 @@ func (g *guard) leave(id string, answered bool) {
 	}
 	s.inFlight = max(0, s.inFlight-1)
 	if answered {
-		s.seen = g.now()
+		s.seen, s.met = g.now(), true
 	}
+}
+
+// contact is when a partner was last answered, if it ever was.
+func (g *guard) contact(id string) (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s := g.state[id]; s != nil && s.met {
+		return s.seen, true
+	}
+	return time.Time{}, false
 }
 
 // silence is how long ago the quietest partner was last answered.
