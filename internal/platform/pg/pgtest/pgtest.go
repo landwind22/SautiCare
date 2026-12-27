@@ -1,6 +1,6 @@
 // Package pgtest gives integration tests a real PostgreSQL 18 server.
 //
-// If SAUTI_TEST_PG_DSN is set (CI: an official postgres:18.6 service
+// If SAUTI_TEST_PG_DSN is set (CI: an official postgres:18.7 service
 // container) it is used as the superuser DSN. Otherwise an embedded
 // PostgreSQL 18.6 is started once per test binary; packages call
 // pgtest.Main from TestMain so it is stopped afterwards (ADR-0012).
