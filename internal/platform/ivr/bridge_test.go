@@ -49,6 +49,8 @@ type bridgeARI struct {
 	deaf      bool              // Asterisk answers no hand-over
 	tones     map[string]string // channel → the ringing tone playing on it
 	failStops int               // how many requests to stop a playback fail first
+	stopGate  chan struct{}     // a request to stop a playback waits for it
+	onAdd     func(ch string)   // called as a channel joins a bridge
 	mute      bool              // Asterisk hands over, but its answer is lost
 	onList    func()            // what happens once the live bridges have been read
 }
@@ -149,6 +151,11 @@ func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) erro
 func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if gate := a.stopGate; gate != nil {
+		a.mu.Unlock()
+		<-gate
+		a.mu.Lock()
+	}
 	if a.failStops > 0 {
 		a.failStops--
 		return context.DeadlineExceeded
@@ -176,9 +183,15 @@ func (a *bridgeARI) CreateBridge(_ context.Context, id string) error {
 	a.bridged[id] = []string{}
 	return nil
 }
-func (a *bridgeARI) AddToBridge(_ context.Context, id, ch string) error {
+func (a *bridgeARI) AddToBridge(ctx context.Context, id, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.onAdd != nil {
+		a.onAdd(ch)
+	}
+	if err := ctx.Err(); err != nil {
+		return err // as an HTTP request that was cut off
+	}
 	a.bridged[id] = append(a.bridged[id], ch)
 	a.ops = append(a.ops, "bridge:"+ch)
 	return nil
@@ -371,6 +384,9 @@ func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if result == dispatch.BridgeConnected && s.answered == 0 && !s.talked {
+		return fmt.Errorf("%w: a bridge call is connected only once answered", dispatch.ErrRejected)
+	}
 	if _, done := s.finished[id]; !done {
 		s.finished[id] = result
 	}
