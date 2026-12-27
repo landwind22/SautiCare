@@ -42,6 +42,7 @@ type FakeARI struct {
 	connected  chan struct{}
 	duration   time.Duration
 	active     map[string]string   // channel → playback playing
+	announced  map[string]bool     // playbacks whose PlaybackStarted was sent
 	queued     map[string][]string // channel → playbacks waiting
 	playbackCh map[string]string   // playback → channel (until it finishes)
 	bridges    map[string][]string // bridge → channels added
@@ -56,7 +57,7 @@ type FakeARI struct {
 // NewFakeARI starts the fake.
 func NewFakeARI(user, pass string) *FakeARI {
 	f := &FakeARI{user: user, pass: pass, plays: map[string][][]string{}, hungUp: map[string]bool{}, continued: map[string]string{},
-		connected: make(chan struct{}, 16), active: map[string]string{}, queued: map[string][]string{}, playbackCh: map[string]string{},
+		connected: make(chan struct{}, 16), active: map[string]string{}, announced: map[string]bool{}, queued: map[string][]string{}, playbackCh: map[string]string{},
 		bridges: map[string][]string{}, bridgeQ: map[string]url.Values{}, destroyed: map[string]bool{}, callerIDs: map[string]string{}, refs: map[string]string{}, live: map[string]bool{}, apps: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
@@ -131,6 +132,11 @@ func (f *FakeARI) finishLocked(pb string) []event {
 func (f *FakeARI) emitAll(evs []event) {
 	for _, e := range evs {
 		f.Emit(e)
+		if e["type"] == "PlaybackStarted" {
+			f.mu.Lock()
+			f.announced[e["playback"].(map[string]string)["id"]] = true
+			f.mu.Unlock()
+		}
 	}
 }
 
@@ -376,11 +382,15 @@ func (f *FakeARI) Plays(channelID string) [][]string {
 	return append([][]string(nil), f.plays[channelID]...)
 }
 
-// Playing returns the playback a channel is playing ("" if none).
+// Playing returns the playback a channel is playing ("" if none). It says so
+// once PlaybackStarted is on the stream: the IVR ignores a key that comes before.
 func (f *FakeARI) Playing(channelID string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.active[channelID]
+	if pb := f.active[channelID]; f.announced[pb] {
+		return pb
+	}
+	return ""
 }
 
 // CallerID returns the caller ID Sauti set on a channel ("" if none).
