@@ -381,3 +381,19 @@ func TestACallAloneOnItsReportDecidesAsOnUSSD(t *testing.T) {
 		t.Fatalf("an own report from outside the area is %s", p.State)
 	}
 }
+
+// The network vouches for the number of a USSD session, so a caller who began
+// by voice and went on by USSD decides there as ever.
+func TestUSSDDecidesOnASharedReport(t *testing.T) {
+	r := newRig(t, nil, nil)
+	v := r.callIVR(t, "c1", "+256772123456")
+	for _, in := range []string{"1", "2", "1", "3", "2"} {
+		v.press(in)
+	}
+	c := r.dial(t, "S1", "0772123456")
+	c.send("")
+	c.send("5")
+	if p := c.projection(); p.ID != v.call.IncidentID || p.State != incident.StateClosed {
+		t.Fatalf("somewhere else, by USSD: %+v", p)
+	}
+}
