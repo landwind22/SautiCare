@@ -23,7 +23,7 @@ import (
 func responderImport(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("responder import")
 	file := fs.String("file", "", "CSV list of community users who agreed to the move")
-	dsn := fs.String("dsn", "", "operational store DSN as op_console")
+	dsn := dsnFlag(fs, "operational store DSN as op_console")
 	lookup := fs.String("lookup-dsn", "", "operational store DSN as op_intake, to find numbers that are registered already")
 	keysDir := fs.String("devkeys-dir", ".devkeys", "development key directory")
 	commit := fs.Bool("commit", false, "register them; without it the list is only checked")
@@ -113,12 +113,12 @@ func responderImport(ctx context.Context, args []string, out io.Writer) error {
 // layer there. It fails while a ward could not.
 func responderReadiness(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("responder readiness")
-	dsn := fs.String("dsn", "", "operational store DSN as op_dispatch")
+	dsn := dsnFlag(fs, "operational store DSN as op_dispatch")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *dsn == "" {
-		return errors.New("--dsn is required")
+		return errors.New("--dsn or SAUTI_DSN is required")
 	}
 	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
 	if err != nil {

@@ -80,7 +80,7 @@ func loadReportingWindow(ctx context.Context, dsn, fyStr, quarterStr string, ful
 
 func cmdReportMoHSP2(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("report moh-sp2")
-	dsn := fs.String("dsn", "", "operational store DSN as op_readonly")
+	dsn := dsnFlag(fs, "operational store DSN as op_readonly")
 	fyStr := fs.String("fy", "", "Uganda financial year, e.g. FY2026/27")
 	quarterStr := fs.String("quarter", "", "optional Uganda FY quarter Q1-Q4")
 	format := fs.String("format", "json", "output format: json or csv (DHIS2)")
@@ -114,7 +114,7 @@ func cmdReportMoHSP2(ctx context.Context, args []string, out io.Writer) error {
 
 func cmdReportFinancing(ctx context.Context, args []string, out io.Writer) error {
 	fs := flags("report financing")
-	dsn := fs.String("dsn", "", "operational store DSN as op_readonly")
+	dsn := dsnFlag(fs, "operational store DSN as op_readonly")
 	ratesFile := fs.String("rates", "config/cost_rates.yaml", "ungated operational cost rates file")
 	fyStr := fs.String("fy", "", "Uganda financial year, e.g. FY2026/27")
 	quarterStr := fs.String("quarter", "", "optional Uganda FY quarter Q1-Q4")
