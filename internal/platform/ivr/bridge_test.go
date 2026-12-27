@@ -37,7 +37,7 @@ type bridgeARI struct {
 	bridged   map[string][]string
 	destroyed []string
 	failDial  bool
-	ops       []string          // bridge and caller-ID operations, in order
+	ops       []string          // bridge, caller-ID and stop operations, in order
 	callerID  map[string]string // channel → caller ID Sauti set
 	continued []string
 	stopped   []string // playbacks stopped (a prompt cut by a key)
@@ -48,8 +48,9 @@ type bridgeARI struct {
 	down      bool              // Asterisk answers no hand-over and no hang-up
 	deaf      bool              // Asterisk answers no hand-over
 	tones     map[string]string // channel → the ringing tone playing on it
+	loseTones bool              // Asterisk plays a ringing tone, but its answer is lost
 	failStops int               // how many requests to stop a playback fail first
-	stopGate  chan struct{}     // a request to stop a playback waits for it
+	stopGate  chan struct{}     // a request to stop a ringing tone waits for it
 	onAdd     func() error      // called as a channel joins a bridge
 	mute      bool              // Asterisk hands over, but its answer is lost
 	onList    func()            // what happens once the live bridges have been read
@@ -151,13 +152,19 @@ func (a *bridgeARI) Play(ctx context.Context, ch, pb string, sounds []string) er
 	a.pbs[ch] = append(a.pbs[ch], pb)
 	if slices.Contains(sounds, ari.RingbackTone) {
 		a.tones[ch] = pb
+		if a.loseTones {
+			return context.DeadlineExceeded
+		}
 	}
 	return nil
 }
-func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
+func (a *bridgeARI) StopPlayback(ctx context.Context, pb string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if gate := a.stopGate; gate != nil {
+	if gate := a.stopGate; gate != nil && pb == ringing("in-1") {
 		a.mu.Unlock()
 		<-gate
 		a.mu.Lock()
@@ -167,9 +174,10 @@ func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 		return context.DeadlineExceeded
 	}
 	a.stopped = append(a.stopped, pb)
+	a.ops = append(a.ops, "stop:"+pb)
 	n := len(a.tones)
 	maps.DeleteFunc(a.tones, func(_, tone string) bool { return tone == pb })
-	if strings.HasSuffix(pb, "-ringing") && len(a.tones) == n {
+	if (strings.HasSuffix(pb, "-ringing") || strings.HasSuffix(pb, "-lookup")) && len(a.tones) == n {
 		return ari.ErrNotInStasis // 404: nothing plays under that name
 	}
 	return nil
@@ -195,6 +203,9 @@ func (a *bridgeARI) CreateBridge(_ context.Context, id string) error {
 func (a *bridgeARI) AddToBridge(ctx context.Context, id, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.tones[ch] != "" {
+		return context.DeadlineExceeded // the request waits for the tone to end
+	}
 	if a.onAdd != nil {
 		if err := a.onAdd(); err != nil {
 			return err
@@ -288,6 +299,7 @@ func (bridgeKeys) PhoneLookupMACs(_ context.Context, p pii.Phone) ([]crypto.MAC,
 type bridgeStore struct {
 	mu          sync.Mutex
 	failLookup  bool
+	onLookup    func()               // runs while the caller is being looked up
 	slowFinish  bool                 // the end of a call is logged only when its time runs out
 	responders  map[string]uuid.UUID // MAC sum → responder
 	byResp      map[uuid.UUID][]dispatch.BridgeTarget
@@ -339,6 +351,9 @@ func (s *bridgeStore) escalations() []string {
 }
 
 func (s *bridgeStore) ResponderByPhone(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {
+	if s.onLookup != nil {
+		s.onLookup()
+	}
 	if s.failLookup {
 		return uuid.UUID{}, false, errors.New("database failing over")
 	}
@@ -605,7 +620,7 @@ func TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber(t *testing.T) 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("an open report is distinguishable:\n open    %+v\n unknown %+v", got, want)
 	}
-	if !slices.Contains(want.plays[0], "sauti/en/bridge-coordinator-option") || !slices.Equal(want.cont, []string{"in-1→" + FallbackContext}) {
+	if !slices.Contains(want.plays[len(want.plays)-1], "sauti/en/bridge-coordinator-option") || !slices.Equal(want.cont, []string{"in-1→" + FallbackContext}) {
 		t.Fatalf("the shared sequence: %+v", want)
 	}
 	waitFor(t, "the quiet escalation", func() bool { return len(open.escalations()) == 1 })
@@ -812,7 +827,7 @@ func TestBridgeChoiceWithNoKeyGoesToACoordinator(t *testing.T) {
 		b2, a2, _ := bridgeRig(t, twoAssignments(), 30*time.Second)
 		dialIn(b2, "in-2", responderNum)
 		press(b2, "in-2", "*#")
-		if len(a2.stops()) != 0 {
+		if slices.Contains(a2.stops(), a2.lastPlayback("in-2")) {
 			t.Fatalf("a key the choice does not offer cut the prompt: %v", a2.stops())
 		}
 		time.Sleep(10 * time.Second)
@@ -983,4 +998,90 @@ func TestAFailedBridgePromptGoesToACoordinator(t *testing.T) {
 	if !slices.Equal(a.handedOver(), []string{"in-1→" + FallbackContext}) || !strings.Contains(logs.String(), "bridge prompt not played; to a coordinator") {
 		t.Fatalf("handed over %v, logs %s", a.handedOver(), logs.String())
 	}
+}
+
+// F-35 (ADR-0029 rule 7): a bridge call rings from the answer on, while the
+// number is looked up. The tone stops before the caller joins the bridge:
+// Asterisk takes a channel's requests in turn, and the tone has no end.
+func TestABridgeCallRingsWhileTheNumberIsLookedUp(t *testing.T) {
+	st := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {target("1234567894", responder.RoleVHT)}}}
+	b, a, _ := bridgeRig(t, st, 30*time.Second)
+	var heard []string
+	st.onLookup = func() { heard = a.lastSounds("in-1") }
+	dialIn(b, "in-1", callerNum)
+	if !slices.Equal(heard, []string{ari.RingbackTone}) {
+		t.Fatalf("the caller heard %v during the look-up, want ringing", heard)
+	}
+	stop, join := slices.Index(a.ops, "stop:in-1-lookup"), slices.Index(a.ops, "bridge:in-1")
+	if stop < 0 || join < stop {
+		t.Fatalf("operations %v: want the tone stopped before the join", a.ops)
+	}
+}
+
+// F-35 (ADR-0029 rule 5): a caller hears the bridge in the language of their
+// report, a responder in the configured one. A number with nothing to connect
+// hears every language, always the same way: the bridge never says which one a
+// report was made in.
+func TestTheBridgeSpeaksTheCallersLanguage(t *testing.T) {
+	in := func(lang string, tg dispatch.BridgeTarget) dispatch.BridgeTarget { tg.Language = lang; return tg }
+	vht, tr := in("lg", target("1234567894", responder.RoleVHT)), in("lg", target("1234567894", responder.RoleTransporter))
+	self := uuid.NewV7()
+	for name, tc := range map[string]struct {
+		from, keys string
+		store      *bridgeStore
+		want       []string // the last prompt
+	}{
+		"a caller chooses a helper": {callerNum, "", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {vht, tr}}},
+			[]string{"sauti/lg/bridge-choose-role"}},
+		"a caller is connected": {callerNum, "1", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {vht, tr}}},
+			[]string{"sauti/lg/bridge-connecting", ari.RingbackTone}},
+		"a caller chooses the report in the other language": {callerNum, "3210", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{
+			callerNum: {vht, in("en", target("9876543210", responder.RoleVHT))}}},
+			[]string{"sauti/en/bridge-connecting", ari.RingbackTone}},
+		"a language with no recordings": {callerNum, "", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {in("sw", vht)}}},
+			[]string{"sauti/en/bridge-connecting", ari.RingbackTone}},
+		"a responder is connected": {responderNum, "", &bridgeStore{responders: map[string]uuid.UUID{responderNum: self},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{self: {target("1234567894", responder.RoleVHT)}}},
+			[]string{"sauti/en/bridge-connecting", ari.RingbackTone}},
+		"a responder rings about their own report": {responderNum, "2", &bridgeStore{responders: map[string]uuid.UUID{responderNum: self},
+			byResp:   map[uuid.UUID][]dispatch.BridgeTarget{self: {target("9876543210", responder.RoleVHT)}},
+			byCaller: map[string][]dispatch.BridgeTarget{responderNum: {tr}}},
+			[]string{"sauti/lg/bridge-connecting", ari.RingbackTone}},
+		"nothing to connect": {callerNum, "", &bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}},
+			[]string{"sauti/en/bridge-no-assignment", "sauti/en/bridge-coordinator-option", "sauti/lg/bridge-no-assignment", "sauti/lg/bridge-coordinator-option"}},
+	} {
+		b, a, _ := bridgeRig(t, tc.store, 30*time.Second)
+		b.c.Languages = []string{"en", "lg"}
+		dialIn(b, "in-1", tc.from)
+		press(b, "in-1", tc.keys)
+		if got := a.lastSounds("in-1"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: hears %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A number with nothing to connect hears two languages. The second is not cut
+// off by the wait for the first.
+func TestTheBridgeWaitsForEveryLanguage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		b.c.Languages = []string{"en", "lg"}
+		dialIn(b, "in-1", callerNum)
+		asked := func() int {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return len(a.plays["in-1"])
+		}
+		n := asked()
+		time.Sleep(2*b.c.PromptMax + b.c.NoInput - time.Second)
+		synctest.Wait()
+		if asked() != n {
+			t.Fatal("asked again during the first hearing")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if asked() != n+1 {
+			t.Fatal("not asked again after it")
+		}
+	})
 }

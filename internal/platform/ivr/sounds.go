@@ -3,7 +3,9 @@ package ivr
 import (
 	"strconv"
 
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/location"
 )
 
 // Sound IDs are derived from the prompt, so the recording team's catalogue
@@ -40,26 +42,59 @@ func Sounds(pr intake.Prompt) []string {
 			out = append(out, b+"callback")
 		}
 	case intake.KindSuspended:
-		out = append(out, b+"suspended")
-		for _, r := range pr.Reference {
-			if r >= '0' && r <= '9' {
-				out = append(out, "sauti/digits/"+string(r))
-			}
-		}
-		return out
+		return append(append(out, b+"suspended"), spokenNumber(pr.Reference)...)
 	case intake.KindComplete:
-		out = append(out, b+"complete")
-		for _, r := range pr.Reference {
-			if r >= '0' && r <= '9' {
-				out = append(out, "sauti/digits/"+string(r))
-			}
-		}
+		out = append(append(out, b+"complete"), spokenNumber(pr.Reference)...)
 		return append(out, b+"first_aid-"+pr.Key)
 	default:
 		out = append(out, b+string(pr.Kind))
 	}
 	for _, o := range pr.Options {
 		out = append(out, b+"press-"+strconv.Itoa(o.Digit), b+string(pr.Kind)+"-"+o.Value)
+	}
+	return out
+}
+
+// GroupPause is one second of silence between the groups of a spoken number
+// (F-39). It is one of Asterisk's own core sounds, not a recording of Sauti's,
+// so the prompt catalogue does not list it.
+const GroupPause = "silence/1"
+
+// spokenNumber says a number digit by digit. A space in it is a pause.
+func spokenNumber(grouped string) []string {
+	var out []string
+	for _, r := range grouped {
+		switch {
+		case r >= '0' && r <= '9':
+			out = append(out, "sauti/digits/"+string(r))
+		case r == ' ':
+			out = append(out, GroupPause)
+		}
+	}
+	return out
+}
+
+// spokenCondition says the colour and the category, as far as they are known.
+func spokenCondition(lang string, f dispatch.MessageFacts) []string {
+	var out []string
+	if f.Severity != "" {
+		out = append(out, base(lang)+"alert-colour-"+string(f.Severity))
+	}
+	if f.Category != "" {
+		out = append(out, base(lang)+"alert-category-"+f.Category)
+	}
+	return out
+}
+
+// spokenPlace says the ward and the landmark when the gazetteer in force has
+// them. A landmark that the caller typed is never spoken.
+func spokenPlace(lang string, g location.File, f dispatch.MessageFacts) []string {
+	var out []string
+	if w, ok := g.Ward(f.Ward); ok {
+		out = append(out, base(lang)+"ward-"+w.ID)
+	}
+	if l, ok := g.Landmark(f.Landmark); ok {
+		out = append(out, base(lang)+"landmark-"+l.ID)
 	}
 	return out
 }

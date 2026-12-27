@@ -29,6 +29,9 @@ HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - sqlc.arg(retry)::inter
 ORDER BY i.t2
 LIMIT sqlc.arg(max_rows)::int;
 
+-- name: IncidentFlagged :many
+SELECT (sqlc.arg(flag)::text = ANY (i.flags))::boolean AS flagged FROM op.incidents i WHERE i.id = sqlc.arg(id)::uuid;
+
 -- name: AmbulanceNeeded :many
 -- The last word of the responders about an ambulance, if there is one.
 SELECT e.payload ->> 'flag' = 'ems_ambulance_needed' AS needed

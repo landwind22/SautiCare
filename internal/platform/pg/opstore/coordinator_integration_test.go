@@ -239,3 +239,69 @@ func TestIVRCallIncident(t *testing.T) {
 		t.Fatalf("merged voice call: %v %v %v, want the survivor %s", id, ok, err, r.incident)
 	}
 }
+
+// Two calls about one incident overlap: a new leader found the older one. Its
+// acknowledgement, the first or once more, ends the rings about what it
+// announced. The newer escalation keeps its rings, so the backup line is rung
+// when it should be, and the line is not rung again at once.
+func TestALateAcknowledgementLeavesTheNewerRingsAlone(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	claim := func() opstoreCall {
+		t.Helper()
+		calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
+		if err != nil || len(calls) > 1 {
+			t.Fatalf("calls %+v %v", calls, err)
+		}
+		if len(calls) == 0 {
+			return opstoreCall{}
+		}
+		return opstoreCall{calls[0].Seq, calls[0].Calls}
+	}
+	known := func(seq int64) bool {
+		t.Helper()
+		ok, err := r.ivr.EscalationAcknowledged(ctx, r.incident, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "")
+	if known(1) {
+		t.Fatal("acknowledged before anybody was rung")
+	}
+	older := claim()
+	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"dispatch_stalled"}`, "")
+	rewind(t, r)
+	newer := claim()
+	if older.calls != 1 || newer.calls != 2 || newer.seq <= older.seq {
+		t.Fatalf("claimed %+v, then %+v", older, newer)
+	}
+	for range 2 {
+		if err := r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, older.seq); err != nil {
+			t.Fatal(err)
+		}
+		if got := claim(); got != (opstoreCall{}) {
+			t.Fatalf("rung again at once: %+v", got)
+		}
+	}
+	if !known(older.seq) || known(newer.seq) {
+		t.Fatalf("known: the older %v, the newer %v", known(older.seq), known(newer.seq))
+	}
+	rewind(t, r)
+	if got := claim(); got != (opstoreCall{newer.seq, 3}) {
+		t.Fatalf("the newer escalation rings as %+v, want its third call", got)
+	}
+	if err := r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, newer.seq); err != nil {
+		t.Fatal(err)
+	}
+	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"no_eligible_responder","role":"vht"}`, "")
+	if got := claim(); got.calls != 1 {
+		t.Fatalf("after an acknowledgement of all, the next rings as %+v, want its first call at once", got)
+	}
+}
+
+type opstoreCall struct {
+	seq   int64
+	calls int
+}

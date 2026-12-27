@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0068 nothing is lost unseen) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0069 voice calls) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -309,6 +309,30 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | 200 callers at the same moment all finish, whether they report many emergencies or one accident; 95 percent of the answers come within 800 ms | `tests/e2e/load_test.go::TestTwoHundredCallersAtOnce`; `internal/platform/pg/opstore/gaps_integration_test.go::TestOnlyCallsNearEachOtherTakeTurns`, `::TestTwoCallsThatJoinOneCaseTakeTurns`, `::TestAnUpgradeKeepsMergeDecisionsInTurn`; `internal/platform/pg/opstore/dedup_test.go::TestJoinLocksMeetExactlyWhenOneCaseCanConcernBoth` |
 | A deaf voice line, failing SMS, refused callbacks, a held audit relay and an unsupported Asterisk each reach a person | `cmd/ivr-controller/main_test.go::TestTheVoiceLineExportsWhetherItWorks`, `::TestAnUnsupportedAsteriskIsReported`; `cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult`; `cmd/outbox-relay/main_test.go::TestAPoisonRowHoldsTheRelayUntilItIsCorrected`; `governance/tests/test_runbooks.py::test_every_alert_is_tested_firing_and_quiet` |
 | The same on a real telephone line, network and Asterisk | none: it needs P0 |
+
+
+## Voice calls that never go silent (ADR-0069)
+
+| Capability / invariant | Proof |
+|---|---|
+| A silent coordinator, health-centre or 912 desk call says its message again, at most twice, and then frees the line with nothing acknowledged | `internal/platform/ivr/menu_test.go::TestAMenuIsHeardAgainThenTheCallEnds`, `::TestASilentCallFreesTheCoordinatorLine`, `::TestALostEndOfAMenuStillEndsTheCall`, `::TestARefusedHangUpOfASilentCallIsTriedAgain`, `::TestAKeyGivesTheHangUpAllItsTriesAgain`, `::TestAPromptThatFailedIsNotPlayedAgain` |
+| A key that the database refuses brings the message back | `internal/platform/ivr/menu_test.go::TestARefusedAcknowledgementBringsTheMenuBack`, `::TestAnAcknowledgementThatTimesOutBringsTheMenuBack` |
+| A coordinator hears the colour, the category and the place, and a health centre the place. A slow database does not hold the call back | `internal/platform/ivr/outbound_test.go::TestACoordinatorCallSaysTheColourTheCategoryAndThePlace`, `::TestACoordinatorCallDoesNotWaitForItsFacts`, `::TestAForwardingCallSaysWhereThePatientIs` |
+| A responder who answers late hears what became of the alert, and a decline stands. A lapsed alert whose role is open can still be accepted | `internal/platform/ivr/alerts_test.go::TestAnAlertThatHasItsAnswerIsNotSaidAsLive`, `::TestAcceptingAfterADeclineSaysItIsDeclined`; `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas`, `::TestADeclinedAlertCannotBeAccepted` |
+| A call that a new leader finds is served by one worker, beside new rings, and not said as open when the database says that it is acknowledged: an escalation, a referral or a message to the 912 desk. If only that question gets no answer, it is said as open. A health-centre or desk call whose incident cannot be read is hung up. If Asterisk does not take the request to play the message, it is tried again; a message that failed while playing ends the call | `internal/platform/ivr/adopt_test.go::TestACallFoundWhileItsEventIsHandledIsServedOnce`, `::TestAnAnsweredCallWhoseFirstWordsFailIsTriedAgain`, `::TestAnEscalationAcknowledgedBeforeIsNotSaidAsOpen`, `::TestWhatTheLastLeaderRecordedIsNotAskedAgain`, `::TestAnAnsweredCallIsNotHungUpBecauseTheTermEnded`, `::TestFoundCallsWaitForTheNextLookWhenTheStreamDrops`; `internal/platform/ivr/menu_test.go::TestAPromptThatFailedIsNotPlayedAgain`, `::TestKeyOneCountsOnACallWhosePromptFailed`; `cmd/ivr-controller/main_test.go::TestANewTermServesTheAnsweredCallsLeftBehind` |
+| The next ring to the 912 desk does not end a call that a new leader has just found or serves, and ends one that is past its 90 seconds | `internal/platform/ivr/emsdesk_test.go::TestAFoundDeskCallIsNotEndedByTheNextRing`, `::TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing`, `::TestACallThatIsStillOpenIsEndedBeforeAnything` |
+| A coordinator line that may be in use is not rung at once, a line that is free again is not held, and a late acknowledgement leaves newer rings alone, also across the upgrade | `internal/platform/ivr/adopt_test.go::TestALineThatMayBeInUseIsNotRungAtOnce`, `::TestAFoundCallHoldsItsLineBeforeItIsServed`, `::TestACallListedJustBeforeItsEndHoldsNoLine`; `internal/platform/pg/schemas_integration_test.go::TestTheUpgradeKnowsWhichEscalationRang`; `internal/platform/pg/opstore/coordinator_integration_test.go::TestALateAcknowledgementLeavesTheNewerRingsAlone` |
+| Key 2 on an alert that has its answer says what is true now | `internal/platform/ivr/alerts_test.go::TestDecliningSaysWhatIsTrueNow` |
+| A key that waits when its call ends, or at the end of a term, counts. It arms no timer of the old leader, which hangs up only a call that is acknowledged, or whose incident Sauti has ended | `internal/platform/ivr/menu_test.go::TestACallIsNotForgottenWhileItsKeyWaits`, `::TestLanesCountsWhatWaits`; `internal/platform/ivr/menu_test.go::TestAKeyAfterTheTermArmsNoTimer`, `::TestTheOldLeaderHangsUpOnlyAnAcknowledgedCall`; `internal/platform/ivr/alerts_test.go::TestAnAlertKeyAfterTheTermArmsNoTimer` |
+| No ringing tone keeps a caller from a coordinator | `internal/platform/ivr/lost_calls_test.go::TestACallerWhoseBridgeIsGoneIsReallyHandedOver`, `::TestTheToneOfALookUpEndsWithTheTerm` |
+| An answered voice alert is recorded, once | `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceAlertIsRecordedOnce`; `internal/platform/wiring/voice_integration_test.go::TestScenario9VoiceAt20Seconds` |
+| A call-back number typed without `#` is kept, and `*` clears it | `internal/platform/ivr/controller_test.go::TestACallbackNumberIsKeptOnSilence`, `::TestAnUnfinishedCallbackNumberIsAskedAgain`, `::TestStarClearsTheCallbackNumber`, `::TestTooManyCallbackDigitsStillReachTheNextStep` |
+| The bridge rings at once and speaks the caller's language, and still never tells who has reported | `internal/platform/ivr/bridge_test.go::TestABridgeCallRingsWhileTheNumberIsLookedUp`, `::TestTheBridgeSpeaksTheCallersLanguage`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeCallerOfAMergedReport` |
+| A call in Luganda is in Luganda to the end | `tests/e2e/m1_ivr_test.go::TestALugandaCallIsLugandaToTheEnd` |
+| A landmark menu has no gaps | `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers` |
+| A responder with an expired certificate hears on an alert call why they are refused (F-31) | none: it needs approved words and a recording |
+| Production does not start without `silence/1` from Asterisk's core sounds | `cmd/ivr-controller/prod_test.go::TestCheckProductionVoice` |
+| The calls work on a real telephone line | none: it needs the host, the trunk and the recordings (P0) |
 
 ## A slip reaches nobody, and a text says only what is true (ADR-0070)
 

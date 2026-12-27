@@ -240,6 +240,38 @@ func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) 
 	return created, err
 }
 
+const escalationAcknowledged = `-- name: EscalationAcknowledged :many
+SELECT (c.acked_seq >= $1::bigint)::boolean AS acknowledged
+  FROM op.coordinator_calls c WHERE c.incident_id = $2::uuid
+`
+
+type EscalationAcknowledgedParams struct {
+	Seq int64
+	ID  pgtype.UUID
+}
+
+// Whether a coordinator has acknowledged the incident's escalations up to seq
+// (op_ivr): a call that a new leader finds may announce one of those.
+func (q *Queries) EscalationAcknowledged(ctx context.Context, arg EscalationAcknowledgedParams) ([]bool, error) {
+	rows, err := q.db.Query(ctx, escalationAcknowledged, arg.Seq, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []bool
+	for rows.Next() {
+		var acknowledged bool
+		if err := rows.Scan(&acknowledged); err != nil {
+			return nil, err
+		}
+		items = append(items, acknowledged)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findResumable = `-- name: FindResumable :many
 SELECT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.phone_mac = ANY ($1::bytea[])

@@ -165,12 +165,12 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 // CodeRabbit PR #11 (4560453641): the no-input time of answered forwarding
 // and coordinator calls is configurable within bounds; unset, the default.
 func TestNoInputSetting(t *testing.T) {
-	for v, want := range map[string]time.Duration{"": ivr.DefaultNoInput, "90s": 90 * time.Second, "5m": 5 * time.Minute} {
+	for v, want := range map[string]time.Duration{"": ivr.DefaultNoInput, "1m": time.Minute, "90s": 90 * time.Second, "5m": 5 * time.Minute} {
 		if got, err := noInputSetting(v); err != nil || got != want {
 			t.Errorf("%q: %v %v, want %v", v, got, err, want)
 		}
 	}
-	for _, v := range []string{"10s", "1h", "two minutes", "-2m"} {
+	for _, v := range []string{"10s", "59s", "1h", "two minutes", "-2m"} {
 		if _, err := noInputSetting(v); err == nil {
 			t.Errorf("%q accepted", v)
 		}
@@ -215,8 +215,8 @@ func (a *termARI) hungUp() int {
 
 type termStore struct{ ivr.AlertStore }
 
-func (termStore) AlertForAttempt(context.Context, uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error) {
-	return dispatch.ResponderAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, uuid.NewV7(), nil
+func (termStore) VoiceAttemptAnswered(context.Context, uuid.UUID) (dispatch.AnsweredAlert, error) {
+	return dispatch.AnsweredAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, nil
 }
 
 type nopOpener struct{}
@@ -299,7 +299,7 @@ type lostCallARI struct {
 
 func (lostCallARI) StopPlayback(context.Context, string) error { return nil }
 func (a lostCallARI) ListChannels(context.Context) ([]ari.Channel, error) {
-	return []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge"}}, nil
+	return []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}}}, nil
 }
 func (a lostCallARI) ListBridges(context.Context) (map[string][]string, error) { return nil, nil }
 func (a lostCallARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
@@ -533,4 +533,81 @@ func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+// heldARI is an Asterisk with one answered call to a health centre that nobody
+// serves.
+type heldARI struct {
+	termARI
+	fail atomic.Int32 // how many requests for the live channels fail first
+}
+
+func (a *heldARI) ListChannels(context.Context) ([]ari.Channel, error) {
+	if a.fail.Add(-1) >= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	return []ari.Channel{{ID: "out-1", App: "sauti-alerts", Args: []string{"forward", uuid.NewV7().String(), "hc_test_1"}, Up: true}}, nil
+}
+
+type nopForwards struct{ ivr.ForwardStore }
+
+func (nopForwards) ForwardAcknowledged(context.Context, uuid.UUID, string) (bool, error) {
+	return false, nil
+}
+
+func (nopForwards) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
+	time.Sleep(2 * time.Second) // a slow database
+	return dispatch.MessageFacts{Reference: "1234567894"}, nil
+}
+
+// ADR-0069: a new term looks for the answered calls that nobody serves before it
+// places any, and places new ones while it serves them. It serves them for as
+// long as it lasts: also once the event stream has dropped and come back.
+func TestANewTermServesTheAnsweredCallsLeftBehind(t *testing.T) {
+	for _, fails := range []int32{0, 2} {
+		synctest.Test(t, func(t *testing.T) {
+			a := &heldARI{}
+			a.fail.Store(fails)
+			f, err := ivr.NewForwardCalls(ivr.ForwardCallsConfig{ARI: a, Store: nopForwards{}, Dial: "PJSIP/{number}@trunk",
+				Log: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var up atomic.Bool
+			up.Store(true)
+			type first struct {
+				looked bool
+				said   int
+				after  time.Duration
+			}
+			began, atFirst := time.Now(), make(chan first, 10)
+			loop := func(c context.Context) error {
+				atFirst <- first{a.fail.Load() < fails, a.played(), time.Since(began)}
+				<-c.Done()
+				return nil
+			}
+			term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+				&outboundStatus{connected: up.Load}, ivr.Outbound{ARI: a, App: "sauti-alerts", Forwards: f, Log: slog.New(slog.DiscardHandler)}, loop)
+			lctx, end := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- term(lctx) }()
+			time.Sleep(15 * time.Second)
+			if got := <-atFirst; got != (first{looked: true}) {
+				t.Errorf("the first loop began with %+v, want it at once and after the look", got)
+			}
+			if a.played() != 1 {
+				t.Fatalf("%d messages after 15 s, want 1", a.played())
+			}
+			up.Store(false)
+			time.Sleep(5 * time.Second)
+			up.Store(true)
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			if a.played() < 3 || a.hungUp() == 0 {
+				t.Errorf("%d messages and %d hang-ups after the stream came back: the call was left in silence", a.played(), a.hungUp())
+			}
+			end()
+			<-done
+		})
+	}
 }

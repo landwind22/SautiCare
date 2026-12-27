@@ -137,10 +137,29 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 	if got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour}); err != nil || len(got) != 0 {
 		t.Fatalf("before the merge, their own report has nobody assigned: %+v %v", got, err)
 	}
+	// Each caller chose a language in their own report (F-35).
+	for id, lang := range map[uuid.UUID]string{r.incident: "en", member.IncidentID: "lg"} {
+		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET language = $2 WHERE id = $1", id, lang); err != nil {
+			t.Fatal(err)
+		}
+	}
 	absorb(t, r.intake, incident.Opened{IncidentID: r.incident}, member)
 	got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour})
 	if err != nil || len(got) != 1 || got[0].IncidentID != r.incident || got[0].ResponderID != vht {
 		t.Fatalf("the merged report's caller reaches the survivor's responder: %+v %v", got, err)
+	}
+	if got[0].Language != "lg" {
+		t.Fatalf("language %q, want the one of the caller's own report", got[0].Language)
+	}
+	first := []crypto.MAC{{KeyID: "dev:k:2", Sum: make([]byte, 32)}}
+	if got, err := r.ivr.BridgeTargetsForCaller(ctx, first); err != nil || len(got) != 1 || got[0].Language != "en" {
+		t.Fatalf("the first caller's targets %+v %v, want English", got, err)
+	}
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET language = NULL WHERE id = $1", member.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour}); err != nil || len(got) != 1 || got[0].Language != "en" {
+		t.Fatalf("a caller who chose no language: %+v %v, want the incident's", got, err)
 	}
 	// A bridge call of the report leads a new leader to the survivor, until that
 	// has closed as well (ADR-0068).

@@ -109,7 +109,7 @@ func TestScenario9VoiceAt20Seconds(t *testing.T) {
 	if err != nil || s.Assigned[responder.RoleVHT] != vht {
 		t.Fatalf("accepted by voice? assigned %v %v", s.Assigned, err)
 	}
-	rows, err := r.c.Owner(t, pg.StoreOperational).Query(ctx, "SELECT channel, status FROM op.alert_attempts WHERE alert_id = $1 ORDER BY claimed_at", alert.ID)
+	rows, err := r.c.Owner(t, pg.StoreOperational).Query(ctx, "SELECT channel, status || CASE WHEN answered_at IS NULL THEN '' ELSE ' answered' END FROM op.alert_attempts WHERE alert_id = $1 ORDER BY claimed_at", alert.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestScenario9VoiceAt20Seconds(t *testing.T) {
 		_ = rows.Scan(&ch, &st)
 		got = append(got, ch+":"+st)
 	}
-	if len(got) != 2 || got[0] != "sms:sent" || got[1] != "voice:sent" {
+	if len(got) != 2 || got[0] != "sms:sent" || got[1] != "voice:sent answered" {
 		t.Fatalf("attempts per channel %v", got)
 	}
 }

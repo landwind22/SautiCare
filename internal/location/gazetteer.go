@@ -387,6 +387,13 @@ func ParseFile(data []byte) (File, error) {
 			Cell: cell, Menu: l.Menu, Aliases: aliases})
 		f.Wards[wi].Zones = append(f.Wards[wi].Zones, cell)
 	}
+	for _, w := range f.Wards {
+		for i := 1; i <= len(menuSlots[w.ID]); i++ {
+			if !menuSlots[w.ID][i] { // a caller counts the options they hear
+				return File{}, fmt.Errorf("location: ward %s menu positions skip %d (want 1, 2, 3 and so on)", w.ID, i)
+			}
+		}
+	}
 	for _, st := range raw.Stages {
 		if err := validID(st.ID); err != nil {
 			return File{}, err

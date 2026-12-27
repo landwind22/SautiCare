@@ -58,7 +58,7 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0042_one_alert_per_responder", "0043_moh_sp2_reference_data",
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
-			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations"},
+			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},
@@ -543,6 +543,87 @@ func checkUSSDStepInserts(t *testing.T, owner, intake *pgx.Conn) {
 // so the store ends with the same privileges as a fresh one.
 func TestStackMigratesAfterMainsHistory(t *testing.T) {
 	ctx := pgtest.Context(t)
+	owner, dsn := emptyOperational(t)
+	full := operationalUpTo(t, "9999")
+	onMain := fstest.MapFS{}
+	for f, m := range full {
+		if v := path.Base(f)[:4]; v < "0006" || v == "0027" {
+			onMain[f] = m
+		}
+	}
+	if got, err := migrate.Run(ctx, owner, string(pg.StoreOperational), onMain); err != nil || len(got) != 7 {
+		t.Fatalf("main's history: applied %v, %v", got, err)
+	}
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), full); err != nil {
+		t.Fatalf("the stack after main's history: %v", err)
+	}
+	checkUSSDStepInserts(t, owner, pgtest.Connect(t, dsn("op_intake")))
+}
+
+// A coordinator line rings about two escalations while the store is migrated to
+// 0053. The store then knows which of them the last ring announced, so a late
+// acknowledgement of the first leaves the second its count of rings.
+func TestTheUpgradeKnowsWhichEscalationRang(t *testing.T) {
+	ctx := pgtest.Context(t)
+	owner, dsn := emptyOperational(t)
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "0052")); err != nil {
+		t.Fatal(err)
+	}
+	inc := uuid.NewV7()
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incidents (id, reference, channel, state, version, t1) VALUES ($1, '1234567894', 'ivr', 'dispatching', 3, now())`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, recorded_at, actor_kind, payload, idem_key)
+		SELECT $1, n, 'incident.escalated', now() - age, 'system', '{"reason":"dispatch_stalled"}', 'k' || n
+		  FROM unnest(ARRAY[interval '8 minutes', '6 minutes 10 seconds', '5 minutes 30 seconds', '1 minute']) WITH ORDINALITY x(age, n)`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	// Two rings so far. The last came after the second escalation. The third was
+	// recorded so shortly before that the ring may not have announced it.
+	if _, err := owner.Exec(ctx, `INSERT INTO op.coordinator_calls (incident_id, calls, last_call_at) VALUES ($1, 2, now() - interval '5 minutes')`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "9999")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgtest.Connect(t, dsn("op_ivr")).Exec(ctx, "SELECT op.acknowledge_coordinator_call($1, 1)", inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	var acked, rung, calls int64
+	if err := owner.QueryRow(ctx, "SELECT acked_seq, rung_seq, calls FROM op.coordinator_calls").Scan(&acked, &rung, &calls); err != nil || acked != 1 || rung != 2 || calls != 2 {
+		t.Fatalf("acknowledged %d, rung %d, %d calls, %v", acked, rung, calls, err)
+	}
+}
+
+// operationalUpTo is the operational store's migrations to version last.
+func operationalUpTo(t *testing.T, last string) fstest.MapFS {
+	t.Helper()
+	full, err := db.Migrations(string(pg.StoreOperational))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := fs.Glob(full, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	for _, f := range files {
+		if path.Base(f)[:4] <= last {
+			b, err := fs.ReadFile(full, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[f] = &fstest.MapFile{Data: b}
+		}
+	}
+	return out
+}
+
+// emptyOperational is an operational store before its first migration: its
+// owner's connection, and the DSN of a role.
+func emptyOperational(t *testing.T) (*pgx.Conn, func(role string) string) {
+	t.Helper()
+	ctx := pgtest.Context(t)
 	dbs, err := bootstrap.Run(ctx, pgtest.AdminConn(t), bootstrap.Options{Suffix: pgtest.RandomSuffix(), Password: pgtest.RolePassword(t), Env: "test"})
 	if err != nil {
 		t.Fatal(err)
@@ -556,30 +637,5 @@ func TestStackMigratesAfterMainsHistory(t *testing.T) {
 		u.User, u.Path = url.UserPassword(role, pgtest.RolePassword(t)), "/"+dbs[pg.StoreOperational]
 		return u.String()
 	}
-	owner := pgtest.Connect(t, dsn(pg.StoreOperational.Owner()))
-	full, err := db.Migrations(string(pg.StoreOperational))
-	if err != nil {
-		t.Fatal(err)
-	}
-	onMain := fstest.MapFS{}
-	files, err := fs.Glob(full, "migrations/*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if v := path.Base(f)[:4]; v < "0006" || v == "0027" {
-			b, err := fs.ReadFile(full, f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			onMain[f] = &fstest.MapFile{Data: b}
-		}
-	}
-	if got, err := migrate.Run(ctx, owner, string(pg.StoreOperational), onMain); err != nil || len(got) != 7 {
-		t.Fatalf("main's history: applied %v, %v", got, err)
-	}
-	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), full); err != nil {
-		t.Fatalf("the stack after main's history: %v", err)
-	}
-	checkUSSDStepInserts(t, owner, pgtest.Connect(t, dsn("op_intake")))
+	return pgtest.Connect(t, dsn(pg.StoreOperational.Owner())), dsn
 }

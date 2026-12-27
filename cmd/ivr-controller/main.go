@@ -18,7 +18,7 @@
 //	SAUTI_COORDINATOR_DIAL the coordinator line rung about every escalation (endpoint; placeholder until P0); unset: no escalation calls
 //	SAUTI_COORDINATOR_LINES calls the coordinator line takes at once (default 1): never rung twice at once
 //	SAUTI_ARI_CALLER_ID also the number both parties of the masked bridge see (the bridge needs it and SAUTI_ARI_DIAL)
-//	SAUTI_OUTBOUND_NO_INPUT an answered forwarding or coordinator call with no key for this long is hung up (default 2m; 30s-10m)
+//	SAUTI_OUTBOUND_NO_INPUT an answered forwarding or coordinator call with no key for this long is hung up (default 2m; 1m-10m)
 //	SAUTI_ADMIN_ADDR      health and metrics (default 127.0.0.1:9101)
 //	SAUTI_DEVKEYS_DIR     development key directory (refused in production)
 //	SAUTI_CONFIG_DIR      configuration directory (config/)
@@ -209,9 +209,10 @@ func run(log *slog.Logger) error {
 	// leader places the calls and alone holds the outbound application's
 	// websocket (outboundTerm).
 	if dial != "" || line != "" {
+		alertApp := env.Default("SAUTI_ARI_ALERT_APP", "sauti-alerts")
 		alertClient, err := ari.New(ari.Config{
 			BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),
-			Password: password, App: env.Default("SAUTI_ARI_ALERT_APP", "sauti-alerts"), Timeout: 5 * time.Second,
+			Password: password, App: alertApp, Timeout: 5 * time.Second,
 		})
 		if err != nil {
 			return err
@@ -221,10 +222,9 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		onErr := func(err error) { log.Error("outbound calls failed", "err", err) }
-		out := ivr.Outbound{ARI: alertClient}
+		out := ivr.Outbound{ARI: alertClient, App: alertApp, Log: log}
 		var loops []func(context.Context) error
 		if dial != "" {
-			alertApp := env.Default("SAUTI_ARI_ALERT_APP", "sauti-alerts")
 			calls, err := ivr.NewAlertCalls(ivr.AlertCallsConfig{ARI: alertClient, Store: store, Opener: crypto.NewEnvelope(keys, rand.Reader),
 				Dial: dial, CallerID: callerID, After: cfg.Dispatch.VoiceFallbackAfter.Duration, Copy: cfg.Responder,
 				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log})
@@ -242,7 +242,7 @@ func run(log *slog.Logger) error {
 			// reach each other through Sauti's number; nothing is recorded.
 			if callerID != "" {
 				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store, Keys: ids,
-					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Log: log}); err != nil {
+					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Languages: cfg.Responder.Languages, Log: log}); err != nil {
 					return err
 				}
 			} else {
@@ -280,7 +280,7 @@ func run(log *slog.Logger) error {
 				log.Warn("SAUTI_COORDINATOR_BACKUP_DIAL is not set: an unanswered escalation rings only the coordinator line")
 			}
 			if out.Coordinator, err = ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
-				CallerID: callerID, Lines: lines, Log: log, NoInput: noInput,
+				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: lines, Log: log, NoInput: noInput,
 				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}); err != nil {
 				return err
 			}
@@ -348,8 +348,8 @@ func noInputSetting(v string) (time.Duration, error) {
 		return ivr.DefaultNoInput, nil
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil || d < 30*time.Second || d > 10*time.Minute {
-		return 0, fmt.Errorf("SAUTI_OUTBOUND_NO_INPUT must be a duration from 30s to 10m, got %q", v)
+	if err != nil || d < time.Minute || d > 10*time.Minute {
+		return 0, fmt.Errorf("SAUTI_OUTBOUND_NO_INPUT must be a duration from 1m to 10m, got %q", v)
 	}
 	return d, nil
 }
@@ -434,6 +434,22 @@ func outboundReady(st *outboundStatus) health.Check {
 	}
 }
 
+// adoptLost looks for answered calls again until Asterisk answers or the stream
+// ends. The calls that it finds are served for the whole term.
+func adoptLost(stream, term context.Context, out ivr.Outbound) {
+	for {
+		select {
+		case <-stream.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if serve, err := out.Adopt(term); err == nil {
+			serve(stream)
+			return
+		}
+	}
+}
+
 // outboundTerm is the outbound side's leadership term. The leader alone takes
 // the outbound application's events, because Asterisk gives an application one
 // websocket and a newer connection takes it over (ApplicationReplaced): the
@@ -443,8 +459,8 @@ func outboundReady(st *outboundStatus) health.Check {
 // would be a one-shot attempt wasted — so the loops stop when it drops and
 // start again when it is back. The subscription ends with the term, and the
 // term returns only once it has (a later term in this process must not run
-// beside a websocket still closing). Bridge calls that an earlier leader left
-// behind are found again each time the stream is connected (ADR-0068).
+// beside a websocket still closing). Calls that an earlier leader left behind
+// are found again each time the stream is connected (ADR-0068, ADR-0069).
 func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outboundStatus, out ivr.Outbound,
 	loops ...func(context.Context) error) func(context.Context) error {
 	connected := st.connected
@@ -465,17 +481,12 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 		// have stopped (defers run last-in first-out), the calls' timers
 		// stop: the next leader owns the calls' timing.
 		defer func() {
-			if out.Alerts != nil {
-				out.Alerts.DisarmAll()
-			}
+			out.Forget()
 			if !stopForget() {
 				<-forgotten // or it could forget a call of this process's next term
 			}
 			if out.Bridge != nil {
 				out.Bridge.Forget()
-			}
-			if out.Desk != nil {
-				out.Desk.HangUpAll(context.WithoutCancel(lctx))
 			}
 		}()
 		var sub sync.WaitGroup
@@ -497,6 +508,13 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			}
 			rctx, stop := context.WithCancel(lctx)
 			var wg sync.WaitGroup
+			// Before the loops: the coordinator line that a call found here holds
+			// must not be rung. Serving the calls holds up nothing.
+			if serve, err := out.Adopt(lctx); err == nil {
+				wg.Go(func() { serve(rctx) })
+			} else {
+				wg.Go(func() { adoptLost(rctx, lctx, out) })
+			}
 			for _, l := range loops {
 				wg.Go(func() { _ = l(rctx) })
 			}

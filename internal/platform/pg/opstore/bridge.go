@@ -46,7 +46,9 @@ func (s *Store) BridgeTargetsForCaller(ctx context.Context, macs []crypto.MAC) (
 	}
 	out := make([]dispatch.BridgeTarget, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, bridgeTarget(r.IncidentID, r.Reference, r.Role, r.ResponderID))
+		t := bridgeTarget(r.IncidentID, r.Reference, r.Role, r.ResponderID)
+		t.Language = r.Language
+		out = append(out, t)
 	}
 	return out, nil
 }

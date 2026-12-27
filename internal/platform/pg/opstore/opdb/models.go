@@ -36,6 +36,7 @@ type OpAlertAttempt struct {
 	DeliveryFailure *string
 	DeliveryFinal   bool
 	DeliveryAt      pgtype.Timestamptz
+	AnsweredAt      pgtype.Timestamptz
 }
 
 type OpAssignment struct {
@@ -156,6 +157,7 @@ type OpCoordinatorCall struct {
 	Calls          int32
 	LastCallAt     pgtype.Timestamptz
 	AcknowledgedAt pgtype.Timestamptz
+	RungSeq        *int64
 }
 
 type OpDispatchControl struct {

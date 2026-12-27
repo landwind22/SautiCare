@@ -92,7 +92,10 @@ type BridgeConfig struct {
 	// wait armed when a prompt starts is PromptMax + NoInput, so a prompt
 	// whose end event is lost still ends the wait.
 	PromptMax time.Duration
-	Language  string
+	Language  string // responders hear this one; a caller hears the language they reported in
+	// Languages are the ones with recordings. A number with nothing to connect
+	// hears all of them (default: Language alone).
+	Languages []string
 	Log       *slog.Logger
 	OpTimeout time.Duration
 }
@@ -128,12 +131,14 @@ type bridgeCall struct {
 	asCaller []dispatch.BridgeTarget // the responders coming to this number's incidents
 	choosing string                  // "last4", "role", "side" or "coordinator" while a choice is awaited
 	incident uuid.UUID               // the incident of the call placed (zero: none known)
+	lang     string                  // the language the calling party hears
 	digits   string
 	tries    int
 	answered bool
 	done     bool
 	plays    int
 	current  string
+	before   []string // of a call that was found: tones that may play as well
 	hangupOn string
 	timer    *time.Timer // the other party's ring time
 	wait     *time.Timer // a choice's no-input time, or the closing prompt's hang-up backstop
@@ -160,6 +165,9 @@ func NewBridge(c BridgeConfig) (*Bridge, error) {
 	c.Ring, c.Language, c.Log, c.OpTimeout = defaults(c.Ring, c.Language, c.Log, c.OpTimeout)
 	if c.App == "" {
 		c.App = "sauti-alerts"
+	}
+	if len(c.Languages) == 0 {
+		c.Languages = []string{c.Language}
 	}
 	if c.NoAnswerAfter <= 0 {
 		c.NoAnswerAfter = c.Ring + 5*time.Second
@@ -252,7 +260,7 @@ func (b *Bridge) op(ctx context.Context) (context.Context, context.CancelFunc) {
 // failure to look them up hands the call to a coordinator (rule 14); only a
 // definite "nothing open" is answered as such.
 func (b *Bridge) start(ctx context.Context, e Event) {
-	st := &bridgeCall{inbound: e.ChannelID}
+	st := &bridgeCall{inbound: e.ChannelID, lang: b.c.Language}
 	b.calls[e.ChannelID] = st
 	octx, cancel := b.op(ctx)
 	defer cancel()
@@ -260,6 +268,11 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 		b.c.Log.Error("bridge call not answered", "err", err)
 		b.toCoordinator(ctx, st)
 		return
+	}
+	// The caller hears ringing while they are looked up, not dead air
+	// (ADR-0029 rule 7). It is the same for every number.
+	if err := b.playAs(ctx, st, lookingUp(st.inbound), ari.RingbackTone); err != nil {
+		b.c.Log.Warn("bridge ringback not played", "err", err)
 	}
 	r, err := recognise(octx, b.c.Store, b.c.Keys, e.CallerNumber)
 	if err != nil {
@@ -278,6 +291,7 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 		if r.open != (uuid.UUID{}) {
 			go b.escalateQuietly(context.WithoutCancel(ctx), r.open)
 		}
+		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
 		b.ask(ctx, st, choicePrompt["coordinator"]...)
 	case len(r.asResp) > 0 && len(r.asCaller) > 0:
@@ -297,6 +311,7 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 // incidents).
 func (b *Bridge) proceed(ctx context.Context, st *bridgeCall, targets []dispatch.BridgeTarget, by string) {
 	st.targets, st.by, st.tries = targets, by, 0
+	b.speakAs(st, targets[0]) // the newest of their reports with a helper
 	switch {
 	case len(targets) == 1:
 		st.choosing = ""
@@ -307,6 +322,14 @@ func (b *Bridge) proceed(ctx context.Context, st *bridgeCall, targets []dispatch
 	default:
 		st.choosing = "last4"
 		b.ask(ctx, st, choicePrompt["last4"]...)
+	}
+}
+
+// speakAs takes the language of the report that t is about. The targets of a
+// responder have none: they hear the configured one.
+func (b *Bridge) speakAs(st *bridgeCall, t dispatch.BridgeTarget) {
+	if slices.Contains(b.c.Languages, t.Language) {
+		st.lang = t.Language
 	}
 }
 
@@ -459,16 +482,22 @@ func (b *Bridge) again(ctx context.Context, st *bridgeCall, sounds ...string) {
 // leaves the caller without instructions, so a coordinator takes the call at
 // once (rule 14), whatever tries remain.
 func (b *Bridge) ask(ctx context.Context, st *bridgeCall, sounds ...string) {
-	media := make([]string, len(sounds))
-	for i, s := range sounds {
-		media[i] = b.sound(s)
+	langs := []string{st.lang}
+	if st.choosing == "coordinator" {
+		langs = b.c.Languages
+	}
+	var media []string
+	for _, lang := range langs {
+		for _, s := range sounds {
+			media = append(media, base(lang)+s)
+		}
 	}
 	if err := b.play(ctx, st, media...); err != nil {
 		b.c.Log.Error("bridge prompt not played; to a coordinator", "prompt", sounds[0], "err", err)
 		b.toCoordinator(ctx, st)
 		return
 	}
-	b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
+	b.arm(ctx, st, time.Duration(len(langs))*b.c.PromptMax+b.c.NoInput)
 }
 
 // arm starts the call's wait again, ending d from now. It runs under b.mu,
@@ -518,7 +547,8 @@ func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 // connect logs the bridge call, puts the caller in a mixing bridge with a
 // hold prompt and calls the other party, showing Sauti's number.
 func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeTarget) {
-	b.disarm(st) // the choice is made
+	b.disarm(st)     // the choice is made
+	b.speakAs(st, t) // perhaps not the report whose language the choice was asked in
 	octx, cancel := b.op(ctx)
 	defer cancel()
 	id, err := b.c.Store.BeginBridgeCall(octx, t.IncidentID, st.by)
@@ -540,7 +570,11 @@ func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeT
 		err = b.c.ARI.SetCallerID(octx, st.inbound, b.c.CallerID)
 	}
 	if err == nil {
-		err = b.c.ARI.AddToBridge(octx, st.bridgeID, st.inbound)
+		// Asterisk takes a channel's requests in turn: a tone still playing
+		// would hold up the join for ever.
+		if err = b.cut(octx, st); err == nil {
+			err = b.c.ARI.AddToBridge(octx, st.bridgeID, st.inbound)
+		}
 	}
 	if err != nil {
 		b.fail(ctx, st, err)
@@ -548,7 +582,7 @@ func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeT
 	}
 	// The connecting prompt, then ringback until the other party answers
 	// (never dead air, which a basic-phone user takes for a dropped call).
-	if err := b.playAs(ctx, st, ringing(st.inbound), b.sound("bridge-connecting"), ari.RingbackTone); err != nil {
+	if err := b.playAs(ctx, st, ringing(st.inbound), base(st.lang)+"bridge-connecting", ari.RingbackTone); err != nil {
 		// The other party is called all the same; the caller hears silence
 		// until the answer.
 		b.c.Log.Warn("bridge connecting prompt not played", "bridge_call", id, "err", err)
@@ -725,6 +759,7 @@ func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) err
 func (b *Bridge) fail(ctx context.Context, st *bridgeCall, err error) {
 	if ctx.Err() != nil {
 		b.c.Log.Warn("bridge call left to the next leader", "bridge_call", st.id, "err", err)
+		b.leave(ctx, st)
 		return
 	}
 	b.c.Log.Error("bridge call failed", "bridge_call", st.id, "err", err)
@@ -763,6 +798,7 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		st.stranded = 0
 	case ctx.Err() != nil:
 		b.c.Log.Warn("bridge hand-over left to the next leader", "channel", st.inbound, "err", err)
+		b.leave(ctx, st)
 	default:
 		if st.stranded++; st.stranded >= handOverTries {
 			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
@@ -876,20 +912,25 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 	}
 	var unrecorded error
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge" || b.calls[ch.ID] != nil {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge" || b.calls[ch.ID] != nil {
 			continue
 		}
-		st := &bridgeCall{inbound: ch.ID, current: ringing(ch.ID)}
+		st := &bridgeCall{inbound: ch.ID, lang: b.c.Language}
 		b.calls[ch.ID] = st
 		for bridgeID, members := range bridges {
 			id, err := uuid.Parse(strings.TrimPrefix(bridgeID, bridgePrefix))
 			if err != nil || !slices.Contains(members, ch.ID) {
 				continue
 			}
-			st.id, st.bridgeID = id, bridgeID
+			st.id, st.bridgeID, st.current = id, bridgeID, ringing(ch.ID)
 			if i := slices.IndexFunc(members, func(m string) bool { return m != ch.ID }); i >= 0 {
 				st.leg, st.answered = members[i], true
 			}
+		}
+		if st.id == (uuid.UUID{}) {
+			// In no bridge: still being looked up, or its bridge was destroyed before
+			// the ringing had stopped. Both tones are known by name.
+			st.current, st.before = lookingUp(ch.ID), []string{ringing(ch.ID)}
 		}
 		if st.answered {
 			b.byID[st.id], b.calls[st.leg] = st, st
@@ -906,12 +947,12 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		b.toCoordinator(ctx, st) // whether or not it could be recorded
 	}
 	for _, ch := range chans {
-		if ch.App != b.c.App || ch.Arg != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
+		if ch.App != b.c.App || ch.Arg(0) != "bridge-leg" || !ch.Up || b.calls[ch.ID] != nil && b.calls[ch.ID].answered {
 			continue
 		}
-		id, err := uuid.Parse(ch.For)
+		id, err := uuid.Parse(ch.Arg(1))
 		if st := b.byID[id]; err == nil && st != nil && !st.done {
-			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: []string{ch.Arg, ch.For}})
+			b.legAnswered(ctx, Event{ChannelID: ch.ID, Args: ch.Args})
 			continue
 		}
 		b.c.Log.Warn("answered party found with nobody to talk to; hung up", "channel", ch.ID)
@@ -1020,7 +1061,7 @@ func (b *Bridge) closing(ctx context.Context, st *bridgeCall, sound string) {
 	_ = b.cut(octx, st)
 	st.plays++
 	pb := fmt.Sprintf("%s-b%d", st.inbound, st.plays)
-	if err := b.c.ARI.Play(octx, st.inbound, pb, []string{b.sound(sound)}); err != nil {
+	if err := b.c.ARI.Play(octx, st.inbound, pb, []string{base(st.lang) + sound}); err != nil {
 		if !errors.Is(err, ari.ErrNotInStasis) {
 			_ = b.hangup(ctx, st.inbound)
 		}
@@ -1032,38 +1073,63 @@ func (b *Bridge) closing(ctx context.Context, st *bridgeCall, sound string) {
 	b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
 }
 
-// play plays media to the calling party: the prompt a key cuts.
+// play plays media to the calling party in place of what they hear now: the
+// prompt a key cuts.
 func (b *Bridge) play(ctx context.Context, st *bridgeCall, media ...string) error {
 	st.plays++
 	return b.playAs(ctx, st, fmt.Sprintf("%s-b%d", st.inbound, st.plays), media...)
 }
 
-// ringing is the playback in which a caller hears the other phone ring. The
-// next leader can name it, and so stop it (Adopt).
-func ringing(channel string) string { return channel + "-ringing" }
+// lookingUp is the playback of the tone that a caller hears while their number
+// is looked up, and ringing the one while the other phone rings. The next
+// leader can name both, and so stop them (Adopt).
+func lookingUp(channel string) string { return channel + "-lookup" }
+func ringing(channel string) string   { return channel + "-ringing" }
 
 func (b *Bridge) playAs(ctx context.Context, st *bridgeCall, pb string, media ...string) error {
 	octx, cancel := b.op(ctx)
 	defer cancel()
-	if err := b.c.ARI.Play(octx, st.inbound, pb, media); err != nil {
+	if err := b.cut(octx, st); err != nil {
 		return err
 	}
-	st.current = pb
-	return nil
+	st.current = pb // whatever Play says: its answer may be lost, and the tone still plays
+	return b.c.ARI.Play(octx, st.inbound, pb, media)
 }
 
 // cut stops what the calling party hears. A ringing tone that plays on would
 // hold up all that comes after it, so what could not be stopped stays the
 // current playback, to be stopped later.
 func (b *Bridge) cut(ctx context.Context, st *bridgeCall) error {
+	stop := func(pb string) error {
+		if err := b.c.ARI.StopPlayback(ctx, pb); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+			return err
+		}
+		return nil
+	}
+	for ; len(st.before) > 0; st.before = st.before[1:] {
+		if err := stop(st.before[0]); err != nil {
+			return err
+		}
+	}
 	if st.current == "" {
 		return nil
 	}
-	if err := b.c.ARI.StopPlayback(ctx, st.current); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+	if err := stop(st.current); err != nil {
 		return err
 	}
 	st.current = ""
 	return nil
+}
+
+// leave leaves the caller to the next leader, once the term has ended. That may
+// be an older release, which does not know the tone of a lookup: it is stopped
+// here, or that leader's hand-over would wait for its end.
+func (b *Bridge) leave(ctx context.Context, st *bridgeCall) {
+	octx, cancel := b.op(context.WithoutCancel(ctx))
+	defer cancel()
+	if err := b.cut(octx, st); err != nil {
+		b.c.Log.Warn("tone not stopped at the end of the term", "channel", st.inbound, "err", err)
+	}
 }
 
 // quiet stops the ringing of a call whose other party has answered. It is
@@ -1102,8 +1168,6 @@ func (b *Bridge) hangup(ctx context.Context, ch string) error {
 	defer cancel()
 	return b.c.ARI.Hangup(octx, ch)
 }
-
-func (b *Bridge) sound(name string) string { return "sauti/" + b.c.Language + "/" + name }
 
 // BridgeSounds lists the bridge's recordings, for the prompt catalogue.
 func BridgeSounds(langs []string) []string {

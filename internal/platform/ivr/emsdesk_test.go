@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 )
 
@@ -83,6 +85,10 @@ func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, 
 	s.ver++
 	s.keys[idem] = flag
 	return true, nil
+}
+
+func (s *deskStore) IncidentFlagged(_ context.Context, _ uuid.UUID, flag string) (bool, error) {
+	return s.count(flag) > 0, s.broke
 }
 
 func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
@@ -235,6 +241,69 @@ func TestACallEndsBeforeTheNextCanBegin(t *testing.T) {
 	}
 }
 
+// The next leader finds an answered call late, when the next ring is already
+// due. It serves the call for its whole time, and rings again only then.
+func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, a, st := desk(t, gazetteer(t))
+		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled // by the last leader
+		ch := deskChannel(st.id, 1)
+		a.exists = map[string]bool{ch: true}
+		a.channels = []ari.Channel{{ID: ch, App: "sauti-alerts", Args: []string{"ems-desk", st.id.String()}, Up: true}}
+		round := func(when string, hangups, calls int) {
+			t.Helper()
+			if _, err := d.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if a.hangups(ch) != hangups || len(a.originated) != calls {
+				t.Fatalf("%s: %d hang-ups and %d calls, want %d and %d", when, a.hangups(ch), len(a.originated), hangups, calls)
+			}
+		}
+		out := Outbound{ARI: a, App: "sauti-alerts", Desk: d, Log: slog.New(slog.DiscardHandler)}
+		serve, err := out.Adopt(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		after(2 * DefaultDeskTalk) // others are served first, and the database is slow
+		round("before it is served", 0, 0)
+		a.failList = 1
+		if _, err := out.Adopt(t.Context()); err == nil {
+			t.Fatal("a look that failed is no error")
+		}
+		round("after a look that failed", 0, 0)
+		serve(t.Context())
+		for range 8 {
+			after(DefaultDeskTalk / 9)
+			d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
+			round("while it is served", 0, 0)
+		}
+		a.refuseHangup(ch, true) // and its end is never reported
+		after(DefaultDeskTalk)
+		a.refuseHangup(ch, false)
+		round("past its time", 1, 0)
+		a.exists[ch] = false
+		round("after it", 1, 1)
+	})
+}
+
+// A found call that is over at once, or before it is served, does not hold up
+// the next ring.
+func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
+	for _, served := range []bool{true, false} {
+		d, a, st := desk(t, gazetteer(t))
+		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
+		ch := deskChannel(st.id, 1)
+		d.looked([]ari.Channel{{ID: ch}})
+		if served {
+			d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
+		}
+		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
+		if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
+			t.Fatalf("served %v: rang %d %v", served, n, err)
+		}
+	}
+}
+
 // A crash loses the timer, and a hang-up can fail. The next process finds the
 // earlier call at the exchange and ends it before it rings again or says that
 // nobody answered.
@@ -273,14 +342,5 @@ func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
 		if len(a.originated)+st.count(incident.FlagDeskUnanswered) != 1 {
 			t.Errorf("%s: %d calls, flags %v after it ended", name, len(a.originated), st.keys)
 		}
-	}
-}
-
-func TestTheEndOfATermHangsUp(t *testing.T) {
-	d, a, st := desk(t, gazetteer(t))
-	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
-	d.HangUpAll(t.Context())
-	if a.hangups("c") != 1 || len(d.calls) != 0 {
-		t.Errorf("%d hang-ups, %d calls left", a.hangups("c"), len(d.calls))
 	}
 }

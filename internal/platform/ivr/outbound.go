@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
@@ -31,6 +32,8 @@ import (
 // its kind (its first application argument), every other event to all.
 type Outbound struct {
 	ARI         AlertARI
+	App         string // the outbound Stasis application
+	Log         *slog.Logger
 	Alerts      *AlertCalls
 	Forwards    *ForwardCalls
 	Coordinator *CoordinatorCalls
@@ -50,6 +53,95 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	}
 }
 
+// Adopt finds the answered calls that nobody serves: the last leader placed
+// them and has gone, or they were answered while the event stream was down.
+// Else the person would hear nothing, and their keys would do nothing. It holds
+// the lines they are on, so new calls may be placed once it returns. serve then
+// begins each call again, because what the person has heard is not known, until
+// stream ends. A call that this process serves is left as it is. The bridge has
+// an Adopt of its own. ctx is the term's: the calls' timers live as long. An
+// error means that Adopt has to run again.
+func (o Outbound) Adopt(ctx context.Context) (serve func(stream context.Context), err error) {
+	lister, ok := o.ARI.(interface {
+		ListChannels(ctx context.Context) ([]ari.Channel, error)
+	})
+	if !ok {
+		return func(context.Context) {}, nil
+	}
+	chans, err := bounded(ctx, hangupTimeout, lister.ListChannels)
+	chans = slices.DeleteFunc(chans, func(ch ari.Channel) bool {
+		return ch.App != o.App || !ch.Up || ch.Arg(0) == "bridge" || ch.Arg(0) == "bridge-leg"
+	})
+	if o.Coordinator != nil {
+		o.Coordinator.looked(chans, err == nil)
+	}
+	if o.Desk != nil && err == nil { // else the calls found before still wait
+		o.Desk.looked(chans)
+	}
+	if err != nil {
+		o.Log.Error("answered calls not looked for; trying again", "err", err)
+		return nil, err
+	}
+	kinds := map[string][]ari.Channel{}
+	for _, ch := range chans {
+		kinds[ch.Arg(0)] = append(kinds[ch.Arg(0)], ch)
+	}
+	return func(stream context.Context) {
+		var all sync.WaitGroup // one slow call holds up no call of another kind
+		for _, calls := range kinds {
+			all.Go(func() {
+				for _, ch := range calls {
+					if stream.Err() != nil {
+						return // the next look finds the rest
+					}
+					o.Handle(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args, Found: true})
+				}
+			})
+		}
+		all.Wait()
+	}, nil
+}
+
+// Forget leaves the answered calls to the next leader, at the end of a term.
+// The lines of coordinator calls stay held until reconcile, in case that leader
+// is this process. The bridge has a Forget of its own.
+func (o Outbound) Forget() {
+	if o.Alerts != nil {
+		o.Alerts.forget()
+	}
+	if o.Forwards != nil {
+		o.Forwards.live.forget()
+	}
+	if o.Coordinator != nil {
+		o.Coordinator.live.forget()
+	}
+	if o.Desk != nil {
+		o.Desk.live.forget()
+	}
+}
+
+// firstPlay is the number of the prompt before a call's first. A call that was
+// found may still play a prompt of the leader before, perhaps this process: the
+// numbers must differ, or the end of the one would be taken for the end of the
+// other. So each serving of a found call begins at a number of its own.
+func firstPlay(e Event) int {
+	if e.Found {
+		return int(rand.Int64N(1 << 62)) //nolint:gosec // G404: it has to differ, not to be secret
+	}
+	return 0
+}
+
+// alreadyDone reports whether what a found call asks for is recorded already: the
+// leader before may have ended after the key and before it said so. Such a call
+// says so and ends. If the store does not tell, the call begins again.
+func alreadyDone(ctx context.Context, log *slog.Logger, kind string, inc uuid.UUID, ask func(context.Context) (bool, error)) bool {
+	done, err := bounded(ctx, factsWait, ask)
+	if err != nil {
+		log.Error("a "+kind+" call found again may be acknowledged already", "incident", inc, "err", err)
+	}
+	return done && err == nil
+}
+
 // laneDepth is how many events one kind of call may have waiting before the
 // event stream itself waits for it.
 const laneDepth = 1024
@@ -66,7 +158,8 @@ const keyGrace = 5 * time.Second
 // term ends are the next leader's, except a key: the person who pressed it will
 // not press it again, and a health centre is called only once. The answer of
 // that call may be queued before the key, which means nothing without it. Bridge
-// calls are the exception: the next leader finds them in Asterisk (Adopt).
+// calls are the exception. What is still queued after keyGrace is dropped, and
+// the next leader finds each answered call as it is (Adopt).
 // wait ends the lanes once the stream has: it returns when the event each is on
 // is done.
 func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
@@ -74,9 +167,19 @@ func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 }
 
 func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
+	waiting := func(h outboundHandler, n int64) { // in the lane, or being handled
+		switch h := h.(type) {
+		case *ForwardCalls:
+			h.live.waiting.Add(n)
+		case *CoordinatorCalls:
+			h.live.waiting.Add(n)
+		case *DeskCalls:
+			h.live.waiting.Add(n)
+		}
+	}
 	lanes := map[outboundHandler]chan Event{}
 	var running sync.WaitGroup
-	keys, over := context.WithCancel(context.WithoutCancel(ctx))
+	keys, over := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), termKey{}, ctx))
 	context.AfterFunc(ctx, func() { time.AfterFunc(keyGrace, over) })
 	return func(e Event) {
 			for _, h := range route(e) {
@@ -88,14 +191,17 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					running.Go(func() {
 						for e := range lane {
 							switch {
+							case keys.Err() != nil: // too late
 							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart && !forBridge(e)):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
 							}
+							waiting(h, -1)
 						}
 					})
 				}
+				waiting(h, 1)
 				lane <- e
 			}
 		}, func() {
@@ -105,6 +211,19 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 			running.Wait()
 			over()
 		}
+}
+
+// termKey names the context of the leader's term in the longer one that a key
+// is handled with.
+type termKey struct{}
+
+// termEnded reports whether the leader's term is over. An answered call is then
+// not hung up: the next leader serves it (Adopt).
+func termEnded(ctx context.Context) bool {
+	if term, ok := ctx.Value(termKey{}).(context.Context); ok {
+		return term.Err() != nil
+	}
+	return ctx.Err() != nil
 }
 
 // forBridge reports whether an answered call is the bridge's, whether or not
@@ -170,6 +289,8 @@ type ForwardStore interface {
 	FinishForwardAttempt(ctx context.Context, attempt uuid.UUID, status, providerRef string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 	AcknowledgeForward(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error)
+	// ForwardAcknowledged reports whether the health centre has acknowledged it.
+	ForwardAcknowledged(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error)
 }
 
 // ForwardCallsConfig wires forwarding calls.
@@ -178,30 +299,18 @@ type ForwardCallsConfig struct {
 	Store     ForwardStore
 	Dial      string // endpoint template with {number}
 	CallerID  string
-	Gazetteer location.File // facilities' public numbers
+	Gazetteer location.File // facilities' public numbers; the places the call says
 	Ring      time.Duration
 	Language  string
 	Log       *slog.Logger
 	OpTimeout time.Duration
-	NoInput   time.Duration // an answered call with no key it offers for this long is hung up (default DefaultNoInput)
-}
-
-type forwardCall struct {
-	incident uuid.UUID
-	facility string
-	facts    dispatch.MessageFacts
-	plays    int
-	done     bool
-	current  string
-	hangupOn string
-	timer    *time.Timer // the no-input time (set under ForwardCalls.mu)
+	NoInput   time.Duration // the longest an answered call goes without a key it offers (default DefaultNoInput)
 }
 
 // ForwardCalls calls forwarded health centres: press 1 to acknowledge.
 type ForwardCalls struct {
-	c     ForwardCallsConfig
-	mu    sync.Mutex
-	calls map[string]*forwardCall
+	c    ForwardCallsConfig
+	live *menuCalls
 }
 
 // NewForwardCalls validates the wiring.
@@ -213,13 +322,16 @@ func NewForwardCalls(c ForwardCallsConfig) (*ForwardCalls, error) {
 	if c.NoInput <= 0 {
 		c.NoInput = DefaultNoInput
 	}
-	return &ForwardCalls{c: c, calls: map[string]*forwardCall{}}, nil
+	return &ForwardCalls{c: c, live: &menuCalls{ari: c.ARI, log: c.Log, kind: "forwarding", tag: "f", opTimeout: c.OpTimeout, limit: c.NoInput,
+		calls: map[string]*menuCall{}}}, nil
 }
 
-// DefaultNoInput is how long an answered forwarding or coordinator call may
-// go without a key it offers before Sauti hangs up (CodeRabbit PR #11): an
-// unattended answer cannot hold a coordinator line (or a channel) for ever.
-// The escalation, still unacknowledged, rings again at its retry interval.
+// DefaultNoInput is the longest an answered forwarding or coordinator call
+// may go without a key it offers before Sauti hangs up (CodeRabbit PR #11):
+// an unattended answer cannot hold a coordinator line (or a channel) for ever.
+// Most silent calls end sooner, after menuReplays; a long menu is cut off here
+// during its last hearing. The escalation, still unacknowledged, rings again
+// at its retry interval.
 const DefaultNoInput = 2 * time.Minute
 
 func defaults(ring time.Duration, lang string, log *slog.Logger, op time.Duration) (time.Duration, string, *slog.Logger, time.Duration) {
@@ -260,7 +372,9 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 		attempt := claim.id
 		n++
-		ref, cerr := bounded(ctx, originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
+		// The one call is claimed: it is placed also when the term has just ended.
+		// The next leader hears its answer.
+		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"
@@ -300,134 +414,69 @@ func (f *ForwardCalls) Run(ctx context.Context, every time.Duration, onErr func(
 
 // Handle runs answered forwarding calls.
 func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
-	op, cancel := context.WithTimeout(ctx, f.c.OpTimeout)
-	defer cancel()
-	switch e.Type {
-	case EventStasisStart:
-		if len(e.Args) != 3 {
-			f.hangup(op, e.ChannelID)
-			return
-		}
-		inc, err := uuid.Parse(e.Args[1])
-		if err != nil {
-			f.hangup(op, e.ChannelID)
-			return
-		}
-		facts, err := f.c.Store.MessageFacts(op, inc)
-		if err != nil {
-			f.hangup(op, e.ChannelID)
-			return
-		}
-		st := &forwardCall{incident: inc, facility: e.Args[2], facts: facts}
-		f.mu.Lock()
-		f.calls[e.ChannelID] = st
-		f.mu.Unlock()
-		f.arm(ctx, e.ChannelID, st) // the no-input time runs from the answer
-		if err := f.c.ARI.Answer(op, e.ChannelID); err == nil {
-			f.play(op, e.ChannelID, st, f.sounds(facts))
-		}
-	case EventDTMF:
-		f.mu.Lock()
-		st := f.calls[e.ChannelID]
-		f.mu.Unlock()
-		if st == nil || st.done || !outboundKey(e.Digit) {
-			return
-		}
-		// A key the call offers is input: the no-input time starts again (after
-		// an acknowledgement it backs up the hang-up after the closing prompt).
-		f.arm(ctx, e.ChannelID, st)
-		cut(op, f.c.ARI, &st.current)
-		switch e.Digit {
-		case "1":
-			if _, err := f.c.Store.AcknowledgeForward(op, st.incident, st.facility); err != nil {
-				f.c.Log.Error("forward acknowledgement failed", "incident", st.incident, "err", err)
-				return
-			}
-			st.done = true
-			st.plays++
-			st.hangupOn = endAfter(op, f.c.ARI, e.ChannelID, fmt.Sprintf("%s-f%d", e.ChannelID, st.plays),
-				[]string{"sauti/" + f.c.Language + "/forward-acknowledged"})
-			st.current = st.hangupOn
-		case "3":
-			f.play(op, e.ChannelID, st, f.sounds(st.facts))
-		}
-	case EventPlaybackFinished:
-		f.mu.Lock()
-		st := f.calls[e.ChannelID]
-		f.mu.Unlock()
-		if st == nil {
-			return
-		}
-		current := st.current == e.PlaybackID
-		if current {
-			st.current = ""
-		}
-		if (st.hangupOn != "" && st.hangupOn == e.PlaybackID) || (current && failed(e)) {
-			f.hangup(op, e.ChannelID)
-		}
-	case EventStasisEnd, EventHangupRequest:
-		f.mu.Lock()
-		if st := f.calls[e.ChannelID]; st != nil && st.timer != nil {
-			st.timer.Stop()
-		}
-		delete(f.calls, e.ChannelID)
-		f.mu.Unlock()
-	}
-}
-
-// arm starts the call's no-input time, or starts it again. The timer runs on
-// its own goroutine, so it reads the call state under f.mu.
-func (f *ForwardCalls) arm(ctx context.Context, ch string, st *forwardCall) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if st.timer != nil {
-		st.timer.Reset(f.c.NoInput)
+	if e.Type != EventStasisStart {
+		f.live.handle(ctx, e)
 		return
 	}
-	bg := context.WithoutCancel(ctx) // the hang-up outlives the event and the term
-	st.timer = time.AfterFunc(f.c.NoInput, func() { f.noInput(bg, ch, st) })
-}
-
-// noInput hangs up an answered forwarding call that heard no key it offers
-// for the no-input time. The end of the call removes its state: a key that was
-// pressed before the hang-up may still wait in the lane, ahead of that event.
-func (f *ForwardCalls) noInput(ctx context.Context, ch string, st *forwardCall) {
-	f.mu.Lock()
-	live := f.calls[ch] == st
-	f.mu.Unlock()
-	if !live {
+	if len(e.Args) != 3 {
+		_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
 		return
 	}
-	f.c.Log.Warn("forwarding call hung up after no input", "incident", st.incident, "facility", st.facility)
-	if _, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, f.c.ARI.Hangup(c, ch) }); err != nil {
-		f.c.Log.Error("hanging up a forwarding call with no input failed", "incident", st.incident, "err", err)
+	inc, err := uuid.Parse(e.Args[1])
+	if err != nil {
+		_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
+		return
 	}
+	facility := e.Args[2]
+	f.live.start(ctx, e, func() *menuCall {
+		facts, ok := factsOrEnd(ctx, f.c.ARI, f.c.Store, f.c.Log, f.c.OpTimeout, e.ChannelID, inc)
+		if !ok {
+			return nil
+		}
+		return &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
+			done: e.Found && alreadyDone(ctx, f.c.Log, "forwarding", inc, func(c context.Context) (bool, error) {
+				return f.c.Store.ForwardAcknowledged(c, inc, facility)
+			}),
+			menu: func(context.Context) []string { return f.sounds(facts) },
+			acknowledge: func(c context.Context) error {
+				_, err := f.c.Store.AcknowledgeForward(c, inc, facility)
+				return err
+			}}
+	})
+}
+
+// factsOrEnd reads what an answered call is about. Without it the call can say
+// nothing, so it is hung up rather than left silent, unless the term has ended:
+// the next leader serves it then (Adopt).
+func factsOrEnd(ctx context.Context, a AlertARI, store interface {
+	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
+}, log *slog.Logger, d time.Duration, ch string, inc uuid.UUID) (dispatch.MessageFacts, bool) {
+	facts, err := bounded(ctx, d, func(c context.Context) (dispatch.MessageFacts, error) { return store.MessageFacts(c, inc) })
+	if err != nil {
+		log.Error("answered call without its incident", "incident", inc, "err", err)
+		if !termEnded(ctx) {
+			_ = hangupFresh(ctx, a, ch)
+		}
+	}
+	return facts, err == nil
 }
 
 func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
-	b := "sauti/" + f.c.Language + "/"
-	out := append([]string{b + "forward-intro"}, digits(facts.Reference)...)
-	out = append(out, b+"alert-colour-"+string(facts.Severity))
-	if facts.Category != "" {
-		out = append(out, b+"alert-category-"+facts.Category)
-	}
+	b := base(f.c.Language)
+	out := append([]string{b + "forward-intro"}, spokenNumber(facts.Reference.Spoken())...)
+	out = append(out, spokenCondition(f.c.Language, facts)...)
+	out = append(out, spokenPlace(f.c.Language, f.c.Gazetteer, facts)...)
 	return append(out, b+"forward-options")
 }
-
-func (f *ForwardCalls) play(ctx context.Context, ch string, st *forwardCall, sounds []string) {
-	st.plays++
-	pb := fmt.Sprintf("%s-f%d", ch, st.plays)
-	if f.c.ARI.Play(ctx, ch, pb, sounds) == nil {
-		st.current = pb
-	}
-}
-
-func (f *ForwardCalls) hangup(ctx context.Context, ch string) { _ = hangupFresh(ctx, f.c.ARI, ch) }
 
 // CoordinatorStore is the store as coordinator calls see it (op_ivr).
 type CoordinatorStore interface {
 	ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, limit int) ([]dispatch.CoordinatorCall, error)
 	AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error
+	// EscalationAcknowledged reports whether a coordinator has acknowledged the
+	// incident's escalations up to seq.
+	EscalationAcknowledged(ctx context.Context, incidentID uuid.UUID, seq int64) (bool, error)
+	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
 // CoordinatorARI is what coordinator calls need from Asterisk: alert calls'
@@ -444,6 +493,7 @@ type CoordinatorCallsConfig struct {
 	Store     CoordinatorStore
 	Endpoint  string // the coordinator line (SAUTI_COORDINATOR_DIAL; a placeholder until P0)
 	CallerID  string
+	Gazetteer location.File // the places the call says
 	Retry     time.Duration // ring again until acknowledged (default 2 min)
 	Ring      time.Duration
 	Lines     int              // calls the coordinator line takes at once (SAUTI_COORDINATOR_LINES; default 1)
@@ -451,7 +501,7 @@ type CoordinatorCallsConfig struct {
 	Language  string
 	Log       *slog.Logger
 	OpTimeout time.Duration
-	NoInput   time.Duration // an answered call with no key it offers for this long is hung up (default DefaultNoInput)
+	NoInput   time.Duration // the longest an answered call goes without a key it offers (default DefaultNoInput)
 	// BackupEndpoint is tier 2 (SAUTI_COORDINATOR_BACKUP_DIAL): rung as well
 	// once an escalation has rung BackupAfterCalls times unanswered
 	// (escalation.backup_after_calls; default 3). "" is no tier 2.
@@ -463,24 +513,12 @@ type CoordinatorCallsConfig struct {
 // its line (the far end may answer at the last moment).
 const ringMargin = 10 * time.Second
 
-type coordinatorCall struct {
-	incident  uuid.UUID
-	seq       int64
-	pairs     []pair // what the call announces, most urgent first
-	reference incident.Reference
-	plays     int
-	done      bool
-	current   string
-	hangupOn  string
-	timer     *time.Timer // the no-input time (set under CoordinatorCalls.mu)
-}
-
 // CoordinatorCalls rings the coordinator line about every escalation,
 // durable and retried until a coordinator presses 1 (rule 3.14).
 type CoordinatorCalls struct {
-	c     CoordinatorCallsConfig
-	mu    sync.Mutex
-	calls map[string]*coordinatorCall
+	c    CoordinatorCallsConfig
+	live *menuCalls
+	mu   sync.Mutex
 	// busy holds a line per call placed: until the ring time has passed
 	// unanswered, or while it is answered (zero time) until it ends — its
 	// StasisEnd, a hang-up after no input, or a new term finding the channel
@@ -493,6 +531,39 @@ type CoordinatorCalls struct {
 	// shortcut: rounds never acknowledged stay until the process restarts
 	// (at most maxRounds per incident); prune by age if tier 2 rings often.
 	rounds map[uuid.UUID][]*tierRound
+	// unknown is since when Asterisk has not said which calls it holds (zero: it
+	// has). One that an earlier leader placed may be on the line.
+	unknown time.Time
+}
+
+// lineUnknownFor is how long a line that may be in use is not rung. After that
+// it is: a coordinator who is rung during a call hears of the emergency, and one
+// who is not rung does not.
+const lineUnknownFor = 15 * time.Second
+
+// looked records whether Asterisk said which calls it holds (Outbound.Adopt).
+// The lines of the calls that it found are held before the line may be rung
+// again. Serving a call frees its line at the end, also if the call is gone by
+// then; if it is never served, because the event stream drops, reconcile does.
+func (k *CoordinatorCalls) looked(found []ari.Channel, ok bool) {
+	served := map[string]bool{}
+	for _, ch := range found {
+		served[ch.ID] = k.live.call(ch.ID) != nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !ok {
+		if k.unknown.IsZero() {
+			k.unknown = k.c.Now()
+		}
+		return
+	}
+	k.unknown = time.Time{}
+	for _, ch := range found {
+		if ch.Arg(0) == "escalation" && ch.Arg(5) != backupArg && !served[ch.ID] {
+			k.busy[ch.ID] = time.Time{} // answered: it holds its line for longer than it would ring
+		}
+	}
 }
 
 // NewCoordinatorCalls validates the wiring.
@@ -516,7 +587,10 @@ func NewCoordinatorCalls(c CoordinatorCallsConfig) (*CoordinatorCalls, error) {
 	if c.BackupAfterCalls <= 0 {
 		c.BackupAfterCalls = 3
 	}
-	return &CoordinatorCalls{c: c, calls: map[string]*coordinatorCall{}, busy: map[string]time.Time{}, rounds: map[uuid.UUID][]*tierRound{}}, nil
+	k := &CoordinatorCalls{c: c, busy: map[string]time.Time{}, rounds: map[uuid.UUID][]*tierRound{}}
+	k.live = &menuCalls{ari: c.ARI, log: c.Log, kind: "coordinator", tag: "c", opTimeout: c.OpTimeout, limit: c.NoInput, freed: k.freeLine,
+		calls: map[string]*menuCall{}}
+	return k, nil
 }
 
 // RunOnce rings the coordinator line about each escalation due now.
@@ -531,8 +605,9 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 	}
 	free := k.c.Lines - len(k.busy)
+	unknown := !k.unknown.IsZero() && now.Sub(k.unknown) < lineUnknownFor
 	k.mu.Unlock()
-	if free <= 0 {
+	if free <= 0 || unknown {
 		return 0, nil
 	}
 	due, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) ([]dispatch.CoordinatorCall, error) {
@@ -679,135 +754,58 @@ func (k *CoordinatorCalls) reconcile(ctx context.Context) {
 				k.c.Log.Error("coordinator line not checked against Asterisk; kept", "err", err)
 			}
 		case !live:
-			k.release(ch, nil)
+			k.live.release(ch)
 		}
 	}
 }
 
-// release frees a call's line and forgets the call, stopping its no-input
-// time; with st given, only while ch is still that call.
-func (k *CoordinatorCalls) release(ch string, st *coordinatorCall) {
+// freeLine frees the line of a call that is over.
+func (k *CoordinatorCalls) freeLine(ch string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	cur := k.calls[ch]
-	if st != nil && cur != st {
-		return
-	}
-	if cur != nil && cur.timer != nil {
-		cur.timer.Stop()
-	}
-	delete(k.calls, ch)
 	delete(k.busy, ch)
-}
-
-// arm starts the call's no-input time, or starts it again. The timer runs on
-// its own goroutine, so it reads the call state under k.mu.
-func (k *CoordinatorCalls) arm(ctx context.Context, ch string, st *coordinatorCall) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if st.timer != nil {
-		st.timer.Reset(k.c.NoInput)
-		return
-	}
-	bg := context.WithoutCancel(ctx) // the hang-up outlives the event and the term
-	st.timer = time.AfterFunc(k.c.NoInput, func() { k.noInput(bg, ch, st) })
-}
-
-// noInput hangs up an answered coordinator call that heard no key it offers
-// for the no-input time. Once Asterisk has taken the hang-up the line is
-// free at once (the StasisEnd may never reach this process); the
-// escalation, unacknowledged, rings again at its retry interval. A hang-up
-// that fails leaves the line held until the call's end or the next term's
-// reconcile.
-func (k *CoordinatorCalls) noInput(ctx context.Context, ch string, st *coordinatorCall) {
-	k.mu.Lock()
-	live := k.calls[ch] == st
-	k.mu.Unlock()
-	if !live {
-		return
-	}
-	k.c.Log.Warn("coordinator call hung up after no input", "incident", st.incident)
-	if _, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, k.c.ARI.Hangup(c, ch) }); err != nil {
-		k.c.Log.Error("hanging up a coordinator call with no input failed", "incident", st.incident, "err", err)
-		return
-	}
-	k.release(ch, st)
 }
 
 // Handle runs answered coordinator calls.
 func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
-	op, cancel := context.WithTimeout(ctx, k.c.OpTimeout)
-	defer cancel()
-	switch e.Type {
-	case EventStasisStart:
-		backup := len(e.Args) == 6 && e.Args[5] == backupArg
-		if len(e.Args) != 5 && !backup {
-			k.hangup(op, e.ChannelID)
-			return
-		}
-		inc, err1 := uuid.Parse(e.Args[1])
-		seq, err2 := strconv.ParseInt(e.Args[2], 10, 64)
-		if err1 != nil || err2 != nil {
-			k.hangup(op, e.ChannelID)
-			return
-		}
-		st := &coordinatorCall{incident: inc, seq: seq, pairs: pairsOf(e.Args[3]), reference: incident.Reference(e.Args[4])}
-		k.mu.Lock()
-		// Answered: the line is busy until the call ends, whether or not
-		// RunOnce has stored the call yet (CodeRabbit PR #11). The backup
-		// line is another phone: its call holds none of the line's calls.
-		if !backup {
-			k.busy[e.ChannelID] = time.Time{}
-		}
-		k.calls[e.ChannelID] = st
-		k.mu.Unlock()
-		k.arm(ctx, e.ChannelID, st) // the no-input time runs from the answer
-		if err := k.c.ARI.Answer(op, e.ChannelID); err == nil {
-			k.play(op, e.ChannelID, st, k.sounds(st))
-		}
-	case EventDTMF:
-		k.mu.Lock()
-		st := k.calls[e.ChannelID]
-		k.mu.Unlock()
-		if st == nil || st.done || !outboundKey(e.Digit) {
-			return
-		}
-		// A key the call offers is input: the no-input time starts again (after
-		// an acknowledgement it backs up the hang-up after the closing prompt).
-		k.arm(ctx, e.ChannelID, st)
-		cut(op, k.c.ARI, &st.current)
-		switch e.Digit {
-		case "1":
-			if err := k.c.Store.AcknowledgeCoordinatorCall(op, st.incident, st.seq); err != nil {
-				k.c.Log.Error("coordinator acknowledgement failed", "incident", st.incident, "err", err)
-				return
-			}
-			st.done = true
-			st.plays++
-			st.hangupOn = endAfter(op, k.c.ARI, e.ChannelID, fmt.Sprintf("%s-c%d", e.ChannelID, st.plays),
-				[]string{"sauti/" + k.c.Language + "/escalation-acknowledged"})
-			st.current = st.hangupOn
-			k.hangUpOtherLegs(op, st.incident, st.seq, e.ChannelID)
-		case "3":
-			k.play(op, e.ChannelID, st, k.sounds(st))
-		}
-	case EventPlaybackFinished:
-		k.mu.Lock()
-		st := k.calls[e.ChannelID]
-		k.mu.Unlock()
-		if st == nil {
-			return
-		}
-		current := st.current == e.PlaybackID
-		if current {
-			st.current = ""
-		}
-		if (st.hangupOn != "" && st.hangupOn == e.PlaybackID) || (current && failed(e)) {
-			k.hangup(op, e.ChannelID)
-		}
-	case EventStasisEnd, EventHangupRequest:
-		k.release(e.ChannelID, nil)
+	if e.Type != EventStasisStart {
+		k.live.handle(ctx, e)
+		return
 	}
+	backup := len(e.Args) == 6 && e.Args[5] == backupArg
+	if len(e.Args) != 5 && !backup {
+		_ = hangupFresh(ctx, k.c.ARI, e.ChannelID)
+		return
+	}
+	inc, err1 := uuid.Parse(e.Args[1])
+	seq, err2 := strconv.ParseInt(e.Args[2], 10, 64)
+	if err1 != nil || err2 != nil {
+		_ = hangupFresh(ctx, k.c.ARI, e.ChannelID)
+		return
+	}
+	pairs, reference := pairsOf(e.Args[3]), incident.Reference(e.Args[4])
+	k.live.start(ctx, e, func() *menuCall {
+		// Answered: the line is busy until the call ends, whether or not RunOnce
+		// has stored the call yet (CodeRabbit PR #11). The backup line is another
+		// phone: its call holds none of the line's calls. A call that is served
+		// already does not come here: its line may be free again.
+		if !backup {
+			k.mu.Lock()
+			k.busy[e.ChannelID] = time.Time{}
+			k.mu.Unlock()
+		}
+		if e.Found { // the round of its two tiers was the last leader's
+			k.addLeg(k.beginRound(inc, seq), e.ChannelID)
+		}
+		return &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
+			// On this call, or on the other tier's.
+			done: e.Found && alreadyDone(ctx, k.c.Log, "coordinator", inc, func(c context.Context) (bool, error) {
+				return k.c.Store.EscalationAcknowledged(c, inc, seq)
+			}),
+			menu:         k.menu(inc, reference, pairs),
+			acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
+			acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }}
+	})
 }
 
 // hangUpOtherLegs ends the other tier's call about an acknowledged incident.
@@ -880,14 +878,40 @@ func (k *CoordinatorCalls) hangUpLeg(ctx context.Context, ch string) bool {
 		k.c.Log.Error("hanging up the other coordinator call failed; its line stays held", "err", err)
 		return false
 	}
-	k.release(ch, nil)
+	k.live.release(ch)
 	return true
 }
 
-func (k *CoordinatorCalls) sounds(st *coordinatorCall) []string {
-	b := "sauti/" + k.c.Language + "/"
-	out := append([]string{b + "escalation-intro"}, digits(st.reference)...)
-	for _, p := range st.pairs {
+// factsWait bounds how long a coordinator who has picked up waits for the
+// incident to be read (ADR-0029 rule 7: a sound within 1-2 s).
+const factsWait = time.Second
+
+// menu is what an answered call says, asked for at every hearing. A store that
+// does not answer in time never holds the call back: the reference and the
+// reasons are said without the facts, and the next hearing asks for them again.
+func (k *CoordinatorCalls) menu(inc uuid.UUID, reference incident.Reference, pairs []pair) func(context.Context) []string {
+	var facts dispatch.MessageFacts
+	var known bool
+	return func(ctx context.Context) []string {
+		if !known {
+			f, err := bounded(ctx, factsWait, func(c context.Context) (dispatch.MessageFacts, error) { return k.c.Store.MessageFacts(c, inc) })
+			if err != nil {
+				k.c.Log.Error("a coordinator call says no severity or place", "incident", inc, "err", err)
+			} else {
+				facts, known = f, true
+			}
+		}
+		return k.sounds(reference, facts, pairs)
+	}
+}
+
+// sounds say which incident, how severe and where, then every reason.
+func (k *CoordinatorCalls) sounds(reference incident.Reference, facts dispatch.MessageFacts, pairs []pair) []string {
+	b := base(k.c.Language)
+	out := append([]string{b + "escalation-intro"}, spokenNumber(reference.Spoken())...)
+	out = append(out, spokenCondition(k.c.Language, facts)...)
+	out = append(out, spokenPlace(k.c.Language, k.c.Gazetteer, facts)...)
+	for _, p := range pairs {
 		out = append(out, escalationReasonSound(k.c.Language, p.reason))
 		if p.role != "" {
 			out = append(out, b+"role-"+p.role) // which role nobody can reach
@@ -895,16 +919,6 @@ func (k *CoordinatorCalls) sounds(st *coordinatorCall) []string {
 	}
 	return append(out, b+"escalation-options")
 }
-
-func (k *CoordinatorCalls) play(ctx context.Context, ch string, st *coordinatorCall, sounds []string) {
-	st.plays++
-	pb := fmt.Sprintf("%s-c%d", ch, st.plays)
-	if k.c.ARI.Play(ctx, ch, pb, sounds) == nil {
-		st.current = pb
-	}
-}
-
-func (k *CoordinatorCalls) hangup(ctx context.Context, ch string) { _ = hangupFresh(ctx, k.c.ARI, ch) }
 
 // originateTimeout bounds placing an outbound call (Asterisk creates the
 // channel and answers at once; the ring itself is not waited for).
@@ -944,8 +958,8 @@ func endAfter(ctx context.Context, a AlertARI, ch, pb string, sounds []string) s
 // hangupTimeout bounds a hang-up made on a deadline of its own.
 const hangupTimeout = 3 * time.Second
 
-// hangupRetry is how often an alert call's final hang-up that Asterisk
-// refused is tried again, and hangupGiveUp for how long.
+// hangupRetry is how often a call's final hang-up that Asterisk refused is
+// tried again, and hangupGiveUp for how long.
 const (
 	hangupRetry  = 5 * time.Second
 	hangupGiveUp = 2 * time.Minute
@@ -987,16 +1001,6 @@ func escalationReasonSound(lang, reason string) string {
 		reason = "other"
 	}
 	return "sauti/" + lang + "/escalation-reason-" + reason
-}
-
-func digits(ref incident.Reference) []string {
-	var out []string
-	for _, r := range ref.Spoken() {
-		if r >= '0' && r <= '9' {
-			out = append(out, "sauti/digits/"+string(r))
-		}
-	}
-	return out
 }
 
 // OutboundSounds lists the recordings forwarding and coordinator calls play,

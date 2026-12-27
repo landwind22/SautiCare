@@ -237,11 +237,15 @@ WHERE a.outcome = 'pending' AND a.sent_at <= clock_timestamp() - sqlc.arg(after)
   AND NOT EXISTS (SELECT 1 FROM op.alert_attempts x WHERE x.alert_id = a.id AND x.channel = 'voice')
 ORDER BY a.sent_at LIMIT sqlc.arg(max_rows)::int;
 
--- The alert an answered voice call is about (by its attempt).
--- name: AlertForAttempt :one
-SELECT a.id, a.incident_id, a.responder_id, a.role, a.outcome, i.reference, i.severity, i.category, i.ward, i.landmark, i.language
-FROM op.alert_attempts x JOIN op.alerts a ON a.id = x.alert_id JOIN op.incidents i ON i.id = a.incident_id
-WHERE x.id = sqlc.arg(attempt_id)::uuid AND x.channel = 'voice';
+-- Records that a voice call was answered and returns the alert it is about.
+-- settled: the answer the alert already has ('' while an acceptance counts).
+-- name: VoiceAttemptAnswered :one
+SELECT a.alert_id::uuid AS alert_id, a.incident_id::uuid AS incident_id, a.responder_id::uuid AS responder_id, a.role::text AS role,
+       coalesce(a.settled, '')::text AS settled, a.reference::text AS reference, coalesce(a.severity, '')::text AS severity,
+       coalesce(a.category, '')::text AS category, coalesce(a.ward, '')::text AS ward, coalesce(a.landmark, '')::text AS landmark,
+       coalesce(a.language, '')::text AS language
+FROM op.voice_attempt_answered(sqlc.arg(attempt_id)::uuid)
+     AS a(alert_id, incident_id, responder_id, role, settled, reference, severity, category, ward, landmark, language);
 
 -- name: BeginForwardAttempt :one
 SELECT a.attempt_id::uuid AS attempt_id, a.fresh::boolean AS fresh
@@ -257,6 +261,12 @@ SELECT f.incident_id, f.facility_id FROM op.forwards f JOIN op.incidents i ON i.
 WHERE f.acknowledged_at IS NULL AND f.timed_out_at IS NULL AND i.state NOT IN ('closed', 'merged')
   AND NOT EXISTS (SELECT 1 FROM op.forward_attempts x WHERE x.incident_id = f.incident_id AND x.facility_id = f.facility_id AND x.channel = 'voice')
 ORDER BY f.sent_at LIMIT sqlc.arg(max_rows)::int;
+
+-- name: ForwardAcknowledged :many
+-- Whether the health centre has acknowledged the forward (op_ivr): a call that a
+-- new leader finds may ask for it once more.
+SELECT (f.acknowledged_at IS NOT NULL)::boolean AS acknowledged FROM op.forwards f
+WHERE f.incident_id = sqlc.arg(incident_id)::uuid AND f.facility_id = sqlc.arg(facility_id)::text;
 
 -- name: ClaimCoordinatorCalls :many
 SELECT c.incident_id::uuid AS incident_id, c.seq::bigint AS seq, c.reasons::text[] AS reasons, c.roles::text[] AS roles,
@@ -283,8 +293,9 @@ SELECT t.incident_id::uuid AS incident_id, t.reference::text AS reference, t.rol
 FROM op.bridge_targets_for_responder(sqlc.arg(responder_id)::uuid) AS t(incident_id, reference, role, responder_id);
 
 -- name: BridgeTargetsForCaller :many
-SELECT t.incident_id::uuid AS incident_id, t.reference::text AS reference, t.role::text AS role, t.responder_id::uuid AS responder_id
-FROM op.bridge_targets_for_caller(sqlc.arg(macs)::bytea[]) AS t(incident_id, reference, role, responder_id);
+SELECT t.incident_id::uuid AS incident_id, t.reference::text AS reference, t.role::text AS role, t.responder_id::uuid AS responder_id,
+       coalesce(t.language, '')::text AS language
+FROM op.bridge_targets_for_caller(sqlc.arg(macs)::bytea[]) AS t(incident_id, reference, role, responder_id, language);
 
 -- name: BeginBridgeCall :one
 SELECT op.begin_bridge_call(sqlc.arg(incident_id)::uuid, sqlc.arg(initiated_by)::text)::uuid AS id;

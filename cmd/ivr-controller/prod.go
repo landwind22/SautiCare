@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+
+	"sautihealth.com/sauti/internal/platform/ivr"
 )
 
 type promptCatalogue struct {
@@ -51,7 +53,14 @@ func checkProductionVoice(freeNumber, cataloguePath, soundsDir string) error {
 	if strings.TrimSpace(cat.Status) != "recorded" {
 		return fmt.Errorf("ivr-controller: production requires recorded prompts, catalogue status is %q", cat.Status)
 	}
-	return checkRecordings(cat.Sounds, soundsDir)
+	if err := checkRecordings(cat.Sounds, soundsDir); err != nil {
+		return err
+	}
+	// Asterisk's packages put their own sounds under a language.
+	if checkRecordings([]string{ivr.GroupPause}, soundsDir) != nil && checkRecordings([]string{"en/" + ivr.GroupPause}, soundsDir) != nil {
+		return fmt.Errorf("ivr-controller: %s is missing under %s: install Asterisk's core sounds", ivr.GroupPause, soundsDir)
+	}
+	return nil
 }
 
 // national is a number's last nine digits: 0800 100 200 and +256800100200 are

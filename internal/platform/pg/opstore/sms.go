@@ -135,16 +135,17 @@ func (s *Store) DueVoiceAlerts(ctx context.Context, after time.Duration, limit i
 	return out, nil
 }
 
-// AlertForAttempt returns the alert a voice attempt is about and its
-// responder (ivr-controller: an answered alert call).
-func (s *Store) AlertForAttempt(ctx context.Context, attempt uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error) {
-	r, err := s.q.AlertForAttempt(ctx, pgID(attempt))
+// VoiceAttemptAnswered records that a responder picked up the voice call of an
+// attempt and returns the alert it is about (op_ivr).
+func (s *Store) VoiceAttemptAnswered(ctx context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error) {
+	r, err := s.q.VoiceAttemptAnswered(ctx, pgID(attempt))
 	if err != nil {
-		return dispatch.ResponderAlert{}, uuid.UUID{}, fmt.Errorf("opstore: alert for attempt: %w", notFound(err))
+		return dispatch.AnsweredAlert{}, fmt.Errorf("opstore: answered voice attempt: %w", notFound(err))
 	}
-	return dispatch.ResponderAlert{AlertID: uuid.UUID(r.ID.Bytes), IncidentID: uuid.UUID(r.IncidentID.Bytes), Role: responder.Role(r.Role),
-		Outcome: r.Outcome, Facts: dispatch.MessageFacts{Reference: incident.Reference(r.Reference), Severity: incident.Severity(deref(r.Severity)),
-			Category: deref(r.Category), Ward: deref(r.Ward), Landmark: deref(r.Landmark), Language: deref(r.Language)}}, uuid.UUID(r.ResponderID.Bytes), nil
+	return dispatch.AnsweredAlert{AlertID: uuid.UUID(r.AlertID.Bytes), IncidentID: uuid.UUID(r.IncidentID.Bytes),
+		ResponderID: uuid.UUID(r.ResponderID.Bytes), Role: responder.Role(r.Role), Settled: dispatch.AcceptResult(r.Settled),
+		Facts: dispatch.MessageFacts{Reference: incident.Reference(r.Reference), Severity: incident.Severity(r.Severity),
+			Category: r.Category, Ward: r.Ward, Landmark: r.Landmark, Language: r.Language}}, nil
 }
 
 // BeginForwardAttempt claims a forwarded facility's SMS (op_dispatch) or
@@ -211,6 +212,13 @@ func (s *Store) MostReportsFromOneNumber(ctx context.Context, within time.Durati
 		return 0, fmt.Errorf("opstore: most reports from one number: %w", err)
 	}
 	return int(n), nil
+}
+
+// EscalationAcknowledged reports whether a coordinator has acknowledged the
+// incident's escalations up to seq (op_ivr).
+func (s *Store) EscalationAcknowledged(ctx context.Context, incidentID uuid.UUID, seq int64) (bool, error) {
+	a, err := s.q.EscalationAcknowledged(ctx, opdb.EscalationAcknowledgedParams{ID: pgID(incidentID), Seq: seq})
+	return len(a) == 1 && a[0], mapErr(err)
 }
 
 // AcknowledgeCoordinatorCall records a coordinator's acknowledgement of the

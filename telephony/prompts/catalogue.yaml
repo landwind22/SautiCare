@@ -3,6 +3,8 @@
 # from the Tool 1 catalogue and the gazetteer. Each ID is one recording under
 # Asterisk's sounds directory, spoken by a human in that language after forward
 # and back translation and clinical sign-off. PLACEHOLDER: not yet recorded.
+# The calls also play silence/1, which Asterisk's core sounds bring: the host
+# needs them installed.
 status: placeholder
 sounds:
     - sauti/alert-waiting

@@ -236,6 +236,10 @@ func TestAcceptFromTheMenu(t *testing.T) {
 	if sc := dial(t, s, "1"); !sc.End || !strings.Contains(sc.Text, "Already taken") {
 		t.Fatalf("late accept %q", sc.Text)
 	}
+	f.accept = dispatch.AlreadyDeclined // declined on a voice call while this menu was open (F-24)
+	if sc := dial(t, s, "1"); !sc.End || !strings.Contains(sc.Text, "Declined") {
+		t.Fatalf("accept after a decline %q", sc.Text)
+	}
 }
 
 // Decision 6: before the amendment a decline asks no reason; after it, the

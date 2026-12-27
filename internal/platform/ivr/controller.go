@@ -641,13 +641,16 @@ func (c *Controller) dtmf(ctx context.Context, st *call, digit string) {
 			input := st.digits
 			st.digits = ""
 			c.answer(ctx, st, input)
+		case digit == "*": // clears the digits and says the question again (ADR-0029 rule 1)
+			st.digits = ""
+			c.play(ctx, st, Sounds(st.turn.Prompt), false)
 		case st.digits == "" && digit == "1" && st.turn.Call.HasPhone:
 			c.answer(ctx, st, "1")
-		case len(st.digits) < maxCallbackDigits:
-			st.digits += digit
-			if !st.playing {
-				c.startTimer(st, c.opt.NoInput)
+		default:
+			if len(st.digits) < maxCallbackDigits {
+				st.digits += digit
 			}
+			c.startTimer(st, c.opt.NoInput)
 		}
 		return
 	}
@@ -685,6 +688,11 @@ func (c *Controller) answer(ctx context.Context, st *call, input string) {
 }
 
 func (c *Controller) noInput(ctx context.Context, st *call) {
+	// A number typed in full with no # is submitted, not lost (ADR-0029 rule 2).
+	if _, err := pii.ParsePhone(st.digits); err == nil {
+		c.answer(ctx, st, st.digits)
+		return
+	}
 	if st.reprompts >= c.opt.MaxReprompts {
 		// Past the first screen the caller has engaged (answered it, or
 		// resumed a report): silence is not a pocket dial.

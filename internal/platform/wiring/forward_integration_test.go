@@ -43,7 +43,7 @@ func newOutbound(t *testing.T, r *engineRig) *outbound {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cc, err := ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: client, Store: r.ivr, Endpoint: "PJSIP/coordinators"})
+	cc, err := ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: client, Store: r.ivr, Endpoint: "PJSIP/coordinators", Gazetteer: r.gaz})
 	if err != nil {
 		t.Fatal(err)
 	}
