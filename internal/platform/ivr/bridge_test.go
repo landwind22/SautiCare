@@ -270,6 +270,7 @@ type bridgeStore struct {
 	byCaller    map[string][]dispatch.BridgeTarget // MAC sum → targets
 	phones      map[uuid.UUID]string               // responder → number (default responderNum)
 	begun       []string                           // initiated_by
+	last        uuid.UUID                          // the bridge call begun last
 	answered    int
 	failAnswers int                     // how many records of an answer fail first
 	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
@@ -340,7 +341,8 @@ func (s *bridgeStore) BeginBridgeCall(_ context.Context, _ uuid.UUID, by string)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.begun = append(s.begun, by)
-	return uuid.NewV7(), nil
+	s.last = uuid.NewV7()
+	return s.last, nil
 }
 func (s *bridgeStore) BridgeCallAnswered(context.Context, uuid.UUID) error {
 	s.mu.Lock()
@@ -360,7 +362,7 @@ func (s *bridgeStore) BridgeCallLeft(_ context.Context, id uuid.UUID) (dispatch.
 		return dispatch.BridgeCallLeft{}, errors.New("db down")
 	}
 	_, ended := s.finished[id]
-	return dispatch.BridgeCallLeft{Incident: s.placed[id], Waiting: !s.talked && !ended}, nil
+	return dispatch.BridgeCallLeft{Incident: s.placed[id], Waiting: !s.talked && !ended, Answered: s.talked}, nil
 }
 func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error {
 	if s.slowFinish {
@@ -604,7 +606,7 @@ func TestBridgeCallerNoAnswerGoesToACoordinator(t *testing.T) {
 			}
 			waitFor(t, "the hand-over", func() bool { return len(a.handedOver()) == 1 })
 			if !slices.Equal(a.handedOver(), []string{"in-1→" + FallbackContext}) || !slices.Equal(st.results(), []string{dispatch.BridgeNoAnswer}) ||
-				!slices.Equal(st.escalations(), []string{vht.IncidentID.String() + " bridge_unanswered bridge:in-1"}) ||
+				!slices.Equal(st.escalations(), []string{vht.IncidentID.String() + " bridge_unanswered bridge:" + st.last.String()}) ||
 				slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-no-answer") {
 				t.Fatalf("handed over %v results %v escalated %v plays %v", a.handedOver(), st.results(), st.escalated, a.plays)
 			}
