@@ -27,7 +27,7 @@ import (
 // call: it claims the voice attempt (once per alert, never while dispatch is
 // suspended), dials the responder's number into its own Stasis application,
 // and on answer speaks the alert — press 1 to accept, 2 to decline (then
-// the reason once decision 6 allows it), 3 to repeat. Answers go through the
+// the reason once decision 6 allows it), 3 or * to repeat. Answers go through the
 // same dispatch functions as the USSD menu, so the first acceptance per role
 // wins across channels. The call records nothing.
 
@@ -359,7 +359,7 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	if st.replays == 0 {
 		st.replays++
 		if st.reasons {
-			a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
+			a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
 		} else {
 			a.play(ch, st, a.alertSounds(st.alert))
 		}
@@ -369,21 +369,30 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	a.finish(ch, st, a.sound("alert-no-input-closing"))
 }
 
+// reasons is the closed list of the responder's role.
+func (a *AlertCalls) reasons(st *alertCall) []config.DeclineReason {
+	return a.c.Copy.DeclineReasons[string(st.alert.Role)]
+}
+
 // offers reports whether the menu being heard takes digit: a reason's number
-// in the reasons list, else 1, 2 or 3.
+// in the reasons list, else 1, 2 or 3. * goes back to the alert, or says it again
+// (ADR-0029 rule 1).
 func (a *AlertCalls) offers(st *alertCall, digit string) bool {
+	if digit == "*" {
+		return true
+	}
 	if st.reasons {
 		k, err := strconv.Atoi(digit)
-		return err == nil && k >= 1 && k <= len(a.c.Copy.DeclineReasons[string(st.alert.Role)])
+		return err == nil && k >= 1 && k <= len(a.reasons(st))
 	}
 	return digit == "1" || digit == "2" || digit == "3"
 }
 
 // key acts on a digit the menu offers (offers).
 func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit string) {
-	if st.reasons {
+	if st.reasons && digit != "*" {
 		k, _ := strconv.Atoi(digit)
-		a.decline(ctx, ch, st, a.c.Copy.DeclineReasons[string(st.alert.Role)][k-1].Code)
+		a.decline(ctx, ch, st, a.reasons(st)[k-1].Code)
 		return
 	}
 	switch digit {
@@ -401,9 +410,9 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 			return
 		}
 		st.reasons = true
-		a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
-	case "3":
-		a.play(ch, st, a.alertSounds(st.alert))
+		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
+	case "3", "*":
+		a.menuAgain(ch, st)
 	}
 }
 
@@ -550,6 +559,17 @@ func (a *AlertCalls) alertSounds(al dispatch.AnsweredAlert) []string {
 	return append(out, a.sound("alert-options"))
 }
 
+// reasonSounds asks why, and says each reason after its key, in the order of the
+// configured list. In one recording of the whole list, a key could mean another
+// reason than the one that was heard (F-27).
+func reasonSounds(lang string, reasons []config.DeclineReason) []string {
+	out := []string{base(lang) + "decline-why"}
+	for i, r := range reasons {
+		out = append(out, base(lang)+"press-"+strconv.Itoa(i+1), base(lang)+"decline-reason-"+r.Code)
+	}
+	return out
+}
+
 // AlertSounds lists every recording an alert call can play, for the prompt
 // catalogue.
 func AlertSounds(tool1 config.Tool1, copy config.Responder) []string {
@@ -564,8 +584,8 @@ func AlertSounds(tool1 config.Tool1, copy config.Responder) []string {
 		for _, o := range tool1.Category.Options {
 			out = append(out, b+"alert-category-"+o.Value)
 		}
-		for role := range copy.DeclineReasons {
-			out = append(out, b+"decline-reasons-"+role)
+		for _, reasons := range copy.DeclineReasons {
+			out = append(out, reasonSounds(lang, reasons)...)
 		}
 	}
 	return out

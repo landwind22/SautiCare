@@ -19,11 +19,11 @@ decline_reasons:
     - {code: other, label: {en: "Other", lg: "T6"}}
   vht:
     - {code: with_another_patient, label: {en: "With another patient", lg: "V1"}}
-    - {code: too_far, label: {en: "Too far", lg: "V2"}}
+    - {code: too_far, label: {en: "Too far", lg: "T2"}}
     - {code: kit_not_ready, label: {en: "Kit not ready", lg: "V3"}}
-    - {code: unwell, label: {en: "Unwell", lg: "V4"}}
-    - {code: unsafe, label: {en: "Unsafe place or time", lg: "V5"}}
-    - {code: other, label: {en: "Other", lg: "V6"}}
+    - {code: unwell, label: {en: "Unwell", lg: "T4"}}
+    - {code: unsafe, label: {en: "Unsafe place or time", lg: "T5"}}
+    - {code: other, label: {en: "Other", lg: "T6"}}
 menu:
   report: {en: "New emergency", lg: "R"}
   alert: {en: "Sauti {ref}: {colour} {category}", lg: "Sauti {ref}: {colour} {category}"}
@@ -78,6 +78,7 @@ func TestResponderMenuAndDeclineReasons(t *testing.T) {
 		"too many reasons":       strings.Replace(approvedResponder, "  vht:\n", "  vht:\n    - {code: a7, label: {en: \"A\", lg: \"A\"}}\n    - {code: a8, label: {en: \"B\", lg: \"B\"}}\n    - {code: a9, label: {en: \"C\", lg: \"C\"}}\n", 1),
 		"unknown role":           strings.Replace(approvedResponder, "  vht:\n", "  doctor:\n", 1),
 		"reason not a code":      strings.Replace(approvedResponder, "code: too_far, label: {en: \"Too far\", lg: \"T2\"}", "code: \"Too far\", label: {en: \"Too far\", lg: \"T2\"}", 1),
+		"one code, two meanings": strings.Replace(approvedResponder, "lg: \"T4\"", "lg: \"other words\"", 1),
 		"missing menu text":      strings.Replace(approvedResponder, "  invalid: {en: \"Choose a number from the list.\", lg: \"I\"}\n", "", 1),
 		"accepted without {ref}": strings.Replace(approvedResponder, "lg: \"{ref} {landmark} {ward}\"", "lg: \"x\"", 1),
 	} {

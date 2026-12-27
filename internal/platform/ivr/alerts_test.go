@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -425,12 +426,70 @@ func TestAlertCallDecline(t *testing.T) {
 	c, a, st = alertRig(t, true)
 	ch = answer(t, c, a, st)
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
-	if last := a.plays[len(a.plays)-1]; !strings.HasPrefix(last[0], "sauti/en/decline-reasons-transporter") {
-		t.Fatalf("reasons prompt %v", last)
-	}
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
 	if st.declined[st.alert.AlertID] != "bike_or_fuel" {
 		t.Fatalf("declined %v", st.declined)
+	}
+}
+
+// F-27: a key records the reason that was heard with it, in whatever order the
+// configured list has them.
+func TestVoiceDeclineReasonsFollowTheConfiguredList(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		for k := 1; k <= 6; k++ {
+			c, a, st := alertRig(t, true)
+			reasons := slices.Clone(c.c.Copy.DeclineReasons["transporter"])
+			if reversed {
+				slices.Reverse(reasons)
+			}
+			c.c.Copy.DeclineReasons = map[string][]config.DeclineReason{"transporter": reasons}
+			ch := answer(t, c, a, st)
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+			heard := a.plays[len(a.plays)-1]
+			at := slices.Index(heard, fmt.Sprintf("sauti/en/press-%d", k))
+			if len(heard) != 1+2*len(reasons) || heard[0] != "sauti/en/decline-why" || at < 0 {
+				t.Fatalf("the reasons are said as %v", heard)
+			}
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: strconv.Itoa(k)})
+			if got := st.declined[st.alert.AlertID]; heard[at+1] != "sauti/en/decline-reason-"+got || got != reasons[k-1].Code {
+				t.Errorf("reversed %v, key %d: recorded %q after %q", reversed, k, got, heard[at+1])
+			}
+		}
+	}
+}
+
+// Silence at the reasons says the reasons again, not the alert: a key then still
+// means a reason.
+func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		after(c.c.PromptMax + c.c.NoInput + time.Second)
+		if len(a.plays) != 3 || !slices.Equal(a.plays[2], a.plays[1]) {
+			t.Fatalf("heard %v", a.plays)
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
+			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
+		}
+	})
+}
+
+// ADR-0029 rule 1: * goes back from the reasons to the alert, and nothing is
+// recorded. In the alert it says it again.
+func TestStarInTheReasonsListReturnsToTheAlert(t *testing.T) {
+	c, a, st := alertRig(t, true)
+	ch := answer(t, c, a, st)
+	for _, k := range []string{"2", "*", "*"} {
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+	}
+	if len(a.plays) != 4 || !slices.Equal(a.plays[2], a.plays[0]) || !slices.Equal(a.plays[3], a.plays[0]) || len(st.declined) != 0 {
+		t.Fatalf("heard %v, declined %v", a.plays, st.declined)
+	}
+	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+	if st.accepted != 1 {
+		t.Fatal("1 does not accept after the way back")
 	}
 }
 
@@ -457,7 +516,7 @@ func TestAnInvalidKeyDoesNotCutTheAlertPrompt(t *testing.T) {
 	if !slices.Equal(a.stopped, a.pbs[:1]) || len(a.plays) != 2 {
 		t.Fatalf("2 did not cut the alert for the reasons: stopped %v plays %v", a.stopped, a.plays)
 	}
-	for _, k := range []string{"9", "0", "*"} {
+	for _, k := range []string{"9", "0", "#"} {
 		c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
 	}
 	if len(a.stopped) != 1 || len(st.declined) != 0 {
