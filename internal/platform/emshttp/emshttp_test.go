@@ -192,6 +192,9 @@ func TestEachPartnerReadsOnlyItsOwnMessages(t *testing.T) {
 
 func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 	r := newRig(t)
+	var read []string // by whom, up to where
+	r.api.ReadTo = func(partner, cursor string) { read = append(read, partner+" "+cursor) }
+	var want []string
 	var ids []uuid.UUID
 	cursor := ""
 	for {
@@ -206,6 +209,7 @@ func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 			ids = append(ids, m.ID)
 		}
 		cursor = a.Next
+		want = append(want, emslink.EMS912().ID+" "+cursor)
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, id := range ids {
@@ -218,6 +222,10 @@ func TestReadingInPagesLosesAndRepeatsNothing(t *testing.T) {
 		if a := r.do(r.desk, "GET", "/messages?"+query, "", ""); a.Status != 400 || a.Code != code {
 			t.Errorf("%s: %d %s", query, a.Status, a.raw)
 		}
+	}
+	// A partner has a page once it asks for the next one, and no wrong cursor proves that.
+	if len(want) < 2 || !slices.Equal(read, want) {
+		t.Errorf("the partner is noted to have read to %q, want %q", read, want)
 	}
 }
 

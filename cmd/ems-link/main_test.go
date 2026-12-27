@@ -24,6 +24,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/emshttp"
 )
 
 var quiet = slog.New(slog.DiscardHandler)
@@ -214,6 +215,50 @@ func TestTheEndOfAnEmergencyTakesTheRequestBack(t *testing.T) {
 		}
 		if back != c.want {
 			t.Errorf("%s: taken back %d times, want %d", name, back, c.want)
+		}
+	}
+}
+
+// Only 912 can show that 912 has a request. A facility reads the same feed.
+func TestARequestReachesOnly912(t *testing.T) {
+	places := testPlaces(t)
+	c, err := newCerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := practice(places, "127.0.0.1:0", c, quiet)
+	l, err := start(t.Context(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.stop()
+	p := &player{places: places, journal: conf.journal, pace: 1}
+	at := time.Now().Add(-2 * time.Hour)
+	if err := errors.Join(p.begin(at), p.publish(at.Add(12*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		who  string
+		cert emshttp.TestCert
+		want bool
+	}{{"the facility", c.facility, false}, {"912", c.desk, true}} {
+		client := egress.NewClientWithTransport([]string{"127.0.0.1"}, 5*time.Second, &http.Transport{TLSClientConfig: c.client(x.cert)})
+		next := ""
+		for range 2 { // the second request proves that the first page arrived
+			var page emslink.Page
+			res, err := client.Get(l.url + "?after=" + next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = json.UnmarshalRead(res.Body, &page)
+			_ = res.Body.Close()
+			if threads, _ := conf.journal.Threads(); err != nil || len(threads) != 1 || threads[0].RequestID == nil || (next == "" && threads[0].Received) {
+				t.Fatalf("%s: %v, %+v", x.who, err, threads)
+			}
+			next = page.Next
+		}
+		if threads, _ := conf.journal.Threads(); threads[0].Received != x.want {
+			t.Errorf("after %s has read it all: received %v, want %v", x.who, !x.want, x.want)
 		}
 	}
 }

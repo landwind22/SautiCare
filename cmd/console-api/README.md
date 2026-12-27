@@ -22,6 +22,7 @@ export SAUTI_CONSOLE_WEB_DIR=web/console/dist
 export SAUTI_CONSOLE_DEV_AUTH=true
 # plus SAUTI_OP_DSN (op_console), SAUTI_OP_SESSION_DSN (op_session),
 # optional SAUTI_OP_READONLY_DSN, SAUTI_CONFIG_DIR, SAUTI_DEVKEYS_DIR
+# optional SAUTI_EMS_ANSWERS_URL=http://127.0.0.1:7872/answers, beside `ems-link serve`
 go run ./cmd/console-api
 ```
 

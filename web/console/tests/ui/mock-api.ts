@@ -29,7 +29,10 @@ const CSP = [
   "form-action 'self'",
 ].join("; ");
 
-type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended";
+type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost" | "ems_late";
+
+/** In `ems_late`, how long after the first board of a sign-in Sauti gives up on a call to 912. */
+const LATE_MS = 15_000;
 
 const ago = (ms: number) => timestampFromMs(Date.now() - ms);
 const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
@@ -63,11 +66,67 @@ function incident(n: number): MessageInitShape<typeof pb.IncidentSummarySchema> 
     absorbedCount: n === 0 ? 2 : 0,
     t1: ago((n * 7 + 3) * MIN),
     ...(n % 5 === 0 ? {} : { t2: ago((n * 7 + 2) * MIN) }),
+    ...(EMS[n] ? { ems: EMS[n] } : {}),
   };
 }
 
-function snapshot(s: Scenario) {
+/** What Sauti has recorded about 912, on some of the red incidents. */
+const EMS: Record<number, MessageInitShape<typeof pb.EMSRecordSchema>> = {
+  0: { deskCalls: 3, deskLastCallAt: ago(6 * MIN), deskUnansweredAt: ago(3 * MIN) },
+  3: { deskCalls: 1, deskConfirmedAt: ago(20 * MIN), ambulanceAskedAt: ago(8 * MIN) },
+  6: { deskCalls: 1, deskLastCallAt: ago(MIN) },
+  9: { deskUnansweredAt: ago(60 * MIN), ambulanceAskedAt: ago(5 * MIN) },
+};
+const REQUEST = "01930000-0000-7000-8000-0000000000a1";
+
+function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSchema> {
+  if (s === "empty") return {};
+  const lost = s === "ems_lost";
+  return {
+    deskCallsOn: true,
+    configured: true,
+    reachable: !lost,
+    readAt: ago(lost ? 4 * MIN : 0),
+    keptSince: ago(3 * HOUR),
+    lastContactAt: ago(lost ? 4 * MIN : 3_000),
+    feedReadAt: ago(lost ? 4 * MIN : 1_000),
+    withheld: 1,
+    incidents: [
+      { reference: "100-204-7710" },
+      {
+        reference: "103-204-7713",
+        requestId: REQUEST,
+        requestedAt: ago(8 * MIN),
+        received: true,
+        answered: true,
+        answers: [
+          { status: "seen", partnerIncidentId: "TEST-2026-000417", at: ago(20 * MIN) },
+          { status: "accepted", requestId: REQUEST, at: ago(7 * MIN) },
+          {
+            status: "dispatched",
+            unit: "TEST-UNIT-04",
+            requestId: REQUEST,
+            at: ago(6 * MIN),
+            expectedArrivalAt: ahead(9 * MIN),
+          },
+        ],
+      },
+      { reference: "106-204-7716", answers: [{ status: "seen", at: ago(MIN) }] },
+      {
+        reference: "109-204-7719",
+        requestId: `${REQUEST.slice(0, -1)}2`,
+        requestedAt: ago(5 * MIN),
+        received: true,
+      },
+    ],
+  };
+}
+
+function snapshot(s: Scenario, openMs: number) {
   const incidents = s === "empty" ? [] : Array.from({ length: 14 }, (_, i) => incident(i));
+  const early = s === "ems_late" && openMs < LATE_MS;
+  if (s === "ems_late")
+    for (const [n, i] of incidents.entries()) if (n > 0 || early) i.ems = undefined;
   return {
     generatedAt: ago(0),
     control:
@@ -106,6 +165,8 @@ function snapshot(s: Scenario) {
         : {
             unackedEscalations: 2,
             locationCallbacks: 2,
+            deskUnanswered: s === "ems_late" ? (early ? 0 : 1) : 2,
+            deskWaiting: s === "ems_late" ? 0 : 1,
             followUpsPending: 3,
             dsrsOpen: 2,
             dsrsOverdue: 1,
@@ -134,13 +195,13 @@ const responders = Array.from({ length: 9 }, (_, i) => ({
   onShiftNow: i % 2 === 0,
 }));
 
-type Handler = (body: Record<string, unknown>, s: Scenario) => unknown;
+type Handler = (body: Record<string, unknown>, s: Scenario, openMs: number) => unknown;
 
 function reply<D extends DescMessage>(
   schema: D,
-  init: (b: Record<string, unknown>, s: Scenario) => MessageInitShape<D>,
+  init: (b: Record<string, unknown>, s: Scenario, openMs: number) => MessageInitShape<D>,
 ): Handler {
-  return (body, s) => toJson(schema, create(schema, init(body, s)));
+  return (body, s, openMs) => toJson(schema, create(schema, init(body, s, openMs)));
 }
 
 const interval = (count: number, medianSeconds: number, p90Seconds: number) => ({
@@ -150,9 +211,10 @@ const interval = (count: number, medianSeconds: number, p90Seconds: number) => (
 });
 
 const RPC: Record<string, Handler> = {
-  GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s) => ({
-    snapshot: snapshot(s),
+  GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s, openMs) => ({
+    snapshot: snapshot(s, openMs),
   })),
+  GetEMSLink: reply(pb.GetEMSLinkResponseSchema, (_b, s) => emsLink(s)),
   GetIncident: reply(pb.GetIncidentResponseSchema, (b) => {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {
@@ -497,6 +559,7 @@ const server = createServer(async (req, res) => {
     res.setHeader("Set-Cookie", [
       `mock_role=${next}; Path=/; SameSite=Strict`,
       "mock_extended=; Path=/; Max-Age=0",
+      "mock_opened=; Path=/; Max-Age=0",
     ]);
     return json(res, 200, session(next, scenario, false));
   }
@@ -512,6 +575,10 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith("/sauti.v1.ConsoleService/")) {
     const method = url.pathname.split("/").pop() ?? "";
     const raw = await readBody(req);
+    // Also per browser: the stream and a refresh must show the board at the same moment.
+    const opened = Number(jar["mock_opened"]) || Date.now();
+    if (!jar["mock_opened"] && (method === "WatchBoard" || method === "GetBoardSnapshot"))
+      res.appendHeader("Set-Cookie", `mock_opened=${opened}; Path=/`);
     if (method === "WatchBoard") {
       if (scenario === "down")
         return json(res, 503, { code: "unavailable", message: "stream unavailable" });
@@ -522,7 +589,9 @@ const server = createServer(async (req, res) => {
             0,
             toJson(
               pb.WatchBoardResponseSchema,
-              create(pb.WatchBoardResponseSchema, { snapshot: snapshot(scenario) }),
+              create(pb.WatchBoardResponseSchema, {
+                snapshot: snapshot(scenario, Date.now() - opened),
+              }),
             ),
           ),
         );
@@ -535,13 +604,15 @@ const server = createServer(async (req, res) => {
       return json(res, 503, { code: "unavailable", message: "store unavailable" });
     // As on the server, a call that nobody asked for does not extend the session.
     if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
-      res.setHeader("Set-Cookie", "mock_extended=1; Path=/");
+      res.appendHeader("Set-Cookie", "mock_extended=1; Path=/");
     const handler = RPC[method];
     // Writes answer with an empty message: the UI refetches, tests assert the request.
     return json(
       res,
       200,
-      handler ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario) : {},
+      handler
+        ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario, Date.now() - opened)
+        : {},
     );
   }
 

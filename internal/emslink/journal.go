@@ -37,6 +37,8 @@ type Journal struct {
 	erased   map[incident.Reference]bool
 	received map[receivedKey][sha256.Size]byte
 	order    []Message
+	readTo   int                // 912 has all that is before this place in out
+	taken    map[uuid.UUID]bool // the messages that 912's own address took
 }
 
 // receivedKey keeps the message IDs of two partners apart.
@@ -77,6 +79,7 @@ func (j *Journal) ready() {
 	j.seal, _ = aes.NewCipher(key)
 	j.known, j.about = map[uuid.UUID][sha256.Size]byte{}, map[incident.Reference][]int{}
 	j.erased, j.received = map[incident.Reference]bool{}, map[receivedKey][sha256.Size]byte{}
+	j.taken = map[uuid.UUID]bool{}
 }
 
 // Publish adds messages to the feed. The same message again changes nothing.
@@ -259,9 +262,161 @@ func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
 	return Receipt{Request: RequestOpen}, nil
 }
 
+// ReadBy912 notes that 912 asked for what follows cursor. It got that cursor
+// with the messages before it, so it has them. Giving out a page proves nothing.
+func (j *Journal) ReadBy912(cursor string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	if pos, err := j.position(cursor); err == nil {
+		j.readTo = max(j.readTo, pos)
+	}
+}
+
+// TakenBy912 notes that 912's own address took a message.
+func (j *Journal) TakenBy912(id uuid.UUID) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	j.taken[id] = true
+}
+
 // Received lists what partners sent, in the order of arrival.
 func (j *Journal) Received() []Message {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
 	return slices.Clone(j.order)
+}
+
+// Thread is one incident as the 912 centre has it: the request that stands, and
+// what 912 has said that still counts.
+type Thread struct {
+	Reference   incident.Reference `json:"reference"`
+	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
+	RequestedAt *time.Time         `json:"requested_at,omitzero"`
+	// Received reports whether 912 has the request. Sauti may have published it
+	// and 912 not read it, not taken it, or refused it.
+	Received bool `json:"received,omitzero"`
+	// Answered reports whether 912 has said anything about RequestID. Answers may
+	// not show it: a unit can have newer news about something else.
+	Answered bool      `json:"answered,omitzero"`
+	Answers  []Message `json:"answers"`
+	// MoreUnits counts the reports on units that Answers leaves out, beyond maxUnits.
+	MoreUnits int `json:"more_units,omitzero"`
+}
+
+// The console reads all incidents in one reply, so the reply has a limit. A
+// fault at 912 on one incident must not crowd out the others, hence maxUnits.
+// The board of the console lists the 200 oldest, well within maxThreads.
+const (
+	maxUnits   = 20
+	maxThreads = 500
+)
+
+// stands reports whether a message names the request that stands.
+func (t *Thread) stands(m Message) bool {
+	return t.RequestID != nil && m.Ambulance != nil && m.Ambulance.RequestID != nil && *m.Ambulance.RequestID == *t.RequestID
+}
+
+// counts reports whether an answer is about the incident as it stands: 912 has
+// seen it, it decides on the request that it has now, or it tells of a unit.
+func (t *Thread) counts(m Message) bool {
+	return m.Acknowledgement != nil || (m.Ambulance != nil && m.Ambulance.Unit != "") || t.stands(m)
+}
+
+// trim keeps maxUnits reports on units: first those on the request that stands,
+// then the newest.
+func (t *Thread) trim() {
+	var units []int // places in Answers
+	for i, m := range t.Answers {
+		if m.Ambulance != nil && m.Ambulance.Unit != "" {
+			units = append(units, i)
+		}
+	}
+	if len(units) <= maxUnits {
+		return
+	}
+	slices.SortStableFunc(units, func(a, b int) int {
+		x, y := t.Answers[a], t.Answers[b]
+		if first := t.stands(x); first != t.stands(y) {
+			if first {
+				return -1
+			}
+			return 1
+		}
+		return y.OccurredAt.Compare(x.OccurredAt)
+	})
+	t.MoreUnits = len(units) - maxUnits
+	rest := units[maxUnits:]
+	slices.Sort(rest)
+	for _, i := range slices.Backward(rest) {
+		t.Answers = slices.Delete(t.Answers, i, i+1)
+	}
+}
+
+// Threads lists the incidents that were shared and are neither over nor erased,
+// the first one first. Of several answers about the same thing only the newest
+// is there, by 912's own time, as the contract says. News of a unit about an
+// earlier request is a thing of its own: 912 may free a unit from that request
+// after it sent the unit for the new one. More counts the incidents beyond
+// maxThreads, which are left out.
+func (j *Journal) Threads() (threads []Thread, more int) {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	over := map[incident.Reference]bool{}
+	for _, m := range j.out {
+		if m.Incident != nil {
+			over[m.Reference] = m.Incident.Status.Terminal() // a split opens it again
+		}
+	}
+	out, at := []Thread{}, map[incident.Reference]int{}
+	for n, m := range j.out {
+		if j.erased[m.Reference] || over[m.Reference] {
+			continue
+		}
+		i, ok := at[m.Reference]
+		if !ok {
+			i = len(out)
+			at[m.Reference], out = i, append(out, Thread{Reference: m.Reference, Answers: []Message{}})
+		}
+		switch {
+		case m.AmbulanceRequest != nil:
+			id, when := m.AmbulanceRequest.RequestID, m.OccurredAt
+			out[i].RequestID, out[i].RequestedAt, out[i].Received = &id, &when, n < j.readTo || j.taken[m.ID]
+		case m.Withdrawal != nil:
+			out[i].RequestID, out[i].RequestedAt, out[i].Received = nil, nil, false
+		}
+	}
+	more = max(0, len(out)-maxThreads)
+	out = out[:len(out)-more]
+	type place struct {
+		thread  int
+		kind    Type
+		unit    string
+		earlier bool
+	}
+	newest := map[place]int{}
+	for _, m := range j.order {
+		i, ok := at[m.Reference]
+		if !ok || i >= len(out) || !out[i].counts(m) {
+			continue
+		}
+		p := place{thread: i, kind: m.Type}
+		if a := m.Ambulance; a != nil {
+			p.unit, p.earlier = a.Unit, a.RequestID != nil && !out[i].stands(m)
+			if out[i].stands(m) { // who answers a request has it
+				out[i].Answered, out[i].Received = true, true
+			}
+		}
+		if n, ok := newest[p]; !ok {
+			newest[p] = len(out[i].Answers)
+			out[i].Answers = append(out[i].Answers, m)
+		} else if !m.OccurredAt.Before(out[i].Answers[n].OccurredAt) {
+			out[i].Answers[n] = m
+		}
+	}
+	for i := range out {
+		out[i].trim()
+	}
+	return out, more
 }

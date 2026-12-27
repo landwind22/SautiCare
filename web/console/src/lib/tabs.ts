@@ -1,12 +1,21 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { type ConsoleRole, canViewStudyReports } from "./auth";
 
-export const CONSOLE_TABS = ["board", "tasks", "responders", "audit", "ops", "reports"] as const;
+export const CONSOLE_TABS = [
+  "board",
+  "tasks",
+  "ems",
+  "responders",
+  "audit",
+  "ops",
+  "reports",
+] as const;
 export type ConsoleTab = (typeof CONSOLE_TABS)[number];
 
 export const TAB_LABELS: Record<ConsoleTab, string> = {
   board: "Live Board",
   tasks: "Tasks & Tool 4",
+  ems: "912",
   responders: "Responders",
   audit: "Audit & Control",
   ops: "Reliability",

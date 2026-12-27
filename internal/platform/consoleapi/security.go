@@ -52,6 +52,7 @@ var roleMatrix = map[string][]oidc.Role{
 	sautiv1connect.ConsoleServiceGetBoardSnapshotProcedure:           {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
 	sautiv1connect.ConsoleServiceWatchBoardProcedure:                 {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
 	sautiv1connect.ConsoleServiceGetIncidentProcedure:                {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
+	sautiv1connect.ConsoleServiceGetEMSLinkProcedure:                 {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
 	sautiv1connect.ConsoleServiceListTasksProcedure:                  {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
 	sautiv1connect.ConsoleServiceListControlLogProcedure:             {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver},
 	sautiv1connect.ConsoleServiceListRevealLogProcedure:              {oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector},

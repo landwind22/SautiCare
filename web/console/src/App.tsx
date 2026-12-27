@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuditView } from "./components/AuditView";
 import { BoardView } from "./components/BoardView";
+import { EmsView } from "./components/EmsView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ObservabilityView } from "./components/ObservabilityView";
 import { ReportsView } from "./components/ReportsView";
@@ -147,6 +148,9 @@ export function App() {
         counts={stream.snapshot?.taskCounts}
         onMutated={() => void stream.refreshNow()}
       />
+    ),
+    ems: () => (
+      <EmsView snapshot={stream.snapshot} role={role} onMutated={() => void stream.refreshNow()} />
     ),
     responders: () => <RespondersView role={role} />,
     audit: () => <AuditView snapshot={stream.snapshot} role={role} onMutated={stream.refreshNow} />,

@@ -93,6 +93,10 @@ test("coordinator console end-to-end flows, multi-role RBAC, DPPA §23 breach cl
   await expect(breachCard.getByText("PDPO directed no subject notice")).toBeVisible();
   await page.screenshot({ path: "test-results/03-tasks.png", fullPage: true });
 
+  await page.getByRole("link", { name: /^912/ }).click();
+  await expect(page.getByRole("heading", { name: "What 912 has answered" })).toBeVisible();
+  await expect(page.getByText(/This console is not connected to the 912 link/)).toBeVisible();
+
   await page.getByRole("link", { name: "Responders" }).click();
   await expect(page.getByRole("heading", { name: "Responder registry" })).toBeVisible();
 

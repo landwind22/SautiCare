@@ -216,6 +216,8 @@ func snapshotForRole(base *v1.BoardSnapshot, role oidc.Role) *v1.BoardSnapshot {
 		filtered = &v1.TaskCounts{
 			UnackedEscalations:     tc.GetUnackedEscalations(),
 			LocationCallbacks:      tc.GetLocationCallbacks(),
+			DeskUnanswered:         tc.GetDeskUnanswered(),
+			DeskWaiting:            tc.GetDeskWaiting(),
 			ExpiringCertifications: tc.GetExpiringCertifications(),
 		}
 		if Authorize(role, sautiv1connect.ConsoleServiceListFollowUpsProcedure) {

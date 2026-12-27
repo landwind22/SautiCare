@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +30,7 @@ import (
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/dsr"
+	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/financing"
 	"sautihealth.com/sauti/internal/followup"
 	"sautihealth.com/sauti/internal/incident"
@@ -36,6 +38,7 @@ import (
 	v1 "sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1"
 	"sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1/sautiv1connect"
 	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/oidc"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
@@ -56,6 +59,9 @@ type fakeReporting struct {
 func (f fakeReporting) ReportingFacts(_ context.Context, _, _ time.Time) ([]reporting.IncidentRecord, []reporting.ControlEvent, error) {
 	return f.recs, nil, nil
 }
+
+// emsAt is when the 912 desk was given up on in the fixture.
+var emsAt = time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
 
 type fakeStore struct {
 	mu            sync.Mutex
@@ -102,11 +108,14 @@ func (f *fakeStore) ConsoleBoardSnapshot(_ context.Context, _ bool, _ int) (opst
 			DSRsOpen:          3,
 			DSRsOverdue:       1,
 			BreachesOpen:      4,
+			DeskUnanswered:    1,
+			DeskWaiting:       2,
 		},
 		ActiveIncidents: 1,
 		Incidents: []opstore.ConsoleIncident{{
 			ID: f.incID, Reference: f.ref, Channel: "ussd_at", State: incident.StateDispatching,
 			Severity: incident.SevRed, Category: "obstetric", Ward: "w01", Flags: []string{"needs_location_callback"}, T1: time.Now().UTC(),
+			EMS: &opstore.ConsoleEMS{DeskCalls: 3, DeskUnansweredAt: &emsAt, DeskCallsStopped: true},
 		}},
 	}, nil
 }
@@ -437,6 +446,10 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 		obsSnap.GetSnapshot().GetTaskCounts().GetDsrsOpen() != 0 ||
 		obsSnap.GetSnapshot().GetTaskCounts().GetBreachesOpen() != 0 {
 		t.Fatalf("readonly_observer leaked unauthorized task counts: %+v", obsSnap.GetSnapshot().GetTaskCounts())
+	}
+	if c, e := obsSnap.GetSnapshot().GetTaskCounts(), obsSnap.GetSnapshot().GetIncidents()[0].GetEms(); c.GetDeskUnanswered() != 1 || c.GetDeskWaiting() != 2 ||
+		e.GetDeskCalls() != 3 || !e.GetDeskUnansweredAt().AsTime().Equal(emsAt) || !e.GetDeskCallsStopped() || e.DeskConfirmedAt != nil || e.AmbulanceAskedAt != nil {
+		t.Fatalf("calls to 912: counts %+v, incident %+v", c, e)
 	}
 	if _, err := obsClient.GetMoHReport(context.Background(), &v1.GetMoHReportRequest{FiscalYear: "FY2026/27"}); err == nil {
 		t.Fatal("readonly_observer must not read MoH study reports")
@@ -1330,5 +1343,99 @@ func TestSessionReportsOIDCAvailability(t *testing.T) {
 	}
 	if loginBody["oidc"] != false {
 		t.Fatalf("dev-login oidc = %v, want false", loginBody["oidc"])
+	}
+}
+
+type fakeEMS struct {
+	a      emshttp.Answers
+	readAt time.Time
+	err    error
+}
+
+func (f *fakeEMS) Answers(context.Context) (emshttp.Answers, time.Time, error) {
+	return f.a, f.readAt, f.err
+}
+
+// What the console may say about 912 depends on whether the answers are current,
+// old, never read, or not connected at all (ADR-0064).
+func TestTheConsoleSaysHowFar912sAnswersCanBeTrusted(t *testing.T) {
+	at, arrival, request := emsAt, emsAt.Add(9*time.Minute), uuid.NewV7()
+	say := func(m emslink.Message) emslink.Message { m.OccurredAt = at; return m }
+	src := &fakeEMS{readAt: at.Add(time.Minute), a: emshttp.Answers{KeptSince: at, FeedReadAt: at, LastContact: &at, Withheld: 2, MoreIncidents: 4, Incidents: []emslink.Thread{
+		{Reference: "483-920-1756", RequestID: &request, RequestedAt: &at, Received: true, Answered: true, MoreUnits: 3, Answers: []emslink.Message{
+			say(emslink.Message{Acknowledgement: &emslink.Acknowledgement{PartnerIncidentID: "TEST-7"}}),
+			say(emslink.Message{Ambulance: &emslink.Ambulance{RequestID: &request, Status: "dispatched", Unit: "unit-4", ExpectedArrivalAt: &arrival}}),
+			say(emslink.Message{Ambulance: &emslink.Ambulance{Status: "at_facility", Unit: "unit-5", FacilityID: "hc_test_1"}}),
+		}}, {Reference: "483-920-1757"}}}}
+	var logged strings.Builder
+	s := NewService(ServerConfig{Store: newFakeStore(), EMS: src, DeskCallsOn: true, Logger: slog.New(slog.NewTextHandler(&logged, nil))})
+	defer s.Close()
+	get := func(s *Service) *v1.GetEMSLinkResponse {
+		t.Helper()
+		out, err := s.GetEMSLink(context.Background(), &v1.GetEMSLinkRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got := get(s)
+	if !got.GetDeskCallsOn() || !got.GetConfigured() || !got.GetReachable() || !got.GetReadAt().AsTime().Equal(src.readAt) || !got.GetKeptSince().AsTime().Equal(at) ||
+		!got.GetLastContactAt().AsTime().Equal(at) || !got.GetFeedReadAt().AsTime().Equal(at) || got.GetWithheld() != 2 || got.GetMoreIncidents() != 4 || len(got.GetIncidents()) != 2 {
+		t.Fatalf("current: %+v", got)
+	}
+	x := got.GetIncidents()[0]
+	if x.GetReference() != "483-920-1756" || x.GetRequestId() != request.String() || !x.GetRequestedAt().AsTime().Equal(at) || !x.GetReceived() || got.GetIncidents()[1].GetReceived() || !x.GetAnswered() || got.GetIncidents()[1].GetAnswered() || x.GetMoreUnits() != 3 || len(x.GetAnswers()) != 3 {
+		t.Fatalf("the thread: %+v", x)
+	}
+	if a := x.GetAnswers()[0]; a.GetStatus() != "seen" || a.GetPartnerIncidentId() != "TEST-7" || !a.GetAt().AsTime().Equal(at) {
+		t.Errorf("seen: %+v", a)
+	}
+	if a := x.GetAnswers()[1]; a.GetStatus() != "dispatched" || a.GetUnit() != "unit-4" || a.GetRequestId() != request.String() || !a.GetExpectedArrivalAt().AsTime().Equal(arrival) {
+		t.Errorf("a unit on its way: %+v", a)
+	}
+	if a := x.GetAnswers()[2]; a.GetFacilityId() != "hc_test_1" || a.GetRequestId() != "" || a.ExpectedArrivalAt != nil {
+		t.Errorf("a unit at a facility: %+v", a)
+	}
+	if y := got.GetIncidents()[1]; y.GetRequestId() != "" || y.RequestedAt != nil || len(y.GetAnswers()) != 0 {
+		t.Errorf("an incident without an answer: %+v", y)
+	}
+
+	src.err = errors.New("ems-link is down")
+	for range 3 {
+		if got = get(s); got.GetReachable() || !got.GetConfigured() || !got.GetReadAt().AsTime().Equal(src.readAt) || len(got.GetIncidents()) != 2 {
+			t.Fatalf("lost: %+v, want the last answers, marked as old", got)
+		}
+	}
+	if n := strings.Count(logged.String(), "ems-link is down"); n != 1 {
+		t.Errorf("a lost link is logged %d times in three tries", n)
+	}
+	src.a, src.readAt = emshttp.Answers{}, time.Time{}
+	if got = get(s); !got.GetConfigured() || got.GetReachable() || got.ReadAt != nil || got.KeptSince != nil {
+		t.Errorf("never read: %+v", got)
+	}
+	src.err, src.a, src.readAt = nil, emshttp.Answers{KeptSince: at}, at
+	if got = get(s); !got.GetReachable() || got.LastContactAt != nil {
+		t.Errorf("912 has never been in contact: %+v", got)
+	}
+
+	off := NewService(ServerConfig{Store: newFakeStore()})
+	defer off.Close()
+	if got = get(off); got.GetConfigured() || got.GetReachable() || got.GetDeskCallsOn() || got.ReadAt != nil {
+		t.Errorf("no connection: %+v", got)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.GetEMSLink(gone, &v1.GetEMSLinkRequest{}); err == nil {
+		t.Error("a console that went away was answered")
+	}
+}
+
+// Whoever may open an incident may see what 912 said about it, and nobody else.
+func TestWhoMaySee912sAnswers(t *testing.T) {
+	for _, role := range []oidc.Role{oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver, "stranger", ""} {
+		if got, want := Authorize(role, sautiv1connect.ConsoleServiceGetEMSLinkProcedure), Authorize(role, sautiv1connect.ConsoleServiceGetIncidentProcedure); got != want {
+			t.Errorf("%q: %v, want %v as for an incident", role, got, want)
+		}
 	}
 }

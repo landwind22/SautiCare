@@ -14,6 +14,7 @@ service ConsoleService {
   rpc GetBoardSnapshot(GetBoardSnapshotRequest) returns (GetBoardSnapshotResponse);
   rpc WatchBoard(WatchBoardRequest) returns (stream WatchBoardResponse);
   rpc GetIncident(GetIncidentRequest) returns (GetIncidentResponse);
+  rpc GetEMSLink(GetEMSLinkRequest) returns (GetEMSLinkResponse);
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   rpc ListControlLog(ListControlLogRequest) returns (ListControlLogResponse);
   rpc ListRevealLog(ListRevealLogRequest) returns (ListRevealLogResponse);
@@ -154,6 +155,23 @@ message IncidentSummary {
   google.protobuf.Timestamp t6 = 26;
   google.protobuf.Timestamp t7 = 27;
   google.protobuf.Timestamp updated_at = 28;
+  // Absent when Sauti has recorded nothing about 912 on this incident.
+  EMSRecord ems = 29;
+}
+
+// EMSRecord is what Sauti itself has recorded about 912 (ADR-0063): the calls to
+// the 912 desk, and the responder's request for an ambulance.
+message EMSRecord {
+  int32 desk_calls = 1;
+  google.protobuf.Timestamp desk_last_call_at = 2;
+  google.protobuf.Timestamp desk_confirmed_at = 3;
+  // Nobody confirmed. With no calls, the ward's centre has no number.
+  google.protobuf.Timestamp desk_unanswered_at = 4;
+  // The request that stands. Absent when there is none.
+  google.protobuf.Timestamp ambulance_asked_at = 5;
+  // Sauti has stopped ringing without saying so: the next call is long overdue.
+  // The database judges it, so a wrong clock on a device changes nothing.
+  bool desk_calls_stopped = 6;
 }
 
 message EscalationItem {
@@ -176,6 +194,10 @@ message TaskCounts {
   int32 dsrs_overdue = 5;
   int32 breaches_open = 6;
   int32 expiring_certifications = 7;
+  // Active incidents that the 912 desk did not confirm, and those that it has
+  // been rung about without an outcome so far.
+  int32 desk_unanswered = 8;
+  int32 desk_waiting = 9;
 }
 
 message BoardSnapshot {
@@ -240,6 +262,62 @@ message IncidentDetail {
   repeated AlertView alerts = 3;
   repeated AssignmentView assignments = 4;
   repeated ForwardView forwards = 5;
+}
+
+message GetEMSLinkRequest {}
+
+// EMSAnswer is one message from the 912 centre. Its times are 912's own.
+message EMSAnswer {
+  // seen, accepted, declined, or the status of a unit.
+  string status = 1;
+  string unit = 2;
+  string request_id = 3;
+  google.protobuf.Timestamp at = 4;
+  google.protobuf.Timestamp expected_arrival_at = 5;
+  string facility_id = 6;
+  string partner_incident_id = 7;
+}
+
+// EMSIncident is one incident that Sauti has put in the feed for 912.
+message EMSIncident {
+  string reference = 1;
+  // The request that stands in the feed. Empty when there is none.
+  string request_id = 2;
+  google.protobuf.Timestamp requested_at = 3;
+  // The newest of each kind: seen, the answer to this request, and each unit's status.
+  repeated EMSAnswer answers = 4;
+  // Reports on units that are left out above. Those on this request stay longest.
+  int32 more_units = 5;
+  // Whether 912 has said anything about this request, also if no answer above shows it.
+  bool answered = 6;
+  // Whether 912 has this request. False when Sauti has published it, and 912 has
+  // not read it, not taken it, or refused it.
+  bool received = 7;
+}
+
+// GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.
+// Nothing in it is stored.
+message GetEMSLinkResponse {
+  // Whether Sauti is set to ring the 912 desk.
+  bool desk_calls_on = 1;
+  // False when this console is not connected to the link with 912.
+  bool configured = 2;
+  // False when the answers could not be read now. Those below are then old.
+  bool reachable = 3;
+  // Absent when they have never been read.
+  google.protobuf.Timestamp read_at = 4;
+  // Answers from before this moment are not kept.
+  google.protobuf.Timestamp kept_since = 5;
+  // When 912 last read the feed or answered. Absent if it has not yet.
+  google.protobuf.Timestamp last_contact_at = 6;
+  // When the incidents for 912 were last read from the store.
+  google.protobuf.Timestamp feed_read_at = 7;
+  // Incidents that could not be shared with 912 in full.
+  int32 withheld = 8;
+  // Only incidents that are not over, the first ones shared.
+  repeated EMSIncident incidents = 9;
+  // Open incidents that are left out above, because there are too many.
+  int32 more_incidents = 10;
 }
 
 message ListTasksRequest {}

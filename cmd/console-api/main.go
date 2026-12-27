@@ -17,6 +17,7 @@
 //	SAUTI_CONSOLE_ALLOWED_ORIGINS comma-separated CORS/CSRF allowed origins
 //	SAUTI_TRUSTED_PROXY_CIDRS   comma-separated trusted reverse-proxy CIDRs/IPs for X-Forwarded-For/Proto
 //	SAUTI_CONSOLE_TILE_ORIGIN   optional self-hosted tile/PMTiles origin for CSP connect-src
+//	SAUTI_EMS_ANSWERS_URL       optional loopback address of ems-link's /answers (dev/test only; ADR-0064)
 //	SAUTI_SESSION_IDLE_TIMEOUT  sliding idle session timeout (default 30m)
 //	SAUTI_STEP_UP_MAX_AGE       max auth_time age for RevealCallerPhone / SuspendDispatch (default 15m in OIDC mode, 0 in dev)
 //	SAUTI_OIDC_ISSUER           OIDC issuer URL (https required in production)
@@ -54,6 +55,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/consoleapi"
 	"sautihealth.com/sauti/internal/platform/devkeys"
 	"sautihealth.com/sauti/internal/platform/egress"
+	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
 	"sautihealth.com/sauti/internal/platform/logging"
@@ -90,6 +92,9 @@ func run(log *slog.Logger) error {
 	if senv == "production" {
 		if devAuthFlag {
 			return errors.New("console-api: SAUTI_CONSOLE_DEV_AUTH is forbidden in production")
+		}
+		if env.Default("SAUTI_EMS_ANSWERS_URL", "") != "" {
+			return errors.New("console-api: SAUTI_EMS_ANSWERS_URL is forbidden in production: the link with 912 is a draft")
 		}
 		if err := cfg.ProductionReady(); err != nil {
 			return err
@@ -262,6 +267,13 @@ func run(log *slog.Logger) error {
 		dpop.TrustForwardedProto = len(trustedProxies) > 0
 	}
 
+	var ems consoleapi.EMSSource
+	if address := env.Default("SAUTI_EMS_ANSWERS_URL", ""); address != "" {
+		if ems, err = emshttp.NewAnswersReader(address); err != nil {
+			return fmt.Errorf("console-api: SAUTI_EMS_ANSWERS_URL: %w", err)
+		}
+	}
+
 	reg := metrics.NewRegistry()
 	handler, err := consoleapi.NewHandler(consoleapi.ServerConfig{
 		Store:              store,
@@ -283,6 +295,8 @@ func run(log *slog.Logger) error {
 		HasCostRates:       hasRates,
 		SessionIdleTimeout: idleTimeout,
 		StepUpMaxAge:       stepUpMaxAge,
+		EMS:                ems,
+		DeskCallsOn:        cfg.Flags.EMSDeskNotify,
 	})
 	if err != nil {
 		return err

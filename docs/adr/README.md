@@ -61,6 +61,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0061](ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) | One design system for the coordinator console, held to WCAG 2.2 AA by tests | Accepted | 2026-12-26 |
 | [ADR-0062](ADR-0062-ems-link-contract-and-sandbox.md) | A draft contract for the link with 912, with a sandbox, a practice desk and no live connection | Accepted | 2026-12-26 |
 | [ADR-0063](ADR-0063-three-ways-to-work-with-912.md) | Three ways to work with 912: desk calls, messages from the event log, and the move of community users. Built and switched off | Accepted | 2026-12-27 |
+| [ADR-0064](ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) | Coordinators see what 912 has answered, read live and not stored, and the calls to its desk that nobody confirmed | Accepted | 2026-12-27 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).
 

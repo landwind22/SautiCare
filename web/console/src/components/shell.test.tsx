@@ -106,6 +106,19 @@ describe("Shell alerts", () => {
     expect(document.title).toBe("(2) Audit & Control · Sauti Dispatch");
   });
 
+  it("says on every page that the 912 desk did not confirm", async () => {
+    const region = () => container.querySelector("p[role=status].sr-only")?.textContent;
+    const tab = () => container.querySelector('a[href="#/ems"]')?.textContent;
+    await render(shell({}));
+    expect([region(), tab()]).toEqual(["", "912"]);
+    await render(shell({ taskCounts: { deskWaiting: 1 } }));
+    expect([region(), tab()]).toEqual(["", "9121"]);
+    await render(shell({ taskCounts: { deskWaiting: 1, deskUnanswered: 1 } }));
+    expect([region(), tab()]).toEqual(["912 did not confirm 1 incident.", "9122"]);
+    await render(shell({ taskCounts: { deskUnanswered: 2 } }));
+    expect(region()).toBe("912 did not confirm 2 incidents.");
+  });
+
   it("repeats over a drawer what the page behind it cannot show", async () => {
     HTMLDialogElement.prototype.showModal ??= () => {};
     HTMLDialogElement.prototype.close ??= () => {};
@@ -127,6 +140,10 @@ describe("Shell alerts", () => {
     await board({ control: { suspended: true, reason: "stopping rule" } });
     expect(text()).not.toContain("escalation");
     expect(text()).toContain("Dispatch is suspended: stopping rule");
+    const status = () => container.querySelector("dialog p[role=status]")?.textContent;
+    expect(status()).toBe("");
+    await board({ taskCounts: { deskUnanswered: 1 } });
+    expect(status()).toBe("912 did not confirm 1 incident.");
   });
 
   it("announces stale data once while the visible age keeps counting", async () => {

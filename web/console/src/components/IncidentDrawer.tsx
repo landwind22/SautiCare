@@ -8,6 +8,7 @@ import { consoleClient } from "../lib/client";
 import { formatEAT } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
+import { useEmsLink } from "../lib/useEmsLink";
 import { useFollowedQuery } from "../lib/useFollowedQuery";
 import { SETTLE_MS, useSettled } from "../lib/useSettled";
 import { SeverityBadge } from "../ui/Badge";
@@ -17,6 +18,7 @@ import { ConfirmButton, Dialog } from "../ui/Dialog";
 import { SelectField } from "../ui/Field";
 import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { QueryState } from "../ui/QueryState";
+import { DeskCalls, EmsAnswers, EmsLinkProblems } from "./EmsIncident";
 import { RevealDialog } from "./RevealDialog";
 
 /** How often to look again while the board cannot confirm what the drawer shows. */
@@ -85,6 +87,28 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-2 font-bold text-ink">{title}</h3>
       {children}
     </section>
+  );
+}
+
+/** What Sauti and 912 have told each other. Absent when there is nothing to tell. */
+function EmsSection({ incident }: { incident: IncidentSummary }) {
+  const { link } = useEmsLink();
+  const shared = link.threads.has(incident.reference);
+  const asked = incident.ems?.ambulanceAskedAt;
+  if (!incident.ems && !shared) return null;
+  return (
+    <Section title="912">
+      <div className="space-y-2 tabular-nums">
+        <DeskCalls incident={incident} />
+        {asked ? <p>The responder asked for an ambulance, {formatEAT(asked)}.</p> : null}
+        {asked || shared ? (
+          <>
+            <EmsLinkProblems link={link} />
+            <EmsAnswers incident={incident} link={link} />
+          </>
+        ) : null}
+      </div>
+    </Section>
   );
 }
 
@@ -189,7 +213,8 @@ export function IncidentDrawer({
   const inc = detail?.incident;
   const open = inc !== undefined && inc.state !== "closed" && inc.state !== "merged";
   const loadedVersion = inc?.version;
-  const liveVersion = incidents.find((i) => i.id === incidentId)?.version;
+  const live = incidents.find((i) => i.id === incidentId);
+  const liveVersion = live?.version;
 
   // The board is live and this detail is not. A closed or merged incident leaves the
   // board, and a long queue is cut short, so an open one that is not on it is in doubt.
@@ -325,6 +350,9 @@ export function IncidentDrawer({
               ]}
             />
 
+            {/* That Sauti stopped ringing is no event, so only the board brings it. */}
+            <EmsSection incident={live && live.version >= inc.version ? live : inc} />
+
             <Section title="Timestamps (T1–T7, EAT)">
               <Facts
                 items={[
@@ -415,6 +443,9 @@ export function IncidentDrawer({
                       {ev.logicVersion ? ` · ${ev.logicVersion}` : ""}
                       {ev.type === "incident.escalated"
                         ? ` · ${escalationSummary(ev.payloadJson)}`
+                        : ""}
+                      {ev.type === "incident.flagged"
+                        ? ` · ${labelFor(payloadText(ev.payloadJson, "flag"))}`
                         : ""}
                     </span>
                   </li>

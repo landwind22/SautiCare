@@ -1,8 +1,8 @@
 # Console wording for sign-off
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
 
-This page lists the words that a coordinator reads before an action that cannot be undone, and when the console, its connection or a session has a problem. Engineers wrote them. The people who run dispatch have not approved them.
+This page lists the words that a coordinator reads before an action that cannot be undone, when the console, its connection or a session has a problem, and about [912](#912). Engineers wrote them. The people who run dispatch have not approved them.
 
 Each line that starts with a bar is the exact text on the screen. Braces mark a value that the console fills in, such as `{reference}`. `web/console/src/ui/wording.test.ts` fails when a line here is no longer in the console, or when the console asks a question that this page does not list. An approval covers this page at one commit, so a later change to it needs a new approval.
 
@@ -157,6 +157,80 @@ A screen reader announces it once, without the age:
 > {action} was not confirmed.
 
 > It may or may not have been recorded. Refresh and check the record before you try again.
+
+## 912
+
+The section "912", the board and an open incident show these ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)). None tells the coordinator what to do, because it is not agreed who telephones 912.
+
+**A call to the 912 desk.** The last line is for a ward whose centre has no number.
+
+> Nobody has confirmed yet.
+
+> Nobody confirmed, and Sauti has stopped ringing.
+
+> Sauti rang nobody, because it has no number for the 912 centre of this ward.
+
+On the board the same incidents read:
+
+> 912 has not confirmed yet
+
+> 912 did not confirm
+
+> 912 was not rung
+
+A screen reader hears this on every page when Sauti has given up on a call:
+
+> 912 did not confirm {number of incidents}.
+
+**A request for an ambulance.**
+
+> No answer yet
+
+> No answer when last read
+
+> 912 has not been given this request.
+
+An answer to a request that was taken back ends with:
+
+> for an earlier request
+
+> 912 has not confirmed that it has seen this incident.
+
+> When last read, 912 had not confirmed that it had seen this incident.
+
+> An answer from before {time} would not show here.
+
+> And {number of more reports} on units, not shown here.
+
+When the page lists no incident, it says one of these. The second is for an old reading, and the third for a reading that is not complete.
+
+> Sauti has shared no incident on the board with 912.
+
+> When last read, Sauti had shared no incident on the board with 912.
+
+> The console cannot tell whether Sauti has shared an incident on the board with 912.
+
+**What the console cannot know.**
+
+> The console cannot tell what 912 has answered.
+
+> The 912 link does not answer, and nothing has been read from it. The console cannot tell what 912 has answered.
+
+> The 912 link has not been read since {time}. What 912 has answered since then is missing here.
+
+> Sauti has given 912 nothing new since {time}. 912 does not know of later incidents.
+
+> 912's system has not been in contact since {time}. It may not know of later incidents.
+
+> 912's system has not been in contact yet. It may not know of any incident.
+
+> Too many incidents are open to read them all. For {number} of them the console cannot tell what 912 has answered.
+
+**Switched off or not connected.**
+
+> Calls to the 912 desk are switched off. Sauti does not ring 912 about any incident.
+
+> This console is not connected to the 912 link, so it cannot show what 912 has answered.
 
 ## The chime
 

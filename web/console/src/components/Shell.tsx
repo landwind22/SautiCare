@@ -1,5 +1,6 @@
 import {
   Activity,
+  Ambulance,
   BarChart3,
   ClipboardCheck,
   Clock,
@@ -54,6 +55,7 @@ const STREAM_DOTS: Record<StreamStatus, string> = {
 const TAB_ICONS: Record<ConsoleTab, LucideIcon> = {
   board: Activity,
   tasks: ClipboardCheck,
+  ems: Ambulance,
   responders: Users,
   audit: ShieldCheck,
   ops: Gauge,
@@ -83,6 +85,10 @@ function tabBadges(
         (c?.locationCallbacks ?? 0) > 0 ||
         (c?.dsrsOverdue ?? 0) > 0 ||
         (c?.breachesOpen ?? 0) > 0,
+    },
+    ems: {
+      count: (c?.deskUnanswered ?? 0) + (c?.deskWaiting ?? 0),
+      urgent: (c?.deskUnanswered ?? 0) > 0,
     },
   };
 }
@@ -251,6 +257,8 @@ export function Shell({
   const shownTabRef = useRef(activeTab);
 
   const unacked = snapshot?.escalations.length ?? 0;
+  const unanswered = snapshot?.taskCounts?.deskUnanswered ?? 0;
+  const unansweredText = unanswered === 1 ? "1 incident" : `${unanswered} incidents`;
   const title = TAB_LABELS[activeTab];
   useEffect(() => {
     document.title = `${unacked > 0 ? `(${unacked}) ` : ""}${title} · Sauti Dispatch`;
@@ -281,8 +289,14 @@ export function Shell({
       {sessionBar}
     </>
   );
+  const deskStatus = (
+    <p role="status" className="sr-only">
+      {unanswered > 0 ? `912 did not confirm ${unansweredText}.` : ""}
+    </p>
+  );
   const allAlerts = (
     <div className="no-print">
+      {deskStatus}
       <div aria-live="assertive" aria-atomic="true">
         {waiting[0] ? (
           <p key={keyOf(waiting[0])} className={urgentBar}>
@@ -317,6 +331,8 @@ export function Shell({
         {/* A new key replaces the node, so the same words are announced again. */}
         {latest[0] ? <p key={keyOf(latest[0])}>{newEscalationText(latest)}</p> : null}
       </div>
+
+      {deskStatus}
 
       <div className="alert-bar no-print">{standingAlerts}</div>
 

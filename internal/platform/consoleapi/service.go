@@ -20,11 +20,13 @@ import (
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/dsr"
+	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/financing"
 	"sautihealth.com/sauti/internal/followup"
 	"sautihealth.com/sauti/internal/incident"
 	v1 "sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1"
 	"sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1/sautiv1connect"
+	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/oidc"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 	"sautihealth.com/sauti/internal/reporting"
@@ -95,6 +97,7 @@ type Service struct {
 	activeStreams atomic.Int64
 	hub           *boardHub
 	metrics       *consoleMetrics
+	emsDown       atomic.Bool // so that a lost link is logged once
 }
 
 // NewService constructs a Service with safe streaming defaults and a shared BoardHub.
@@ -221,6 +224,8 @@ func (s *Service) buildRawSnapshot(ctx context.Context, includeTerminal bool) (*
 		TaskCounts: &v1.TaskCounts{
 			UnackedEscalations:     toInt32(len(escalations)),
 			LocationCallbacks:      toInt32(snap.Counts.LocationCallbacks),
+			DeskUnanswered:         toInt32(snap.Counts.DeskUnanswered),
+			DeskWaiting:            toInt32(snap.Counts.DeskWaiting),
 			FollowUpsPending:       toInt32(snap.Counts.FollowUpsPending),
 			DsrsOpen:               toInt32(snap.Counts.DSRsOpen),
 			DsrsOverdue:            toInt32(snap.Counts.DSRsOverdue),
@@ -313,6 +318,55 @@ func (s *Service) GetIncident(ctx context.Context, req *v1.GetIncidentRequest) (
 			Forwards:    fwds,
 		},
 	}, nil
+}
+
+// EMSSource gives what 912 has answered, and when that was read. With an error
+// come the last known answers (emshttp.AnswersReader).
+type EMSSource interface {
+	Answers(ctx context.Context) (emshttp.Answers, time.Time, error)
+}
+
+// GetEMSLink passes on what 912 has answered (ADR-0064). Not reaching ems-link
+// is no error of this call: the coordinator must see that the answers are old.
+func (s *Service) GetEMSLink(ctx context.Context, _ *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error) {
+	out := &v1.GetEMSLinkResponse{DeskCallsOn: s.cfg.DeskCallsOn, Configured: s.cfg.EMS != nil}
+	if s.cfg.EMS == nil {
+		return out, nil
+	}
+	a, readAt, err := s.cfg.EMS.Answers(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.emsDown.Swap(err != nil) != (err != nil) && s.cfg.Logger != nil {
+		if err != nil {
+			s.cfg.Logger.ErrorContext(ctx, "912's answers cannot be read", "err", err)
+		} else {
+			s.cfg.Logger.InfoContext(ctx, "912's answers can be read again")
+		}
+	}
+	out.Reachable = err == nil
+	out.ReadAt, out.KeptSince, out.FeedReadAt = tsPB(readAt), tsPB(a.KeptSince), tsPB(a.FeedReadAt)
+	out.LastContactAt, out.Withheld, out.MoreIncidents = tsOptPB(a.LastContact), toInt32(a.Withheld), toInt32(a.MoreIncidents)
+	for _, x := range a.Incidents {
+		in := &v1.EMSIncident{Reference: string(x.Reference), RequestId: idStr(x.RequestID), RequestedAt: tsOptPB(x.RequestedAt), Received: x.Received, Answered: x.Answered, MoreUnits: toInt32(x.MoreUnits)}
+		for _, m := range x.Answers {
+			in.Answers = append(in.Answers, toEMSAnswerPB(m))
+		}
+		out.Incidents = append(out.Incidents, in)
+	}
+	return out, nil
+}
+
+func toEMSAnswerPB(m emslink.Message) *v1.EMSAnswer {
+	out := &v1.EMSAnswer{At: tsPB(m.OccurredAt)}
+	if m.Acknowledgement != nil {
+		out.Status, out.PartnerIncidentId = "seen", m.Acknowledgement.PartnerIncidentID
+	}
+	if u := m.Ambulance; u != nil {
+		out.Status, out.Unit, out.FacilityId = u.Status, u.Unit, u.FacilityID
+		out.RequestId, out.ExpectedArrivalAt = idStr(u.RequestID), tsOptPB(u.ExpectedArrivalAt)
+	}
+	return out
 }
 
 // ListTasks aggregates actionable coordinator/DPO queues, enforcing each
@@ -1178,6 +1232,10 @@ func toIncidentPB(in opstore.ConsoleIncident) *v1.IncidentSummary {
 		T6:              tsOptPB(in.T6),
 		T7:              tsOptPB(in.T7),
 		UpdatedAt:       tsPB(in.UpdatedAt),
+	}
+	if e := in.EMS; e != nil {
+		out.Ems = &v1.EMSRecord{DeskCalls: toInt32(e.DeskCalls), DeskLastCallAt: tsOptPB(e.DeskLastCallAt), DeskConfirmedAt: tsOptPB(e.DeskConfirmedAt),
+			DeskUnansweredAt: tsOptPB(e.DeskUnansweredAt), AmbulanceAskedAt: tsOptPB(e.AmbulanceAskedAt), DeskCallsStopped: e.DeskCallsStopped}
 	}
 	if in.ZoneCol != nil && in.ZoneRow != nil {
 		out.HasZone = true
