@@ -241,7 +241,7 @@ func run(log *slog.Logger) error {
 			// reach each other through Sauti's number; nothing is recorded.
 			if callerID != "" {
 				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store, Keys: ids,
-					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Log: log}); err != nil {
+					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Languages: cfg.Responder.Languages, Log: log}); err != nil {
 					return err
 				}
 			} else {
