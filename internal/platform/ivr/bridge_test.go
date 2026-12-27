@@ -1026,3 +1026,29 @@ func TestTheBridgeSpeaksTheCallersLanguage(t *testing.T) {
 		}
 	}
 }
+
+// A number with nothing to connect hears two languages. The second is not cut
+// off by the wait for the first.
+func TestTheBridgeWaitsForEveryLanguage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		b.c.Languages = []string{"en", "lg"}
+		dialIn(b, "in-1", callerNum)
+		asked := func() int {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return len(a.plays["in-1"])
+		}
+		n := asked()
+		time.Sleep(2*b.c.PromptMax + b.c.NoInput - time.Second)
+		synctest.Wait()
+		if asked() != n {
+			t.Fatal("asked again during the first hearing")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if asked() != n+1 {
+			t.Fatal("not asked again after it")
+		}
+	})
+}

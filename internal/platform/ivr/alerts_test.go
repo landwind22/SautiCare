@@ -78,7 +78,10 @@ func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
 	return nil
 }
 
-func (a *alertARI) Originate(_ context.Context, endpoint, _ string, args []string, _ time.Duration) (string, error) {
+func (a *alertARI) Originate(ctx context.Context, endpoint, _ string, args []string, _ time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err // as an HTTP request on an expired context
+	}
 	a.mu.Lock()
 	a.originated = append(a.originated, endpoint)
 	a.args = append(a.args, args)
@@ -155,6 +158,19 @@ func (a *alertARI) finish(t *testing.T, h interface{ Handle(context.Context, Eve
 	h.Handle(context.Background(), Event{Type: EventPlaybackFinished, ChannelID: ch, PlaybackID: pb})
 }
 
+// names copies the names of the prompts played and of those stopped.
+func (a *alertARI) names() (played, stopped []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.pbs), slices.Clone(a.stopped)
+}
+
+func (a *alertARI) set(f func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f()
+}
+
 // played copies the prompts played so far; timer goroutines append to them.
 func (a *alertARI) played() [][]string {
 	a.mu.Lock()
@@ -200,6 +216,7 @@ type alertStore struct {
 	outcome  string        // DeclineAlert's answer (default declined)
 	took     time.Duration // how long VoiceAttemptAnswered and AcceptAlert take
 	failSave error         // AcceptAlert and DeclineAlert fail (the store is down)
+	onClaim  func()        // runs when a call is claimed
 	hangSave bool          // AcceptAlert waits until its context ends (the store hangs)
 }
 
@@ -218,6 +235,9 @@ func (s *alertStore) BeginAttempt(_ context.Context, alert uuid.UUID, _, channel
 	}
 	if id, ok := s.claimed[alert]; ok {
 		return id, false, nil
+	}
+	if s.onClaim != nil {
+		s.onClaim()
 	}
 	id := uuid.NewV7()
 	s.claimed[alert] = id
@@ -793,7 +813,7 @@ func TestASlowDatabaseDoesNotCutTheWordsOfAnAlertCall(t *testing.T) {
 				st.alert.Settled, st.took, a.took = settled, slow, asterisk
 				began := time.Now()
 				ch := answer(t, c, a, st)
-				if n := len(a.played()); n != 1 || time.Since(began) > 4*time.Second || a.hangups(ch) != 0 {
+				if n := len(a.played()); n != 1 || len(a.answered) != 1 || time.Since(began) > 4*time.Second || a.hangups(ch) != 0 {
 					t.Fatalf("%d prompts and %d hang-ups after %s", n, a.hangups(ch), time.Since(began))
 				}
 				if settled != "" {
@@ -833,4 +853,24 @@ func TestALostAnswerToAnAlertPromptIsNotSaidTwice(t *testing.T) {
 			t.Fatalf("stopped %v of %v, accepted %d", a.stopped, a.pbs, st.accepted)
 		}
 	})
+}
+
+// The term ends just after a call was claimed. It is the only call about that
+// alert, or to that health centre, so it is placed all the same.
+func TestAClaimedCallIsPlacedWhenTheTermEnds(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	term, end := context.WithCancel(t.Context())
+	st.onClaim = end
+	if _, err := c.RunOnce(term); err != nil || len(a.originated) != 1 {
+		t.Fatalf("alert: placed %v (%v)", a.originated, err)
+	}
+	fa, fs := &alertARI{}, &forwardStore{claimed: map[string]bool{}, due: []dispatch.ForwardCall{{IncidentID: uuid.NewV7(), FacilityID: gazetteer(t).Facilities[0].ID}}}
+	fc, err := NewForwardCalls(ForwardCallsConfig{ARI: fa, Store: fs, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term, fs.onClaim = context.WithCancel(t.Context())
+	if _, err := fc.RunOnce(term); err != nil || len(fa.originated) != 1 {
+		t.Fatalf("health centre: placed %v (%v)", fa.originated, err)
+	}
 }

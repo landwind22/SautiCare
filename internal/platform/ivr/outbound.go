@@ -308,7 +308,9 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 		attempt := claim.id
 		n++
-		ref, cerr := bounded(ctx, originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
+		// The one call is claimed: it is placed also when the term has just ended.
+		// The next leader hears its answer.
+		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"

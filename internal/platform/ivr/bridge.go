@@ -310,7 +310,7 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 // incidents).
 func (b *Bridge) proceed(ctx context.Context, st *bridgeCall, targets []dispatch.BridgeTarget, by string) {
 	st.targets, st.by, st.tries = targets, by, 0
-	if by == dispatch.BridgeByCaller && slices.Contains(b.c.Languages, targets[0].Language) {
+	if slices.Contains(b.c.Languages, targets[0].Language) { // a responder's own targets have none
 		st.lang = targets[0].Language // the newest of their reports with a helper
 	}
 	switch {
