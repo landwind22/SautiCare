@@ -37,6 +37,22 @@ type fakeStore struct {
 	recorded     []field.Status
 	exceptions   []string
 	tool2        []string
+	needed, over bool
+	ambulance    map[string]bool // by idempotency key
+}
+
+func (f *fakeStore) AmbulanceNeeded(context.Context, uuid.UUID) (bool, error) { return f.needed, nil }
+func (f *fakeStore) SetAmbulanceNeeded(_ context.Context, _ uuid.UUID, needed bool, idem string) (bool, error) {
+	if f.over {
+		return false, nil
+	}
+	if _, dup := f.ambulance[idem]; !dup {
+		if f.ambulance == nil {
+			f.ambulance = map[string]bool{}
+		}
+		f.ambulance[idem], f.needed = needed, needed
+	}
+	return true, nil
 }
 
 func (f *fakeStore) FieldStatuses(context.Context, uuid.UUID, uuid.UUID) ([]field.Status, error) {
@@ -392,5 +408,58 @@ func TestAssignedMenuNeverShowsACallerNumber(t *testing.T) {
 		if strings.Contains(strings.ToLower(top.Text), leak) {
 			t.Fatalf("menu leaked %q: %q", leak, top.Text)
 		}
+	}
+}
+
+// A responder on scene asks for an ambulance and may take it back. 912 decides,
+// and the screen says so. A network that repeats an answer changes nothing.
+func TestAResponderOnSceneAsksForAnAmbulance(t *testing.T) {
+	b, g := repoConfig(t)
+	f := &fakeStore{id: uuid.NewV7(), known: true, hasAlert: true,
+		alert: dispatch.ResponderAlert{AlertID: uuid.NewV7(), IncidentID: uuid.NewV7(), Role: responder.RoleVHT, Assigned: true, Outcome: dispatch.OutcomeAccepted,
+			Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed}}}
+	c := Config{Store: f, Keys: fakeKeys{}, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, ScreenLimit: 160, Tool2: b.Tool2}
+	off, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AskAmbulance = true
+	on, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc := dialIn(t, on, "early", "1*5"); f.needed || !sc.End {
+		t.Errorf("asked before arriving: %q", sc.Text)
+	}
+	f.recorded = []field.Status{field.Arrived}
+	if sc := dialIn(t, off, "off", "1*5"); f.needed || sc.End || strings.Contains(dialIn(t, off, "off", "1").Text, "Ask ambulance") {
+		t.Errorf("the flag is off: %q", sc.Text)
+	}
+	if sc := dialIn(t, on, "a", "1"); !strings.Contains(sc.Text, "\n5 Ask ambulance") || strings.Contains(sc.Text, "No ambulance") {
+		t.Errorf("menu: %q", sc.Text)
+	}
+	for range 2 { // the network repeats the callback
+		if sc := dialIn(t, on, "a", "1*5"); !sc.End || !f.needed || !strings.Contains(sc.Text, "912 decides") {
+			t.Errorf("asking: %q, needed %v", sc.Text, f.needed)
+		}
+	}
+	if sc := dialIn(t, on, "b", "1"); !strings.Contains(sc.Text, "\n6 No ambulance") || strings.Contains(sc.Text, "Ask ambulance") {
+		t.Errorf("menu after asking: %q", sc.Text)
+	}
+	if dialIn(t, on, "b", "1*6"); f.needed {
+		t.Error("not taken back")
+	}
+	f.over = true
+	if sc := dialIn(t, on, "c", "1*5"); sc.Text != b.Responder.Text("field_closed", "en") {
+		t.Errorf("an incident that is over: %q", sc.Text)
+	}
+	// 912 does not hear of yellow incidents, so nobody may think it was asked.
+	f.over, f.needed, f.alert.Facts.Severity = false, false, incident.SevYellow
+	if sc := dialIn(t, on, "d", "1*5"); f.needed || sc.End || strings.Contains(sc.Text, "Ask ambulance") {
+		t.Errorf("a yellow incident: %q, needed %v", sc.Text, f.needed)
+	}
+	c.Copy.Menu = map[string]config.Text{"ambulance_ask": {"en": " "}}
+	if _, err := New(c); err == nil || !strings.Contains(err.Error(), "ambulance_ask") {
+		t.Errorf("without the words: err = %v", err)
 	}
 }

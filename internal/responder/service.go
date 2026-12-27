@@ -71,11 +71,37 @@ type Registered struct{ ID uuid.UUID }
 // column) and stores the entry with a keyed phone hash for recognising the
 // responder's own calls and USSD sessions.
 func (s *Service) Register(ctx context.Context, c RegisterCmd) (Registered, error) {
-	if _, err := ParseRole(string(c.Role)); err != nil {
+	p, err := s.seal(ctx, c)
+	if err != nil {
 		return Registered{}, err
 	}
+	if err := s.store.RegisterResponder(ctx, p); err != nil {
+		return Registered{}, err
+	}
+	return Registered{ID: p.ID}, nil
+}
+
+// OnceStore registers a number that is not registered yet, in one step.
+type OnceStore interface {
+	RegisterResponderOnce(ctx context.Context, p RegisterParams, lookup []crypto.MAC) (bool, error)
+}
+
+// Move registers a community user without any gate open. It reports false when
+// the number is registered already, also by somebody else at the same moment.
+func (s *Service) Move(ctx context.Context, to OnceStore, u CommunityUser, lookup []crypto.MAC) (bool, error) {
+	p, err := s.seal(ctx, RegisterCmd{Role: u.Role, Name: u.Name, Phone: u.Phone, Ward: u.Ward, Stage: u.Stage})
+	if err != nil {
+		return false, err
+	}
+	return to.RegisterResponderOnce(ctx, p, lookup)
+}
+
+func (s *Service) seal(ctx context.Context, c RegisterCmd) (RegisterParams, error) {
+	if _, err := ParseRole(string(c.Role)); err != nil {
+		return RegisterParams{}, err
+	}
 	if c.Phone.IsZero() || c.Name.Reveal() == "" || c.Ward == "" || c.Stage == "" {
-		return Registered{}, errors.New("responder: name, phone, ward and stage are required")
+		return RegisterParams{}, errors.New("responder: name, phone, ward and stage are required")
 	}
 	id := uuid.NewV7()
 	aad := func(col string) crypto.AAD {
@@ -83,21 +109,17 @@ func (s *Service) Register(ctx context.Context, c RegisterCmd) (Registered, erro
 	}
 	name, err := s.sealer.SealText(ctx, []byte(c.Name.Reveal()), aad("name"))
 	if err != nil {
-		return Registered{}, fmt.Errorf("responder: seal name: %w", err)
+		return RegisterParams{}, fmt.Errorf("responder: seal name: %w", err)
 	}
 	phone, err := s.sealer.SealPhone(ctx, c.Phone, aad("phone"))
 	if err != nil {
-		return Registered{}, fmt.Errorf("responder: seal phone: %w", err)
+		return RegisterParams{}, fmt.Errorf("responder: seal phone: %w", err)
 	}
 	mac, err := s.sealer.PhoneMAC(ctx, c.Phone)
 	if err != nil {
-		return Registered{}, fmt.Errorf("responder: phone mac: %w", err)
+		return RegisterParams{}, fmt.Errorf("responder: phone mac: %w", err)
 	}
-	err = s.store.RegisterResponder(ctx, RegisterParams{ID: id, Role: c.Role, Name: name, Phone: phone, PhoneMAC: mac,
+	return RegisterParams{ID: id, Role: c.Role, Name: name, Phone: phone, PhoneMAC: mac,
 		Ward: c.Ward, Stage: c.Stage, ResearchConsent: c.ResearchConsent,
-		Gates: Gates{CertifiedAt: c.CertifiedAt, InsuredUntil: c.InsuredUntil, KitOK: c.KitOK, Status: StatusActive}})
-	if err != nil {
-		return Registered{}, err
-	}
-	return Registered{ID: id}, nil
+		Gates: Gates{CertifiedAt: c.CertifiedAt, InsuredUntil: c.InsuredUntil, KitOK: c.KitOK, Status: StatusActive}}, nil
 }

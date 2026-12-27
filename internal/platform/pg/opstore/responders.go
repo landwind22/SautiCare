@@ -120,3 +120,31 @@ func (s *Store) ResponderByPhone(ctx context.Context, macs []crypto.MAC) (uuid.U
 	}
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
+
+// PhoneRegistered reports whether any entry that is not retired has the number,
+// also when several do.
+func (s *Store) PhoneRegistered(ctx context.Context, macs []crypto.MAC) (bool, error) {
+	sums := make([][]byte, len(macs))
+	for i, m := range macs {
+		sums[i] = m.Sum
+	}
+	ids, err := s.q.ResponderByPhone(ctx, sums)
+	if err != nil {
+		return false, fmt.Errorf("opstore: phone registered: %w", err)
+	}
+	return len(ids) > 0, nil
+}
+
+// RegisterResponderOnce stores an entry with no gate open, unless an entry that
+// is not retired has the number. The database does both in one step. lookup
+// holds the hashes of the number under the current and the previous key.
+func (s *Store) RegisterResponderOnce(ctx context.Context, p responder.RegisterParams, lookup []crypto.MAC) (bool, error) {
+	sums := make([][]byte, len(lookup))
+	for i, m := range lookup {
+		sums[i] = m.Sum
+	}
+	ok, err := s.q.RegisterResponderOnce(ctx, opdb.RegisterResponderOnceParams{ID: pgID(p.ID), Role: string(p.Role),
+		NameCt: p.Name.Ciphertext, NameKeyID: p.Name.KeyID, PhoneCt: p.Phone.Ciphertext, PhoneKeyID: p.Phone.KeyID,
+		PhoneMac: p.PhoneMAC.Sum, PhoneMacKeyID: p.PhoneMAC.KeyID, Ward: p.Ward, Stage: p.Stage, Lookup: sums})
+	return ok, mapErr(err)
+}

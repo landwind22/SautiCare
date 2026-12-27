@@ -41,7 +41,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_TEST_PG_DSN` | tests, `sautictl demo m0` | superuser URL of a shared PostgreSQL 18 test server; unset → each test process starts a private embedded PostgreSQL with random credentials | — |
 | `SAUTI_TEST_ROLE_PASSWORD` | tests | role password on a shared test server; **required with `SAUTI_TEST_PG_DSN`**, because every test process shares the roles (CI derives it from the run ID) | — |
 | `SAUTI_OP_SESSION_DSN` | console-api (`op_session`) | operational store DSN for dedicated session and HA OIDC pending-auth role (`0046`) | — (required for `console-api`) |
-| `SAUTI_OP_READONLY_DSN` | console-api | optional `op_readonly` DSN enabling MoH SP II and UGX financing reports | — |
+| `SAUTI_OP_READONLY_DSN` | console-api; ems-link `serve` | optional `op_readonly` DSN enabling MoH SP II and UGX financing reports; required by `ems-link serve`, which only reads ([ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md)) | — |
 | `SAUTI_CONSOLE_WEB_DIR` | console-api | optional built SPA directory (`web/console/dist`) served alongside the API | — |
 | `SAUTI_CONSOLE_API_URL` | Vite dev server (`web/console`) | origin the SPA proxies `/auth`, `/api` and Connect RPC to; override when console-api is not on `:8081` | `http://127.0.0.1:8081` |
 | `SAUTI_CONSOLE_DEV_AUTH` | console-api | `true` enables `/auth/dev-login` in `dev`/`test` only (refused in `production`) | `false` |

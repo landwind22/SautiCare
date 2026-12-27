@@ -66,6 +66,7 @@ func (s Sample) Events() ([]incident.Event, error) {
 		{53 * time.Second, incident.EvAlertIssued, system, fields{"alert": alert, "responder": person, "role": "transporter", "ring": 1, "wave": 1}},
 		{2 * time.Minute, incident.EvAccepted, system, fields{"alert": alert, "responder": person, "role": "transporter"}},
 		{9 * time.Minute, incident.EvArrived, system, fields{"role": "transporter", "responder": person}},
+		{SampleAsk, incident.EvFlagged, system, fields{"flag": incident.FlagAmbulanceNeeded}},
 		{15 * time.Minute, incident.EvDeparted, system, fields{"role": "transporter", "responder": person}},
 		{27 * time.Minute, incident.EvAtFacility, system, fields{"facility": s.Places.Facilities[0].ID, "role": "transporter", "responder": person}},
 		{SampleEnd, incident.EvClosed, system, fields{}},
@@ -73,6 +74,7 @@ func (s Sample) Events() ([]incident.Event, error) {
 	if s.MergeInto != uuid.Nil() {
 		steps = append(steps, step{SampleT2 + 10*time.Second, incident.EvMerged, system, fields{"into": s.MergeInto.String()}},
 			step{SampleT2 + 130*time.Second, incident.EvUnmerged, incident.ActorStaff, fields{"from": s.MergeInto.String()}})
+		rest = slices.Insert(rest, 4, step{SampleAsk + 2*time.Minute, incident.EvFlagged, system, fields{"flag": incident.FlagAmbulanceNotNeeded}})
 		for i := range rest {
 			rest[i].after += 3 * time.Minute
 		}
@@ -93,9 +95,11 @@ func (s Sample) Events() ([]incident.Event, error) {
 	return out, nil
 }
 
-// The moments of a sample at which it is first shared and at which it ends.
+// The moments of a sample at which it is first shared, at which the responder
+// asks for an ambulance, and at which it ends.
 const (
 	SampleT2  = 52 * time.Second
+	SampleAsk = 10 * time.Minute
 	SampleEnd = 40 * time.Minute
 )
 

@@ -22,6 +22,12 @@ import (
 type Journal struct {
 	// Now is the clock. The default is time.Now.
 	Now func() time.Time
+	// ReadAt is when the records behind this feed were last read. The default is
+	// now, for a journal that is itself the record.
+	ReadAt func() time.Time
+	// Withheld counts the incidents that this feed could not give in full. The
+	// default is none.
+	Withheld func() int
 
 	mu       sync.RWMutex
 	seal     cipher.Block // makes the cursors
@@ -44,6 +50,21 @@ func (j *Journal) now() time.Time {
 		return j.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (j *Journal) readAt() time.Time {
+	if j.ReadAt != nil {
+		return j.ReadAt().UTC()
+	}
+	return j.now()
+}
+
+// Served reports whether a unit has taken the patient of a request to a
+// facility. Then there is nothing left to take back.
+func (j *Journal) Served(request uuid.UUID) bool {
+	return slices.ContainsFunc(j.Received(), func(m Message) bool {
+		return m.Ambulance != nil && m.Ambulance.RequestID != nil && *m.Ambulance.RequestID == request && m.Ambulance.Status == "at_facility"
+	})
 }
 
 // ready prepares an empty journal. The caller holds the lock for writing.
@@ -141,7 +162,10 @@ func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int
 			return Page{}, err
 		}
 	}
-	page := Page{Messages: []Message{}, AsOf: j.now()}
+	page := Page{Messages: []Message{}, AsOf: j.readAt()}
+	if j.Withheld != nil && slices.Contains(scope.Types, IncidentUpdated) { // it is no matter of a facility
+		page.Withheld = j.Withheld()
+	}
 	for ; pos < len(j.out) && len(page.Messages) < limit; pos++ {
 		if j.visible(scope, j.out[pos]) {
 			page.Messages = append(page.Messages, j.out[pos])

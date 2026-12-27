@@ -23,6 +23,7 @@ import (
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/field"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
@@ -43,6 +44,10 @@ type Store interface {
 	RecordFieldException(ctx context.Context, incidentID, responderID uuid.UUID, kind, idem string) (string, error)
 	RecordPendingTool2(ctx context.Context, incidentID, responderID uuid.UUID, code, idem string) (string, error)
 	FlagImplausibleArrival(ctx context.Context, incidentID, responderID uuid.UUID, minSeconds int) (bool, error)
+	// AmbulanceNeeded is the last word of the responders. SetAmbulanceNeeded
+	// reports false for an incident that is over.
+	AmbulanceNeeded(ctx context.Context, incidentID uuid.UUID) (bool, error)
+	SetAmbulanceNeeded(ctx context.Context, incidentID uuid.UUID, needed bool, idem string) (bool, error)
 }
 
 // Keys computes the lookup hashes of a number (crypto.Identifiers).
@@ -66,6 +71,9 @@ type Config struct {
 	MinPerZone time.Duration
 	// Tool2 is pending codes only. Labels stay PENDING-TOOL2.
 	Tool2 config.Tool2
+	// AskAmbulance lets a responder who has arrived ask for an ambulance
+	// (ems_ambulance_request; ADR-0063).
+	AskAmbulance bool
 }
 
 // Service runs the responder menu.
@@ -78,6 +86,13 @@ func New(c Config) (*Service, error) {
 	}
 	if c.Language == "" {
 		c.Language = "en"
+	}
+	if c.AskAmbulance {
+		for _, name := range []string{"ambulance_ask", "ambulance_cancel", "ambulance_asked", "ambulance_cancelled"} {
+			if strings.TrimSpace(c.Copy.Text(name, c.Language)) == "" {
+				return nil, fmt.Errorf("respond: ems_ambulance_request needs the menu text %s", name)
+			}
+		}
 	}
 	s := &Service{c: c}
 	return s, s.checkScreens()
@@ -174,6 +189,25 @@ func (s *Service) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake.
 					return end("field_order", nil)
 				}
 				at = atTool2
+			case "5", "6":
+				// Two keys and no switch: a network that sends the same
+				// answer twice must not take back what was just asked for.
+				if !s.mayAsk(alert) {
+					invalid = true
+					break
+				}
+				if !slices.Contains(recorded, field.Arrived) {
+					return end("field_order", nil)
+				}
+				name := map[bool]string{true: "ambulance_asked", false: "ambulance_cancelled"}[in == "5"]
+				ok, err := s.c.Store.SetAmbulanceNeeded(ctx, alert.IncidentID, in == "5", "ussd:"+fmt.Sprintf("%x", sessionKey(r))+":"+name)
+				if err != nil {
+					return intake.Screen{}, err
+				}
+				if !ok {
+					name = "field_closed"
+				}
+				return end(name, nil)
 			default:
 				invalid = true
 			}
@@ -221,11 +255,25 @@ func (s *Service) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake.
 		}
 		return intake.Screen{Text: s.availabilityScreen(until, on, invalid, lang)}, nil
 	case atField:
-		return intake.Screen{Text: s.fieldScreen(alert, recorded, invalid, lang)}, nil
+		offer := ""
+		if s.mayAsk(alert) {
+			asked, err := s.c.Store.AmbulanceNeeded(ctx, alert.IncidentID)
+			if err != nil {
+				return intake.Screen{}, err
+			}
+			offer = map[bool]string{false: "\n5 " + s.c.Copy.Text("ambulance_ask", lang), true: "\n6 " + s.c.Copy.Text("ambulance_cancel", lang)}[asked]
+		}
+		return intake.Screen{Text: s.fieldScreen(alert, recorded, offer, invalid, lang)}, nil
 	case atTool2:
 		return intake.Screen{Text: s.tool2Screen(invalid, lang)}, nil
 	}
 	return intake.Screen{Text: s.topScreen(alert, pending, assigned, recorded, invalid, lang)}, nil
+}
+
+// mayAsk reports whether the responder may ask for an ambulance. 912 hears only
+// of some severities, and a request about another would go nowhere.
+func (s *Service) mayAsk(a dispatch.ResponderAlert) bool {
+	return s.c.AskAmbulance && slices.Contains(incident.SharedWith912, a.Facts.Severity)
 }
 
 // sessionKey identifies a USSD session (provider and its session ID) without
@@ -333,7 +381,7 @@ func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, r
 	return b.String()
 }
 
-func (s *Service) fieldScreen(a dispatch.ResponderAlert, recorded []field.Status, invalid bool, lang string) string {
+func (s *Service) fieldScreen(a dispatch.ResponderAlert, recorded []field.Status, offer string, invalid bool, lang string) string {
 	head := s.c.Copy.Text("field", lang)
 	if invalid {
 		head = s.c.Copy.Text("invalid", lang)
@@ -346,6 +394,7 @@ func (s *Service) fieldScreen(a dispatch.ResponderAlert, recorded []field.Status
 	fmt.Fprintf(&b, "\n2 %s\n3 %s", s.c.Copy.Text("cannot_find", lang), s.c.Copy.Text("withdrew", lang))
 	if slices.Contains(recorded, field.Arrived) {
 		fmt.Fprintf(&b, "\n4 %s", s.c.Copy.Text("tool2", lang))
+		b.WriteString(offer)
 	}
 	return b.String()
 }
@@ -503,7 +552,13 @@ func (s *Service) checkScreens() error {
 				}
 				screens[fmt.Sprintf("top/%s/%v", kind, invalid)] = t
 			}
-			screens[fmt.Sprintf("field/%v", invalid)] = s.fieldScreen(dispatch.ResponderAlert{Role: responder.RoleTransporter}, []field.Status{field.Arrived}, invalid, lang)
+			for _, offer := range []string{"", "ambulance_ask", "ambulance_cancel"} {
+				t := ""
+				if offer != "" && s.c.AskAmbulance {
+					t = "\n5 " + s.c.Copy.Text(offer, lang)
+				}
+				screens[fmt.Sprintf("field/%s/%v", offer, invalid)] = s.fieldScreen(dispatch.ResponderAlert{Role: responder.RoleTransporter}, []field.Status{field.Arrived}, t, invalid, lang)
+			}
 			screens[fmt.Sprintf("tool2/%v", invalid)] = s.tool2Screen(invalid, lang)
 			for _, role := range responder.Roles() {
 				screens[fmt.Sprintf("reasons/%s/%v", role, invalid)] = s.reasonsScreen(role, invalid, lang)

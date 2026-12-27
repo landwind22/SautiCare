@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ type rig struct {
 	partners      map[string]emslink.Partner
 	server        TestCert
 	handover      uuid.UUID
+	places        location.File
 	ref           incident.Reference
 	incidentCount int
 }
@@ -55,6 +57,7 @@ func newRig(t *testing.T) *rig {
 	places := must[location.File](t)(location.ParseFile(raw))
 	events := must[[]incident.Event](t)(emslink.Sample{Places: places, Severity: incident.SevRed, Start: time.Now().Add(-time.Hour)}.Events())
 	ms := must[[]emslink.Message](t)(emslink.Builder{Share: []incident.Severity{incident.SevRed}, Places: func(string) (location.File, bool) { return places, true }}.Messages(events))
+	ms = slices.DeleteFunc(ms, func(m emslink.Message) bool { return m.Handover != nil }) // the rig has one of its own
 	r := &rig{t: t, ca: must[*TestCA](t)(NewTestCA()), journal: &emslink.Journal{}, ref: ms[0].Reference, incidentCount: len(ms)}
 	handover := emslink.Message{ID: uuid.NewV7(), SchemaVersion: emslink.SchemaVersion, Type: emslink.HandoverRecorded, Reference: r.ref, OccurredAt: time.Now(),
 		Handover: &emslink.Handover{FacilityID: places.Facilities[0].ID, Severity: incident.SevRed, Category: "obstetric", AgeBand: "age_18_59"}}
@@ -64,7 +67,8 @@ func newRig(t *testing.T) *rig {
 	}
 	r.desk, r.clinic = must[TestCert](t)(r.ca.Issue("desk")), must[TestCert](t)(r.ca.Issue("clinic"))
 	r.other = must[TestCert](t)(r.ca.Issue("other"))
-	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: places, Log: slog.New(slog.DiscardHandler)}
+	r.places = places
+	r.api = &Server{Feed: r.journal, Inbox: r.journal, Places: func() location.File { return places }, Log: slog.New(slog.DiscardHandler)}
 	r.partners = map[string]emslink.Partner{Pin(r.desk.TLS.Leaf): emslink.EMS912(), Pin(r.clinic.TLS.Leaf): emslink.Facility("clinic", places.Facilities[0].ID), Pin(r.other.TLS.Leaf): emslink.Facility("other", places.Facilities[1].ID)}
 	r.api.SetPartners(r.partners)
 	r.srv = httptest.NewUnstartedServer(r.api.Handler())
@@ -289,10 +293,10 @@ func TestAWrongPathIsAlsoAProblemInJSON(t *testing.T) {
 func TestReferenceDataHoldsNoTelephoneNumber(t *testing.T) {
 	r := newRig(t)
 	a := r.do(r.desk, "GET", "/reference-data", "", "")
-	if a.Status != 200 || !strings.Contains(a.raw, r.api.Places.Facilities[0].MFLCode) || !strings.Contains(a.raw, r.api.Places.Wards[0].ID) {
+	if a.Status != 200 || !strings.Contains(a.raw, r.places.Facilities[0].MFLCode) || !strings.Contains(a.raw, r.places.Wards[0].ID) {
 		t.Fatalf("%d %s", a.Status, a.raw)
 	}
-	for _, f := range r.api.Places.Facilities {
+	for _, f := range r.places.Facilities {
 		if f.Phone != "" && strings.Contains(a.raw, strings.TrimPrefix(f.Phone, "+")) {
 			t.Errorf("the answer carries the number of %s", f.ID)
 		}

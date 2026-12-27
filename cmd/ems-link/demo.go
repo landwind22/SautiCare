@@ -21,7 +21,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, "127.0.0.1:0", c, log)
+	l, err := start(ctx, practice(places, "127.0.0.1:0", c, log))
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 		}
 		return cl.Send(ctx, m)
 	}
-	ems, facility := emslink.EMS912(), emslink.Facility("facility-module", places.Facilities[0].ID)
+	ems, facility := emslink.EMS912(), emslink.Facility("facility-module", places.Facilities[0].ID, places.Facilities[len(places.Facilities)-1].ID)
 	seen, err := read(ems)
 	if err != nil {
 		return err

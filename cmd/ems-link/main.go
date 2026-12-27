@@ -2,8 +2,9 @@
 // call and dispatch centre (ADR-0062). `demo` walks one synthetic incident
 // through the contract. `sandbox` serves the contract on this computer, so that
 // a partner's developer can build against it. `desk` is a page on which staff
-// can practise the part of the 912 desk. The command reads no Sauti database,
-// contacts no other system, and refuses production.
+// can practise the part of the 912 desk. Those three read no database. `serve`
+// feeds the contract from the operational store of a development or test system,
+// read-only (ADR-0063). The command stays on this computer and refuses production.
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +39,8 @@ func main() {
 const usage = `usage:
   ems-link demo
   ems-link sandbox [-addr 127.0.0.1:7870] [-dir var/ems-sandbox] [-pace 10] [-every 2m]
-  ems-link desk    [-addr 127.0.0.1:7871] [-pace 10] [-every 0]`
+  ems-link desk    [-addr 127.0.0.1:7871] [-pace 10] [-every 0]
+  ems-link serve   [-addr 127.0.0.1:7870] [-dir var/ems-serve] [-facilities ID,ID] [-admin 127.0.0.1:7872] [-to URL -to-ca FILE -to-pin PIN]`
 
 // A second call merges into the emergency before it, so the next one must begin
 // before that one ends.
@@ -69,13 +72,20 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		addr, dir string
 		pace      float64
 		every     time.Duration
-	}{"demo": {}, "sandbox": {"127.0.0.1:7870", "var/ems-sandbox", sandboxPace, sandboxEvery}, "desk": {"127.0.0.1:7871", "", 10, 0}}
+	}{"demo": {}, "sandbox": {"127.0.0.1:7870", "var/ems-sandbox", sandboxPace, sandboxEvery}, "desk": {"127.0.0.1:7871", "", 10, 0},
+		"serve": {"127.0.0.1:7870", "var/ems-serve", 1, 0}}
 	d, known := defaults[args[0]]
 	fs := flag.NewFlagSet("ems-link", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	addr := fs.String("addr", d.addr, "loopback address")
 	dir := fs.String("dir", d.dir, "directory for the test certificates")
 	pace := fs.Float64("pace", d.pace, "how many times faster than in life")
+	admin := fs.String("admin", "127.0.0.1:7872", "loopback address for health, counters and answers")
+	facilities := fs.String("facilities", "", "the facilities whose handovers the facility system may read, by ID")
+	var to target
+	fs.StringVar(&to.url, "to", "", "a partner's own address, to send to as well")
+	fs.StringVar(&to.ca, "to-ca", "", "the authority of that partner's certificate, PEM")
+	fs.StringVar(&to.pin, "to-pin", "", "the SHA-256 of that partner's public key")
 	every := fs.Duration("every", d.every, "how often a new emergency begins; 0 for only the first")
 	if err := fs.Parse(args[1:]); !known || err != nil || fs.NArg() > 0 || (args[0] != "demo" && *pace <= 0) || *every < 0 {
 		return errors.New(usage)
@@ -85,6 +95,8 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		return sandbox(ctx, places, *addr, *dir, *pace, *every, out, log)
 	case "desk":
 		return deskPage(ctx, places, *addr, *pace, *every, out, log)
+	case "serve":
+		return serve(ctx, serveConfig{addr: *addr, admin: *admin, dir: *dir, facilities: strings.FieldsFunc(*facilities, func(c rune) bool { return c == ',' }), to: to}, out, log)
 	}
 	return demo(ctx, places, out, log)
 }
@@ -94,7 +106,7 @@ func sandbox(ctx context.Context, places location.File, addr, dir string, pace f
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, addr, certs, log)
+	l, err := start(ctx, practice(places, addr, certs, log))
 	if err != nil {
 		return err
 	}

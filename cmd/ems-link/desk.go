@@ -289,7 +289,7 @@ func deskPage(ctx context.Context, places location.File, addr string, pace float
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, "127.0.0.1:0", c, log)
+	l, err := start(ctx, practice(places, "127.0.0.1:0", c, log))
 	if err != nil {
 		return err
 	}

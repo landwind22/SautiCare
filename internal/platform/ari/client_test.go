@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -379,5 +381,31 @@ func TestAContinuedChannelLeavesTheApplication(t *testing.T) {
 	got, err := c.ListChannels(context.Background())
 	if err != nil || !reflect.DeepEqual(got, []Channel{{ID: "chan-9"}}) {
 		t.Fatalf("channels %+v %v", got, err)
+	}
+}
+
+// A call can have an ID that the caller chooses, so that a later process finds it.
+func TestOriginateAsNamesTheChannel(t *testing.T) {
+	answer := ""
+	var asked url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query()
+		_, _ = fmt.Fprintf(w, `{"id":%q}`, answer)
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, User: "u", Password: t.Name(), App: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer = "desk-1"
+	if err := c.OriginateAs(t.Context(), "desk-1", "PJSIP/1@t", "", []string{"x"}, time.Second); err != nil || asked.Get("channelId") != "desk-1" {
+		t.Errorf("err = %v, asked %v", err, asked)
+	}
+	answer = "other"
+	if err := c.OriginateAs(t.Context(), "desk-1", "PJSIP/1@t", "", nil, time.Second); err == nil {
+		t.Error("another channel was taken for the one that was asked for")
+	}
+	if err := c.OriginateAs(t.Context(), "a/b", "PJSIP/1@t", "", nil, time.Second); err == nil {
+		t.Error("an ID that would change the path was sent")
 	}
 }

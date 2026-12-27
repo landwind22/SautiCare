@@ -31,10 +31,16 @@ func (p *fakePartner) Send(_ context.Context, m Message) error {
 	return nil
 }
 
+// for912 is what 912 reads about one incident.
+func for912(t *testing.T) []Message {
+	t.Helper()
+	return slices.DeleteFunc(build(t, redOnly(t), sampleOf(t, incident.SevRed)), func(m Message) bool { return !incidentScope.sees(m) })
+}
+
 // two journals two incidents, with their messages interleaved.
 func two(t *testing.T) (j *Journal, a, b []Message) {
 	t.Helper()
-	a, b = build(t, redOnly(t), sampleOf(t, incident.SevRed)), build(t, redOnly(t), sampleOf(t, incident.SevRed))
+	a, b = for912(t), for912(t)
 	j = &Journal{}
 	for i := range a {
 		if err := j.Publish(a[i], b[i]); err != nil {
@@ -95,7 +101,7 @@ func TestALinkThatIsDownLosesNothingAndIsNotFlooded(t *testing.T) {
 	var all [][]Message
 	total := 0
 	for range 10 {
-		ms := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+		ms := for912(t)
 		if all, total = append(all, ms), total+len(ms); j.Publish(ms...) != nil {
 			t.Fatal("not published")
 		}
@@ -174,7 +180,7 @@ func TestFailingIncidentsDoNotStarveTheOthers(t *testing.T) {
 	j := &Journal{}
 	var bad []incident.Reference
 	for range linkDown {
-		ms := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+		ms := for912(t)
 		bad = append(bad, ms[0].Reference)
 		if err := j.Publish(ms...); err != nil {
 			t.Fatal(err)
@@ -190,7 +196,7 @@ func TestFailingIncidentsDoNotStarveTheOthers(t *testing.T) {
 	for range 3 {
 		_ = d.Round(t.Context())
 	}
-	next := build(t, redOnly(t), sampleOf(t, incident.SevRed))
+	next := for912(t)
 	if err := j.Publish(next...); err != nil {
 		t.Fatal(err)
 	}

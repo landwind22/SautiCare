@@ -36,6 +36,10 @@ var responderMenu = map[string][]string{
 	"field_saved": nil, "tool2": nil, "tool2_saved": nil, "field_closed": nil, "field_order": nil,
 }
 
+// optionalMenu are texts that only a flag needs (ems_ambulance_request). The
+// menu refuses to start without them when the flag is on.
+var optionalMenu = []string{"ambulance_ask", "ambulance_cancel", "ambulance_asked", "ambulance_cancelled"}
+
 // requiredPlaceholders must appear in every language of a menu text.
 var requiredPlaceholders = map[string][]string{"accepted": {"ref"}, "assigned": {"ref"}, "alert": {"ref"}, "available_until": {"until"}}
 
@@ -75,8 +79,18 @@ func (r Responder) Validate() error {
 		}
 	}
 	for name := range r.Menu {
-		if _, ok := responderMenu[name]; !ok {
+		if _, ok := responderMenu[name]; !ok && !slices.Contains(optionalMenu, name) {
 			bad("menu.%s: unknown text", name)
+		}
+	}
+	for _, name := range optionalMenu {
+		if _, set := r.Menu[name]; !set {
+			continue
+		}
+		for _, lang := range r.Languages {
+			if t := r.Menu[name][lang]; strings.TrimSpace(t) == "" || smsPlaceholder.MatchString(t) {
+				bad("menu.%s/%s must be a text without a placeholder", name, lang)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(mapKeys(responderMenu)) {

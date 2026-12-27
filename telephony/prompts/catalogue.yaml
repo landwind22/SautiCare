@@ -63,6 +63,9 @@ sounds:
     - sauti/en/danger-yes
     - sauti/en/decline-reasons-transporter
     - sauti/en/decline-reasons-vht
+    - sauti/en/ems-desk-confirmed
+    - sauti/en/ems-desk-intro
+    - sauti/en/ems-desk-options
     - sauti/en/escalation-acknowledged
     - sauti/en/escalation-intro
     - sauti/en/escalation-options
@@ -194,6 +197,9 @@ sounds:
     - sauti/lg/danger-yes
     - sauti/lg/decline-reasons-transporter
     - sauti/lg/decline-reasons-vht
+    - sauti/lg/ems-desk-confirmed
+    - sauti/lg/ems-desk-intro
+    - sauti/lg/ems-desk-options
     - sauti/lg/escalation-acknowledged
     - sauti/lg/escalation-intro
     - sauti/lg/escalation-options

@@ -29,7 +29,7 @@ See [the local development tutorial](docs/tutorials/local-development.md) for th
 
 | Path | Contents |
 |---|---|
-| `cmd/` | one binary per process: `intake-gw`, `dispatch-worker`, `outbox-relay`, `ivr-controller`, `console-api`, `sautictl`, `demo` (the MVP demo runner), lab `payments` / `pseudonymiser` / `retention-agent`, `ems-link` (sandbox and practice desk for the draft link with 912), and the DEV/TEST `asr-sidecar` / `asr-eval` harnesses |
+| `cmd/` | one binary per process: `intake-gw`, `dispatch-worker`, `outbox-relay`, `ivr-controller`, `console-api`, `sautictl`, `demo` (the MVP demo runner), lab `payments` / `pseudonymiser` / `retention-agent`, `ems-link` (sandbox, practice desk and read-only feed for the draft link with 912), and the DEV/TEST `asr-sidecar` / `asr-eval` harnesses |
 | `internal/` | bounded contexts (`incident`, `audit`, `crypto`, `config`, `intake`, `pii`) and adapters (`internal/platform/`) |
 | `db/` | forward-only, checksummed SQL migrations and sqlc queries for the five stores |
 | `config/` | versioned behavioural configuration; `config/gated/` is frozen during the study window |

@@ -1,0 +1,286 @@
+package ivr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/pg/opstore"
+)
+
+// deskARI is an exchange that also knows calls by the IDs that Sauti gave them.
+type deskARI struct {
+	alertARI
+	named  []string
+	exists map[string]bool
+	silent error // the exchange does not say
+}
+
+func (a *deskARI) OriginateAs(ctx context.Context, ch, endpoint, callerID string, args []string, ring time.Duration) error {
+	a.named = append(a.named, ch)
+	_, err := a.Originate(ctx, endpoint, callerID, args, ring)
+	return err
+}
+
+func (a *deskARI) ChannelExists(_ context.Context, ch string) (bool, error) {
+	return a.exists[ch], a.silent
+}
+
+// deskStore keeps one incident's flags as the database does.
+type deskStore struct {
+	id    uuid.UUID
+	ward  string
+	keys  map[string]string // idempotency key to flag
+	over  bool
+	broke error
+	ver   int64
+	// between runs after the due list was read, as another process would.
+	between func()
+}
+
+func (s *deskStore) count(flag string) (n int) {
+	for _, f := range s.keys {
+		if f == flag {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, int) ([]opstore.DeskCall, error) {
+	if s.over || s.count(incident.FlagDeskSeen)+s.count(incident.FlagDeskUnanswered) > 0 {
+		return nil, nil
+	}
+	due := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: s.count(incident.FlagDeskCalled)}}
+	if s.between != nil {
+		s.between()
+	}
+	return due, nil
+}
+
+func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
+	if s.broke != nil {
+		return false, s.broke
+	}
+	if s.over {
+		return false, incident.ErrIllegalTransition
+	}
+	if _, dup := s.keys[idem]; dup {
+		return false, nil
+	}
+	if version != 0 && version != s.ver {
+		return false, incident.ErrVersionConflict
+	}
+	s.ver++
+	s.keys[idem] = flag
+	return true, nil
+}
+
+func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
+	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: s.ward, Landmark: "w01_market"}, nil
+}
+
+func desk(t *testing.T, g location.File) (*DeskCalls, *deskARI, *deskStore) {
+	t.Helper()
+	a, st := &deskARI{}, &deskStore{id: uuid.NewV7(), ward: "w01", keys: map[string]string{}, ver: 8}
+	d, err := NewDeskCalls(DeskCallsConfig{ARI: a, Store: st, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, a, st
+}
+
+// TP1 and TP2: the ward's own centre is rung, hears what it needs to find the
+// place, and a person presses 1. Then it is not rung again.
+func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
+	g := gazetteer(t)
+	d, a, st := desk(t, g)
+	if n, err := d.RunOnce(t.Context()); err != nil || n != 1 {
+		t.Fatalf("%d calls, %v", n, err)
+	}
+	if want := "ems-desk-" + st.id.String() + "-1"; a.named[0] != want {
+		t.Errorf("the call is %q, want %q", a.named[0], want)
+	}
+	if a.originated[0] != "PJSIP/"+g.DispatchHubs[0].Phone+"@sauti-trunk" || !slices.Equal(a.args[0], []string{"ems-desk", st.id.String()}) {
+		t.Fatalf("rang %v with %v", a.originated, a.args)
+	}
+	out := Outbound{ARI: a, Desk: d}
+	out.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: a.args[0]})
+	want := []string{"sauti/en/ems-desk-intro", "sauti/digits/1", "sauti/digits/4", "sauti/en/alert-colour-red", "sauti/en/alert-category-trauma",
+		"sauti/en/ward-w01", "sauti/en/landmark-w01_market", "sauti/en/ems-desk-options"}
+	for _, s := range want {
+		if !slices.Contains(a.plays[0], s) {
+			t.Errorf("the desk does not hear %s: %v", s, a.plays[0])
+		}
+	}
+	out.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "7"})
+	out.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "3"})
+	if len(a.plays) != 2 || st.count(incident.FlagDeskSeen) != 0 {
+		t.Fatalf("after 7 and 3: %d plays, flags %v", len(a.plays), st.keys)
+	}
+	out.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "1"})
+	a.finish(t, d, "c")
+	if st.count(incident.FlagDeskSeen) != 1 || a.hangups("c") != 1 {
+		t.Errorf("flags %v, %d hang-ups", st.keys, a.hangups("c"))
+	}
+	if n, err := d.RunOnce(t.Context()); err != nil || n != 0 {
+		t.Errorf("rung again after the confirmation: %d, %v", n, err)
+	}
+}
+
+func TestADeskThatDoesNotConfirmIsRecordedAfterThreeCalls(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	for range 6 {
+		if _, err := d.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(a.originated) != DefaultDeskCalls || st.count(incident.FlagDeskUnanswered) != 1 {
+		t.Errorf("%d calls, flags %v", len(a.originated), st.keys)
+	}
+}
+
+func TestAWardWithoutACentreIsRecordedAndNobodyIsRung(t *testing.T) {
+	for name, change := range map[string]func(*location.File){
+		"no centre":       func(g *location.File) { g.Wards[0].DispatchHubID = "" },
+		"not active":      func(g *location.File) { g.DispatchHubs[0].Active = false },
+		"no usable phone": func(g *location.File) { g.DispatchHubs[0].Phone = "912" },
+	} {
+		g := gazetteer(t)
+		change(&g)
+		d, a, st := desk(t, g)
+		if _, err := d.RunOnce(t.Context()); err != nil || len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 1 {
+			t.Errorf("%s: rang %v, flags %v, err %v", name, a.originated, st.keys, err)
+		}
+	}
+}
+
+// The desk must not hear "confirmed" when nothing was recorded.
+func TestAConfirmationThatIsNotRecordedIsNotAcknowledged(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
+	st.broke = errors.New("database down")
+	d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "1"})
+	for _, p := range a.plays {
+		if slices.ContainsFunc(p, func(s string) bool { return strings.HasSuffix(s, "ems-desk-confirmed") }) {
+			t.Fatal("the desk heard a confirmation that was not recorded")
+		}
+	}
+	st.broke = nil
+	d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "1"})
+	if st.count(incident.FlagDeskSeen) != 1 {
+		t.Error("pressing again did not record it")
+	}
+}
+
+// The desk must not hear "confirmed" about an incident that Sauti has ended.
+func TestAConfirmationOfAnIncidentThatIsOverEndsTheCall(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
+	st.over = true
+	d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "1"})
+	if a.hangups("c") != 1 || slices.ContainsFunc(a.plays, func(p []string) bool { return slices.Contains(p, "sauti/en/ems-desk-confirmed") }) {
+		t.Errorf("%d hang-ups, plays %v", a.hangups("c"), a.plays)
+	}
+}
+
+// Somebody confirms between the reading of the list and the call.
+func TestNobodyIsRungWhoHasConfirmedMeanwhile(t *testing.T) {
+	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
+		d, a, st := desk(t, gazetteer(t))
+		for range before {
+			if _, err := d.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st.between = func() {
+			if _, err := st.FlagIncident(t.Context(), st.id, 0, incident.FlagDeskSeen, "ems-desk:seen"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, err := d.RunOnce(t.Context()); err != nil || n != 0 || len(a.originated) != before || st.count(incident.FlagDeskUnanswered) != 0 {
+			t.Errorf("%s: %d calls, flags %v, err %v", name, len(a.originated), st.keys, err)
+		}
+	}
+}
+
+// Two calls about one incident must never be open together, so a call has an end
+// that no key moves, and the next one waits for it.
+func TestACallEndsBeforeTheNextCanBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, a, st := desk(t, gazetteer(t))
+		d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
+		for range 8 { // the desk hears it again and again
+			time.Sleep(DefaultDeskTalk / 9)
+			d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "c", Digit: "3"})
+		}
+		time.Sleep(DefaultDeskTalk/9 + time.Second)
+		synctest.Wait()
+		if a.hangups("c") != 1 {
+			t.Errorf("%d hang-ups after the time limit", a.hangups("c"))
+		}
+	})
+	_, err := NewDeskCalls(DeskCallsConfig{ARI: &deskARI{}, Store: &deskStore{}, Dial: "{number}", Retry: 2 * time.Minute})
+	if err == nil {
+		t.Error("a second call was allowed while the first may still be open")
+	}
+}
+
+// A crash loses the timer, and a hang-up can fail. The next process finds the
+// earlier call at the exchange and ends it before it rings again or says that
+// nobody answered.
+func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
+	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
+		_, a, st := desk(t, gazetteer(t))
+		for n := range before {
+			st.keys[fmt.Sprintf("ems-desk:call:%d", n+1)] = incident.FlagDeskCalled // by a process that is gone
+		}
+		ch := fmt.Sprintf("ems-desk-%s-%d", st.id, before)
+		a.exists = map[string]bool{ch: true}
+		again, err := NewDeskCalls(DeskCallsConfig{ARI: a, Store: st, Dial: "{number}", Gazetteer: gazetteer(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		round := func() {
+			t.Helper()
+			if _, err := again.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.refuseHangup(ch, true)
+		round()
+		a.refuseHangup(ch, false)
+		round()
+		if len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 0 || a.hangups(ch) == 0 {
+			t.Errorf("%s: %d calls and flags %v while the earlier call is open", name, len(a.originated), st.keys)
+		}
+		a.exists[ch], a.silent = false, errors.New("503")
+		round()
+		if len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 0 {
+			t.Errorf("%s: %d calls and flags %v although the exchange did not say", name, len(a.originated), st.keys)
+		}
+		a.silent = nil
+		round()
+		if len(a.originated)+st.count(incident.FlagDeskUnanswered) != 1 {
+			t.Errorf("%s: %d calls, flags %v after it ended", name, len(a.originated), st.keys)
+		}
+	}
+}
+
+func TestTheEndOfATermHangsUp(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
+	d.HangUpAll(t.Context())
+	if a.hangups("c") != 1 || len(d.calls) != 0 {
+		t.Errorf("%d hang-ups, %d calls left", a.hangups("c"), len(d.calls))
+	}
+}

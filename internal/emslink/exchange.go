@@ -13,6 +13,9 @@ type Page struct {
 	Messages []Message `json:"messages"`
 	Next     string    `json:"next"`
 	AsOf     time.Time `json:"as_of"`
+	// Withheld counts the incidents whose latest state Sauti could not send.
+	// Without it, a partner would take a skipped update for a quiet feed.
+	Withheld int `json:"withheld"`
 }
 
 // Receipt says what became of a partner's message.

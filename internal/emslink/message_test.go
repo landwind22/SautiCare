@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const ackJSON = `{"message_id":"019b5a00-0000-7000-8000-000000000006","schema_version":"1.0-draft.2","type":"incident.acknowledged",` +
+const ackJSON = `{"message_id":"019b5a00-0000-7000-8000-000000000006","schema_version":"1.0-draft.3","type":"incident.acknowledged",` +
 	`"reference":"REF","occurred_at":"2026-12-01T06:01:30Z","acknowledgement":{"partner_incident_id":"TEST-0001"}}`
 
 func ack(t *testing.T, edit ...string) []byte {
@@ -44,7 +44,7 @@ func TestDecodeRefusesWhatTheContractDoesNotName(t *testing.T) {
 		"a wrong check digit":                 {"1234567894", "1234567890", "REF", "1234567890"},
 		"a Kenyan number without its plus":    {"TEST-0001", "254712345678"},
 		"a national identification number":    {"TEST-0001", "CM90012345678A"},
-		"another version":                     {"1.0-draft.2", "2.0"},
+		"another version":                     {"1.0-draft.3", "2.0"},
 		"an unknown type":                     {"incident.acknowledged", "incident.closed"},
 		"the body of another type":            {"incident.acknowledged", "handover.confirmed"},
 		"a second body beside the right one":  {`"acknowledgement"`, `"erasure":{"reason":"retention_end"},"acknowledgement"`},

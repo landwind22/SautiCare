@@ -120,8 +120,11 @@ func (s *Store) Snapshot(ctx context.Context) (location.File, error) {
 	if len(cur) == 0 {
 		return location.File{}, ErrNoGazetteer
 	}
-	v := cur[0].Version
-	f := location.File{Version: v, Status: cur[0].Status}
+	return s.gazetteer(ctx, cur[0].Version, cur[0].Status)
+}
+
+func (s *Store) gazetteer(ctx context.Context, v, status string) (location.File, error) {
+	f := location.File{Version: v, Status: status}
 	hubs, err := s.q.ListDispatchHubs(ctx, v)
 	if err != nil {
 		return location.File{}, err

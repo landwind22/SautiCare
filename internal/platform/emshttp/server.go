@@ -43,7 +43,7 @@ func Pin(c *x509.Certificate) string {
 type Server struct {
 	Feed    emslink.Feed
 	Inbox   emslink.Inbox
-	Places  location.File
+	Places  func() location.File // the gazetteer in force
 	Log     *slog.Logger
 	Metrics *Metrics // optional
 
@@ -237,11 +237,12 @@ type referenceData struct {
 // reference lists wards and facilities, so that both systems name a place the
 // same way. It leaves out telephone numbers, also those of institutions.
 func (s *Server) reference(w http.ResponseWriter, _ *http.Request, _ emslink.Partner) {
-	out := referenceData{Version: s.Places.Version, Status: s.Places.Status, Wards: []place{}, Facilities: []place{}}
-	for _, x := range s.Places.Wards {
+	places := s.Places()
+	out := referenceData{Version: places.Version, Status: places.Status, Wards: []place{}, Facilities: []place{}}
+	for _, x := range places.Wards {
 		out.Wards = append(out.Wards, place{ID: x.ID, Name: x.Name.EN, DHIS2OrgUnitID: x.DHIS2OrgUnitID, DispatchCentreID: x.DispatchHubID})
 	}
-	for _, x := range s.Places.Facilities {
+	for _, x := range places.Facilities {
 		out.Facilities = append(out.Facilities, place{ID: x.ID, Name: x.Name.EN, DHIS2OrgUnitID: x.DHIS2OrgUnitID, MFLCode: x.MFLCode, FacilityLevel: string(x.Level)})
 	}
 	write(w, http.StatusOK, "application/json", out)

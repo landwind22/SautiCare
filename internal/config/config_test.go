@@ -301,3 +301,14 @@ func TestLoadReadsDedupParameters(t *testing.T) {
 		}
 	}
 }
+
+// Nobody has agreed to the link with 912 yet (ADR-0063).
+func TestLinkWith912ShipsOff(t *testing.T) {
+	b, err := Load(os.DirFS("../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Flags.EMSDeskNotify || b.Flags.EMSAmbulanceRequest {
+		t.Errorf("flags = %+v, want the link with 912 off", b.Flags)
+	}
+}

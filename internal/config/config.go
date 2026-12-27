@@ -141,6 +141,12 @@ type Flags struct {
 	// matching MoH capabilities (CEmONC, NICU, Emergency Unit) before falling
 	// back to nearest zone distance (ADR-0047).
 	CapabilityAwareForwarding bool `yaml:"capability_aware_forwarding"`
+	// EMSDeskNotify: ring the ward's 912 dispatch centre about each red
+	// incident (ADR-0063, Option A).
+	EMSDeskNotify bool `yaml:"ems_desk_notify"`
+	// EMSAmbulanceRequest: the responder on scene can ask for an ambulance on
+	// the USSD menu (ADR-0063). 912 decides.
+	EMSAmbulanceRequest bool `yaml:"ems_ambulance_request"`
 }
 
 // Screens holds adapter-level caller copy, keyed by language ("en", "lg").
