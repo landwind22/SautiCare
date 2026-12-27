@@ -45,7 +45,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
    ```
 
    List them, oldest first, to hand to the coordinators: `SELECT incident_id, due_at, lease_until FROM op.dispatch_timers WHERE due_at < now() - interval '30 seconds' ORDER BY due_at;`. The metric `sauti_dispatch_oldest_overdue_seconds` also counts leased wakes.
-3. Is there a leader? As `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347004;`. On each host, `curl -s --max-time 5 127.0.0.1:9102/metrics | grep -E '^sauti_dispatch_(leader|overdue_read_ok)'` shows which instance believes it leads and whether its read works.
+3. The address of each instance is its `SAUTI_ADMIN_ADDR`; 9102 is the default. Is there a leader? As `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347004;`. On each host, `curl -s --max-time 5 127.0.0.1:9102/metrics | grep -E '^sauti_dispatch_(leader|overdue_read_ok)'` shows which instance believes it leads and whether its read works.
 4. Read the latest errors: `journalctl -u sauti-dispatch-worker@* --since -15min | grep -E 'dispatch pass failed|stopped'`.
 5. Startup refusals:
    - configuration or ranking order invalid (a stopping-rule rate must be a number strictly between 0 and 1);

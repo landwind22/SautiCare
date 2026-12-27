@@ -42,7 +42,7 @@ Also stopped: coordinator escalation calls, responder voice alerts (SMS still go
 
 ## Diagnosis
 1. Process: `systemctl status ivr-controller` (Quadlet unit, P0).
-2. Readiness: `curl -s --max-time 5 127.0.0.1:9101/readyz` names the failing check (`operational_db` or `ari_events`).
+2. Readiness, on the address that `SAUTI_ADMIN_ADDR` sets (9101 is the default): `curl -s --max-time 5 127.0.0.1:9101/readyz` names the failing check (`operational_db` or `ari_events`).
 3. ARI: `curl -s --max-time 5 -u sauti:<password> http://127.0.0.1:8088/ari/asterisk/info`, run on the Asterisk host. A 401 means the credential is out of sync with OpenBao.
 4. Dialplan: `asterisk -rx "dialplan show sauti-ivr-fallback"` shows the fallback; `asterisk -rx "dialplan show globals"` shows `SAUTI_COORDINATOR_DIAL` (it must not be the placeholder in production).
 5. Start-up refusals: a triage bundle, gazetteer or screen check failing is the same as for intake-gw (runbooks `triage-rule-error.md` and `gazetteer-update.md`).
