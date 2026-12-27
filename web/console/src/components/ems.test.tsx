@@ -9,7 +9,7 @@ import {
   BoardSnapshotSchema,
   GetEMSLinkResponseSchema,
   IncidentDetailSchema,
-  type IncidentSummarySchema,
+  IncidentSummarySchema,
 } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "../lib/activity";
 import type { ConsoleRole } from "../lib/auth";
@@ -96,13 +96,26 @@ it("lists the calls that nobody confirmed, those that Sauti has given up on firs
   });
   const rows = [...container.querySelectorAll("section li")].map((li) => li.textContent ?? "");
   expect(rows.map((r) => /ref-\d/.exec(r)?.[0]).slice(0, 3)).toEqual(["ref-2", "ref-4", "ref-1"]);
-  expect(text()).toContain("3 not confirmed");
+  expect(text()).toContain("4 not confirmed");
   expect(text()).toContain("Sauti rang 912 3 times, last 6m 0s ago. Nobody confirmed");
   expect(text()).toContain("Sauti rang 912 once, last 1m 0s ago. Nobody has confirmed yet.");
   expect(text()).toContain("it has no number for the 912 centre of this ward");
   // One is not on this board, and one was never rung about.
   expect(text()).toContain("1 more not listed here");
   expect(text()).toContain("Sauti has not rung 912 about 1 of the 5 red incidents");
+});
+
+it("does not say that all is confirmed when the board is cut short", async () => {
+  mocks.getEMSLink.mockResolvedValue(link());
+  const text = await show({
+    truncated: true,
+    incidents: [red(1, { deskCalls: 1, deskConfirmedAt: ago(MIN) })],
+    taskCounts: { deskUnanswered: 1 },
+  });
+  expect(text()).not.toContain("No call is waiting");
+  expect(text()).toContain("1 not confirmed");
+  expect(text()).toContain("1 not listed here, because the board is cut short.");
+  expect(container.querySelector("section")?.className).toContain("red");
 });
 
 it("says that calls are switched off, and never that all are confirmed", async () => {
@@ -114,7 +127,11 @@ it("says that calls are switched off, and never that all are confirmed", async (
   expect(text()).not.toContain("0 not confirmed");
 });
 
-const shared = { reference: "ref-1", requestId: "q" };
+const asking = { reference: "ref-1", requestId: "q" };
+let shared: typeof asking & { requestedAt: ReturnType<typeof ago> };
+beforeEach(() => {
+  shared = { ...asking, requestedAt: ago(5 * MIN) };
+});
 
 it("says no answer only when it can tell", async () => {
   const asked = red(1, { ambulanceAskedAt: ago(5 * MIN) });
@@ -153,7 +170,7 @@ it("shows what 912 decided and where its unit is, with an open request first", a
             { status: "dispatched", unit: "unit-4", requestId: "q", at: ago(2 * MIN) },
           ],
         },
-        { reference: "ref-2", requestId: "p" },
+        { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
       ],
     }),
   );
@@ -181,9 +198,32 @@ it("does not take a unit of an earlier request for an answer to the new one", as
   expect(text()).not.toContain("912 has not confirmed that it has seen this incident");
 });
 
+it("does not take the answer to a request that was taken back for one to the new request", async () => {
+  // The feed has stopped, so 912 does not know that the responder asked again.
+  mocks.getEMSLink.mockResolvedValue(
+    link({
+      feedReadAt: ago(4 * MIN),
+      incidents: [
+        { ...shared, answers: [{ status: "declined", requestId: "q", at: ago(4 * MIN) }] },
+        { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
+      ],
+    }),
+  );
+  const text = await show({
+    incidents: [red(2, { ambulanceAskedAt: ago(5 * MIN) }), red(1, { ambulanceAskedAt: ago(MIN) })],
+  });
+  expect(text()).toMatch(/Declined [^,]+, [^,]+, for an earlier request/);
+  // Nor does its colour say that it counts.
+  const badge = [...container.querySelectorAll("td span")].find(
+    (s) => s.textContent === "Declined",
+  );
+  expect(badge?.className).not.toMatch(/red|green/);
+  expect(text()).toContain("912 has not been given this request");
+});
+
 it("keeps asking by itself, without keeping an idle session alive", async () => {
   mocks.getEMSLink.mockResolvedValue(link());
-  await show({ incidents: [red(1, { ambulanceAskedAt: ago(MIN) })] });
+  await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
   expect(mocks.getEMSLink).toHaveBeenCalledTimes(1);
   mocks.getEMSLink.mockRejectedValue(new Error("gone"));
   await act(() => vi.advanceTimersByTimeAsync(5_100));
@@ -281,6 +321,32 @@ it("an open incident tells its own story with 912, and names each step in the ti
   expect(text()).toContain("The 912 desk confirmed");
   // It may be about another incident.
   expect(text()).not.toContain("could not share it");
+});
+
+it("an open incident hears from the board that Sauti has stopped ringing", async () => {
+  // No event says so, so the version stays and the drawer does not reload.
+  mocks.getEMSLink.mockResolvedValue(link());
+  const ems = { deskCalls: 1, deskLastCallAt: ago(6 * MIN) };
+  mocks.getIncident.mockResolvedValue({
+    detail: create(IncidentDetailSchema, { incident: { ...red(1, ems), version: 4n } }),
+  });
+  const drawer = (version: bigint) => (
+    <IncidentDrawer
+      incidentId="id-1"
+      role={ROLE}
+      incidents={[
+        create(IncidentSummarySchema, { ...red(1, { ...ems, deskCallsStopped: true }), version }),
+      ]}
+      onClose={() => {}}
+      onMutated={() => {}}
+    />
+  );
+  const text = await render(drawer(4n));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(text()).toContain("Nobody confirmed, and Sauti has stopped ringing.");
+  // A board that is behind does not overrule what was just loaded.
+  await render(drawer(3n));
+  expect(text()).toContain("Nobody has confirmed yet.");
 });
 
 it("an open incident does not claim to know nothing while it is still loading", async () => {

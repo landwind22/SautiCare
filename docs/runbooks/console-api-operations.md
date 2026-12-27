@@ -20,6 +20,8 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 - Reliability tab (`GET /api/v1/ops/snapshot`): observed console counters only. `readonly_observer` sees dispatch freshness, not study reports or security counters. No caller number appears in metrics or this snapshot.
 - Coordinators report stalled `WatchBoard` streams or inability to sign in via `/auth/login` or RFC 9470 step-up re-authentication prompts.
 - `503 session store unavailable` on `/auth/session` or any console call: `op_session` did not answer. Open consoles keep their session, show stale data and retry. Fix the database connection. The error does not end a session, but sessions still expire as usual, so staff whose session ran out during the fault sign in again. If the fault goes on, open consoles sign out by themselves, and nobody can sign in until it is fixed. That happens two to three minutes after the fixed end of a session, or about seven minutes after one idle period (`SAUTI_SESSION_IDLE_TIMEOUT`, 30 minutes by default) without an answer: five to notice the fault and two to be sure of it. If the server still answers some calls that staff make, each one starts the idle period again. A session check that gets through ends the countdown.
+- `912's answers cannot be read` in the log, once for each loss: `ems-link serve` does not answer at `SAUTI_EMS_ANSWERS_URL` (development systems only). The console shows the last answers and since when they are old. Dispatch, and calls to the 912 desk, do not depend on it. Start `ems-link serve` again. The answers from before are lost.
+- Section 912 says that Sauti has stopped ringing, and no `ems_desk_unanswered` event followed: `ivr-controller` stopped between two calls. Check that process.
 - Reporting tab displays `Reporting store is unavailable` (`SAUTI_OP_READONLY_DSN` unset or unreachable).
 
 ## Impact
@@ -52,4 +54,5 @@ Escalate persistent `op.reveal_log` failures, `SautiConsolePhoneRevealBurst`, su
 - [ADR-0060](../adr/ADR-0060-production-oidc-openbao-console-login.md)
 - [Production console OIDC login](console-production-oidc.md)
 - [OpenBao keys for console-api](openbao-console-keys.md)
+- [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)
 - [API reference](../reference/api.md)

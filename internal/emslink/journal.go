@@ -267,7 +267,7 @@ func (j *Journal) Received() []Message {
 }
 
 // Thread is one incident as the 912 centre has it: the request that stands, and
-// what 912 has said about the incident, in the order of arrival.
+// what 912 has said that still counts.
 type Thread struct {
 	Reference   incident.Reference `json:"reference"`
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
@@ -275,13 +275,40 @@ type Thread struct {
 	Answers     []Message          `json:"answers"`
 }
 
-// Threads lists the incidents that were shared and not erased, the first one first.
+// topic is what an answer is about: the incident, a request, or a unit.
+type topic struct {
+	kind    Type
+	request uuid.UUID
+	unit    string
+}
+
+func topicOf(m Message) topic {
+	t := topic{kind: m.Type}
+	if m.Ambulance == nil {
+		return t
+	}
+	if t.unit = m.Ambulance.Unit; t.unit == "" && m.Ambulance.RequestID != nil {
+		t.request = *m.Ambulance.RequestID
+	}
+	return t
+}
+
+// Threads lists the incidents that were shared and are neither over nor erased,
+// the first one first. Of several answers about the same thing only the newest
+// is there, by 912's own time, as the contract says. So the list grows with the
+// open incidents and their units, and not with all that was ever said.
 func (j *Journal) Threads() []Thread {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
+	over := map[incident.Reference]bool{}
+	for _, m := range j.out {
+		if m.Incident != nil {
+			over[m.Reference] = m.Incident.Status.Terminal() // a split opens it again
+		}
+	}
 	out, at := []Thread{}, map[incident.Reference]int{}
 	for _, m := range j.out {
-		if j.erased[m.Reference] {
+		if j.erased[m.Reference] || over[m.Reference] {
 			continue
 		}
 		i, ok := at[m.Reference]
@@ -297,9 +324,22 @@ func (j *Journal) Threads() []Thread {
 			out[i].RequestID, out[i].RequestedAt = nil, nil
 		}
 	}
+	type place struct {
+		thread int
+		topic
+	}
+	newest := map[place]int{}
 	for _, m := range j.order {
-		if i, ok := at[m.Reference]; ok && (m.Acknowledgement != nil || m.Ambulance != nil) {
+		i, ok := at[m.Reference]
+		if !ok || (m.Acknowledgement == nil && m.Ambulance == nil) {
+			continue
+		}
+		p := place{i, topicOf(m)}
+		if n, ok := newest[p]; !ok {
+			newest[p] = len(out[i].Answers)
 			out[i].Answers = append(out[i].Answers, m)
+		} else if !m.OccurredAt.Before(out[i].Answers[n].OccurredAt) {
+			out[i].Answers[n] = m
 		}
 	}
 	return out

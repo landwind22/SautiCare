@@ -3,6 +3,7 @@ package emslink
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -60,11 +61,69 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 		t.Errorf("answers %v", kinds)
 	}
 
+	// Of several answers about the same thing the newest counts, by 912's own time.
+	sayAt := func(after time.Duration, a Ambulance) {
+		t.Helper()
+		m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: first.Reference, OccurredAt: begin.Add(after), Ambulance: &a}
+		if _, err := j.Record(context.Background(), "912", EMS912().Reads, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sayAt(40*time.Minute, Ambulance{RequestID: second.RequestID, Status: "declined"})
+	sayAt(35*time.Minute, Ambulance{RequestID: second.RequestID, Status: "accepted"}) // it arrives late
+	sayAt(20*time.Minute, Ambulance{RequestID: first.RequestID, Status: "accepted"})
+	sayAt(41*time.Minute, Ambulance{RequestID: second.RequestID, Status: "standby", Unit: "u2"})
+	for i := range 200 {
+		sayAt(42*time.Minute+time.Duration(i)*time.Second, Ambulance{RequestID: second.RequestID, Status: "dispatched", Unit: "u1"})
+	}
+	sayAt(50*time.Minute, Ambulance{RequestID: second.RequestID, Status: "on_scene", Unit: "u1"})
+	var counts []string
+	for _, m := range j.Threads()[0].Answers {
+		if a := m.Ambulance; a != nil {
+			counts = append(counts, strings.TrimSpace(a.Unit+" "+a.Status))
+		}
+	}
+	if want := []string{"declined", "accepted", "u2 standby", "u1 on_scene"}; !slices.Equal(counts, want) {
+		t.Errorf("what counts is %q, want %q", counts, want)
+	}
+
 	erase := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: ErasureRequested, Reference: first.Reference, OccurredAt: begin.Add(time.Hour), Erasure: &Erasure{Reason: ErasureReasons[0]}}
 	if err := j.Publish(erase); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.Threads(); len(got) != 0 {
 		t.Errorf("an erased incident still shows: %+v", got)
+	}
+}
+
+// An incident that is over leaves the list, so that it cannot grow for ever. A
+// merged call that is split off again is open, and comes back.
+func TestThreadsHoldOnlyIncidentsThatAreOpen(t *testing.T) {
+	j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
+	record := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
+	open := build(t, redOnly(t), record)
+	if err := j.Publish(open...); err != nil {
+		t.Fatal(err)
+	}
+	last := open[len(open)-1]
+	for _, m := range slices.Backward(open) {
+		if m.Incident != nil {
+			last = m
+			break
+		}
+	}
+	for i, x := range []struct {
+		status incident.State
+		want   int
+	}{{incident.StateClosed, 0}, {last.Incident.Status, 1}} {
+		m, in := last, *last.Incident
+		in.Status, in.Revision = x.status, in.Revision+int64(i)+1
+		m.ID, m.Type, m.Incident = uuid.NewV7(), IncidentUpdated, &in
+		if err := j.Publish(m); err != nil {
+			t.Fatal(err)
+		}
+		if got := j.Threads(); len(got) != x.want {
+			t.Errorf("%s: %d threads, want %d", x.status, len(got), x.want)
+		}
 	}
 }

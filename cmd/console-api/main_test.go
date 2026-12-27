@@ -21,6 +21,7 @@ func TestRunRefusesDevAuthInProduction(t *testing.T) {
 func TestRunRefusesTheDraftLinkWith912InProduction(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "production")
 	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_CONSOLE_DEV_AUTH", "false")
 	t.Setenv("SAUTI_EMS_ANSWERS_URL", "http://127.0.0.1:7872/answers")
 	err := run(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err == nil || !strings.Contains(err.Error(), "SAUTI_EMS_ANSWERS_URL") {
@@ -32,6 +33,7 @@ func TestRunRefusesProductionWhileProtocolPending(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "production")
 	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
 	t.Setenv("SAUTI_CONSOLE_DEV_AUTH", "false")
+	t.Setenv("SAUTI_EMS_ANSWERS_URL", "")
 	t.Setenv("SAUTI_OIDC_ISSUER", "https://idp.example.ug/realms/sauti")
 	t.Setenv("SAUTI_OIDC_CLIENT_ID", "sauti-console")
 	t.Setenv("SAUTI_OIDC_CLIENT_SECRET", "not-a-real-secret")

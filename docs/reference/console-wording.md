@@ -190,6 +190,10 @@ A screen reader hears this on every page when Sauti has given up on a call:
 
 > 912 has not been given this request.
 
+An answer to a request that was taken back ends with:
+
+> for an earlier request
+
 > 912 has not confirmed that it has seen this incident.
 
 > When last read, 912 had not confirmed that it had seen this incident.

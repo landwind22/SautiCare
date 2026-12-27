@@ -1,8 +1,7 @@
-import type { IncidentSummary } from "../gen/sauti/v1/console_pb";
+import type { EMSAnswer, IncidentSummary } from "../gen/sauti/v1/console_pb";
 import { type DeskState, deskState, type EmsLink, readAnswers, requestDelivery } from "../lib/ems";
 import { formatEAT, tsToDate } from "../lib/format";
 import { labelFor } from "../lib/labels";
-import { useNow } from "../lib/useNow";
 import { Badge } from "../ui/Badge";
 import { Elapsed } from "../ui/Elapsed";
 import { Notice } from "../ui/Notice";
@@ -10,14 +9,13 @@ import { Notice } from "../ui/Notice";
 const DESK_BADGES: Partial<Record<DeskState, { tone: "red" | "yellow"; text: string }>> = {
   unanswered: { tone: "red", text: "912 did not confirm" },
   no_number: { tone: "red", text: "912 was not rung" },
-  stopped: { tone: "yellow", text: "912 has not confirmed yet" },
   waiting: { tone: "yellow", text: "912 has not confirmed yet" },
 };
 
 /** Marks an incident on the board. Without a record about 912 there is nothing to mark. */
 export function EmsBadges({ incident: { ems } }: { incident: IncidentSummary }) {
   if (!ems) return null;
-  const desk = DESK_BADGES[deskState(ems, 0)];
+  const desk = DESK_BADGES[deskState(ems)];
   return (
     <>
       {desk ? <Badge tone={desk.tone}>{desk.text}</Badge> : null}
@@ -28,7 +26,7 @@ export function EmsBadges({ incident: { ems } }: { incident: IncidentSummary }) 
 
 /** What came of the calls to the 912 desk. */
 export function DeskCalls({ incident: { ems } }: { incident: IncidentSummary }) {
-  const state = deskState(ems, useNow(1_000));
+  const state = deskState(ems);
   if (!ems || state === "not_rung") return null;
   if (state === "confirmed") {
     return <p>A person at the 912 desk confirmed, {formatEAT(ems.deskConfirmedAt)}.</p>;
@@ -56,24 +54,30 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
   }
   const thread = link.threads.get(incident.reference);
   const delivery = requestDelivery(incident.ems, link, thread);
-  const { seen, decision, answered, units } = readAnswers(thread);
+  const { seen, decision, units, answered, isEarlier } = readAnswers(incident.ems, thread);
+  const note = (a: EMSAnswer) => (isEarlier(a) ? ", for an earlier request" : "");
   const askedMs = tsToDate(incident.ems?.ambulanceAskedAt)?.getTime() ?? 0;
   const keptMs = tsToDate(link.data?.keptSince)?.getTime() ?? 0;
   return (
     <ul className="space-y-1">
       {decision ? (
         <li>
-          <Badge tone={decision.status === "accepted" ? "green" : "red"}>
+          <Badge
+            tone={
+              isEarlier(decision) ? "neutral" : decision.status === "accepted" ? "green" : "red"
+            }
+          >
             {labelFor(decision.status)}
           </Badge>{" "}
           {formatEAT(decision.at)}
+          {note(decision)}
         </li>
       ) : null}
       {units.map((u) => (
         <li key={u.unit}>
           Unit <span className="font-mono [overflow-wrap:anywhere]">{u.unit}</span>:{" "}
           <strong className="font-semibold">{labelFor(u.status)}</strong>
-          {u.requestId && u.requestId !== thread?.requestId ? ", for an earlier request" : ""}
+          {note(u)}
           {u.facilityId ? ` (${u.facilityId})` : ""}, {formatEAT(u.at)}
           {u.expectedArrivalAt ? (
             <span className="block">Expected {formatEAT(u.expectedArrivalAt)}</span>

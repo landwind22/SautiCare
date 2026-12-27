@@ -1189,6 +1189,9 @@ type EMSRecord struct {
 	DeskUnansweredAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=desk_unanswered_at,json=deskUnansweredAt,proto3" json:"desk_unanswered_at,omitempty"`
 	// The request that stands. Absent when there is none.
 	AmbulanceAskedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=ambulance_asked_at,json=ambulanceAskedAt,proto3" json:"ambulance_asked_at,omitempty"`
+	// Sauti has stopped ringing without saying so: the next call is long overdue.
+	// The database judges it, so a wrong clock on a device changes nothing.
+	DeskCallsStopped bool `protobuf:"varint,6,opt,name=desk_calls_stopped,json=deskCallsStopped,proto3" json:"desk_calls_stopped,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1256,6 +1259,13 @@ func (x *EMSRecord) GetAmbulanceAskedAt() *timestamppb.Timestamp {
 		return x.AmbulanceAskedAt
 	}
 	return nil
+}
+
+func (x *EMSRecord) GetDeskCallsStopped() bool {
+	if x != nil {
+		return x.DeskCallsStopped
+	}
+	return false
 }
 
 type EscalationItem struct {
@@ -2207,9 +2217,10 @@ type EMSIncident struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Reference string                 `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
 	// The request that stands in the feed. Empty when there is none.
-	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	RequestedAt   *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=requested_at,json=requestedAt,proto3" json:"requested_at,omitempty"`
-	Answers       []*EMSAnswer           `protobuf:"bytes,4,rep,name=answers,proto3" json:"answers,omitempty"`
+	RequestId   string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	RequestedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=requested_at,json=requestedAt,proto3" json:"requested_at,omitempty"`
+	// The newest of each kind: seen, the answer to each request, and each unit's status.
+	Answers       []*EMSAnswer `protobuf:"bytes,4,rep,name=answers,proto3" json:"answers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2291,7 +2302,8 @@ type GetEMSLinkResponse struct {
 	// When the incidents for 912 were last read from the store.
 	FeedReadAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=feed_read_at,json=feedReadAt,proto3" json:"feed_read_at,omitempty"`
 	// Incidents that could not be shared with 912 in full.
-	Withheld      int32          `protobuf:"varint,8,opt,name=withheld,proto3" json:"withheld,omitempty"`
+	Withheld int32 `protobuf:"varint,8,opt,name=withheld,proto3" json:"withheld,omitempty"`
+	// Only incidents that are not over.
 	Incidents     []*EMSIncident `protobuf:"bytes,9,rep,name=incidents,proto3" json:"incidents,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6771,14 +6783,15 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\x02t7\x18\x1b \x01(\v2\x1a.google.protobuf.TimestampR\x02t7\x129\n" +
 	"\n" +
 	"updated_at\x18\x1c \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12%\n" +
-	"\x03ems\x18\x1d \x01(\v2\x13.sauti.v1.EMSRecordR\x03ems\"\xcd\x02\n" +
+	"\x03ems\x18\x1d \x01(\v2\x13.sauti.v1.EMSRecordR\x03ems\"\xfb\x02\n" +
 	"\tEMSRecord\x12\x1d\n" +
 	"\n" +
 	"desk_calls\x18\x01 \x01(\x05R\tdeskCalls\x12E\n" +
 	"\x11desk_last_call_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x0edeskLastCallAt\x12F\n" +
 	"\x11desk_confirmed_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x0fdeskConfirmedAt\x12H\n" +
 	"\x12desk_unanswered_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x10deskUnansweredAt\x12H\n" +
-	"\x12ambulance_asked_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x10ambulanceAskedAt\"\xba\x02\n" +
+	"\x12ambulance_asked_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x10ambulanceAskedAt\x12,\n" +
+	"\x12desk_calls_stopped\x18\x06 \x01(\bR\x10deskCallsStopped\"\xba\x02\n" +
 	"\x0eEscalationItem\x12\x1f\n" +
 	"\vincident_id\x18\x01 \x01(\tR\n" +
 	"incidentId\x12\x1c\n" +

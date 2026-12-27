@@ -213,7 +213,8 @@ export function IncidentDrawer({
   const inc = detail?.incident;
   const open = inc !== undefined && inc.state !== "closed" && inc.state !== "merged";
   const loadedVersion = inc?.version;
-  const liveVersion = incidents.find((i) => i.id === incidentId)?.version;
+  const live = incidents.find((i) => i.id === incidentId);
+  const liveVersion = live?.version;
 
   // The board is live and this detail is not. A closed or merged incident leaves the
   // board, and a long queue is cut short, so an open one that is not on it is in doubt.
@@ -349,7 +350,8 @@ export function IncidentDrawer({
               ]}
             />
 
-            <EmsSection incident={inc} />
+            {/* That Sauti stopped ringing is no event, so only the board brings it. */}
+            <EmsSection incident={live && live.version >= inc.version ? live : inc} />
 
             <Section title="Timestamps (T1–T7, EAT)">
               <Facts

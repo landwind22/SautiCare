@@ -140,6 +140,10 @@ describe("Shell alerts", () => {
     await board({ control: { suspended: true, reason: "stopping rule" } });
     expect(text()).not.toContain("escalation");
     expect(text()).toContain("Dispatch is suspended: stopping rule");
+    const status = () => container.querySelector("dialog p[role=status]")?.textContent;
+    expect(status()).toBe("");
+    await board({ taskCounts: { deskUnanswered: 1 } });
+    expect(status()).toBe("912 did not confirm 1 incident.");
   });
 
   it("announces stale data once while the visible age keeps counting", async () => {

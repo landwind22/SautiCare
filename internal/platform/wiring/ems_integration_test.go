@@ -169,6 +169,10 @@ func TestAResponderOnTheMenuReaches912(t *testing.T) {
 		t.Fatalf("912 reads %q after the request", typesOf(got))
 	}
 	request := got[len(got)-1].AmbulanceRequest
+	// By these two times the console tells this request from an earlier one.
+	r.board(t, id, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool {
+		return e != nil && e.AmbulanceAskedAt != nil && e.AmbulanceAskedAt.Equal(got[len(got)-1].OccurredAt)
+	})
 	if needed, err := r.intake.AmbulanceNeeded(r.ctx, id); err != nil || !needed {
 		t.Errorf("needed = %v, %v", needed, err)
 	}
@@ -299,6 +303,13 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(0); len(d) != 1 || d[0].Calls != 1 {
 		t.Errorf("after the retry time: %+v", d)
 	}
+	// The next call is late, but may still come. Then nobody is ringing any more.
+	r.age(t, red, 4*time.Minute)
+	r.board(t, red, opstore.ConsoleTaskCounts{DeskWaiting: 1}, func(e *opstore.ConsoleEMS) bool { return e != nil && !e.DeskCallsStopped })
+	r.age(t, red, 90*time.Second)
+	r.board(t, red, opstore.ConsoleTaskCounts{DeskUnanswered: 1}, func(e *opstore.ConsoleEMS) bool {
+		return e != nil && e.DeskCallsStopped && e.DeskUnansweredAt == nil
+	})
 	stale := due(0)[0]
 	flag(red, incident.FlagDeskSeen, "ems-desk:seen")
 	if _, err := r.ivr.FlagIncident(r.ctx, red, stale.Version, incident.FlagDeskCalled, "ems-desk:call:2"); !errors.Is(err, incident.ErrVersionConflict) {
@@ -307,7 +318,7 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(0); len(d) != 0 {
 		t.Errorf("due after a person confirmed: %+v", d)
 	}
-	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskConfirmedAt != nil })
+	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e != nil && e.DeskConfirmedAt != nil && !e.DeskCallsStopped })
 
 	// Two calls that nobody confirmed, a ward without a number, and an incident that is over.
 	other, unknown, over := r.answered(t, incident.SevRed), r.answered(t, incident.SevRed), r.answered(t, incident.SevRed)

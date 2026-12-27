@@ -289,8 +289,14 @@ export function Shell({
       {sessionBar}
     </>
   );
+  const deskStatus = (
+    <p role="status" className="sr-only">
+      {unanswered > 0 ? `912 did not confirm ${unansweredText}.` : ""}
+    </p>
+  );
   const allAlerts = (
     <div className="no-print">
+      {deskStatus}
       <div aria-live="assertive" aria-atomic="true">
         {waiting[0] ? (
           <p key={keyOf(waiting[0])} className={urgentBar}>
@@ -326,9 +332,7 @@ export function Shell({
         {latest[0] ? <p key={keyOf(latest[0])}>{newEscalationText(latest)}</p> : null}
       </div>
 
-      <p role="status" className="sr-only">
-        {unanswered > 0 ? `912 did not confirm ${unansweredText}.` : ""}
-      </p>
+      {deskStatus}
 
       <div className="alert-bar no-print">{standingAlerts}</div>
 

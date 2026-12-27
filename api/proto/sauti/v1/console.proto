@@ -169,6 +169,9 @@ message EMSRecord {
   google.protobuf.Timestamp desk_unanswered_at = 4;
   // The request that stands. Absent when there is none.
   google.protobuf.Timestamp ambulance_asked_at = 5;
+  // Sauti has stopped ringing without saying so: the next call is long overdue.
+  // The database judges it, so a wrong clock on a device changes nothing.
+  bool desk_calls_stopped = 6;
 }
 
 message EscalationItem {
@@ -281,6 +284,7 @@ message EMSIncident {
   // The request that stands in the feed. Empty when there is none.
   string request_id = 2;
   google.protobuf.Timestamp requested_at = 3;
+  // The newest of each kind: seen, the answer to each request, and each unit's status.
   repeated EMSAnswer answers = 4;
 }
 
@@ -303,6 +307,7 @@ message GetEMSLinkResponse {
   google.protobuf.Timestamp feed_read_at = 7;
   // Incidents that could not be shared with 912 in full.
   int32 withheld = 8;
+  // Only incidents that are not over.
   repeated EMSIncident incidents = 9;
 }
 

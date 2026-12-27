@@ -28,7 +28,14 @@ describe("calls to the 912 desk", () => {
     ["nothing recorded", undefined, "not_rung", false],
     ["only a request", record({ ambulanceAskedAt: ago(MIN) }), "not_rung", false],
     ["rung a moment ago", record({ deskCalls: 1, deskLastCallAt: ago(MIN) }), "waiting", true],
-    ["rung long ago", record({ deskCalls: 1, deskLastCallAt: ago(9 * MIN) }), "stopped", true],
+    [
+      // The server says so. The clock of this device may be wrong, so its time counts for nothing.
+      "ringing stopped",
+      record({ deskCalls: 1, deskLastCallAt: ago(MIN), deskCallsStopped: true }),
+      "unanswered",
+      true,
+    ],
+    ["rung long ago", record({ deskCalls: 1, deskLastCallAt: ago(90 * MIN) }), "waiting", true],
     [
       "given up",
       record({ deskCalls: 3, deskLastCallAt: ago(4 * MIN), deskUnansweredAt: ago(MIN) }),
@@ -43,8 +50,8 @@ describe("calls to the 912 desk", () => {
       false,
     ],
   ])("%s", (_name, ems, state, unconfirmed) => {
-    expect(deskState(ems, NOW)).toBe(state);
-    expect(deskUnconfirmed(deskState(ems, NOW))).toBe(unconfirmed);
+    expect(deskState(ems)).toBe(state);
+    expect(deskUnconfirmed(deskState(ems))).toBe(unconfirmed);
   });
 });
 
@@ -76,13 +83,18 @@ describe("how far 912's answers can be trusted", () => {
 
 describe("whether 912 has the request", () => {
   const asked = record({ ambulanceAskedAt: ago(MIN) });
-  const thread = create(EMSIncidentSchema, { reference: "r", requestId: "q" });
+  const has = (r: { requestId?: string; requestedAt?: ReturnType<typeof ago> }) =>
+    create(EMSIncidentSchema, { reference: "r", ...r });
+  const thread = has({ requestId: "q", requestedAt: ago(MIN) });
+  const earlier = has({ requestId: "p", requestedAt: ago(9 * MIN) });
   const bare = create(EMSIncidentSchema, { reference: "r" });
   const current = readLink(linkData(), false, 0);
   it.each([
     ["nobody asked", record({}), current, bare, "none"],
     ["it is in the feed", asked, current, thread, "delivered"],
     ["the feed was read since, without it", asked, current, bare, "missing"],
+    ["912 still has the request that was taken back", asked, current, earlier, "missing"],
+    ["and the link is lost", asked, readLink(linkData(), true, 0), earlier, "unknown"],
     ["the incident is not in the feed at all", asked, current, undefined, "missing"],
     [
       "asked a moment ago",
@@ -111,31 +123,24 @@ describe("whether 912 has the request", () => {
   });
 });
 
-it("counts the newest answer to the request that stands, and the newest status of each unit", () => {
+it("sorts what 912 said into seen, its decision and its units", () => {
+  const asked = record({ ambulanceAskedAt: ago(7 * MIN) });
+  const answers = [
+    { status: "seen", partnerIncidentId: "A", at: ago(9 * MIN) },
+    { status: "accepted", requestId: "first", at: ago(8 * MIN) },
+    { status: "declined", requestId: "second", at: ago(3 * MIN) },
+    { status: "on_scene", unit: "u1", at: ago(2 * MIN) },
+    { status: "standby", unit: "u2", at: ago(MIN) },
+  ];
   const got = readAnswers(
-    create(EMSIncidentSchema, {
-      requestId: "second",
-      answers: [
-        { status: "seen", partnerIncidentId: "A", at: ago(9 * MIN) },
-        { status: "accepted", requestId: "first", at: ago(8 * MIN) },
-        { status: "declined", requestId: "second", at: ago(3 * MIN) },
-        // It arrives last and is older by 912's own time.
-        { status: "accepted", requestId: "second", at: ago(5 * MIN) },
-        { status: "on_scene", unit: "u1", at: ago(2 * MIN) },
-        { status: "dispatched", unit: "u1", at: ago(6 * MIN) },
-        { status: "dispatched", unit: "u2", at: ago(MIN) },
-      ],
-    }),
+    asked,
+    create(EMSIncidentSchema, { requestId: "second", requestedAt: ago(7 * MIN), answers }),
   );
   expect(got.seen?.partnerIncidentId).toBe("A");
   expect(got.decision?.status).toBe("declined");
-  expect(got.units.map((u) => `${u.unit} ${u.status}`)).toEqual(["u1 on_scene", "u2 dispatched"]);
-  // An answer to an earlier request is no answer to this one.
-  const again = create(EMSIncidentSchema, {
-    requestId: "second",
-    answers: [{ status: "accepted", requestId: "first", at: ago(MIN) }],
-  });
-  expect(readAnswers(again).decision).toBeUndefined();
+  expect(got.units.map((u) => `${u.unit} ${u.status}`)).toEqual(["u1 on_scene", "u2 standby"]);
+  // Without a request there is no decision, whatever was said before.
+  expect(readAnswers(asked, create(EMSIncidentSchema, { answers })).decision).toBeUndefined();
 });
 
 it.each([
@@ -150,7 +155,14 @@ it.each([
   ],
   ["a unit that answers no request", [{ status: "standby", unit: "u1" }], false],
 ])("knows whether 912 has answered the request that stands: %s", (_name, answers, want) => {
-  const thread = create(EMSIncidentSchema, { requestId: "second", answers });
-  expect(readAnswers(thread).answered).toBe(want);
-  expect(readAnswers(create(EMSIncidentSchema, { answers })).answered).toBe(false);
+  const thread = create(EMSIncidentSchema, { requestId: "second", requestedAt: ago(MIN), answers });
+  const got = readAnswers(record({ ambulanceAskedAt: ago(MIN) }), thread);
+  expect(got.answered).toBe(want);
+  expect(thread.answers.some(got.isEarlier)).toBe(thread.answers[0]?.requestId === "first");
+  // The responder has asked again since, or has taken the request back.
+  for (const ems of [record({ ambulanceAskedAt: ago(0) }), record({}), undefined]) {
+    const later = readAnswers(ems, thread);
+    expect(later.answered).toBe(false);
+    expect(thread.answers.every((a) => !a.requestId || later.isEarlier(a))).toBe(true);
+  }
 });

@@ -115,7 +115,7 @@ func (f *fakeStore) ConsoleBoardSnapshot(_ context.Context, _ bool, _ int) (opst
 		Incidents: []opstore.ConsoleIncident{{
 			ID: f.incID, Reference: f.ref, Channel: "ussd_at", State: incident.StateDispatching,
 			Severity: incident.SevRed, Category: "obstetric", Ward: "w01", Flags: []string{"needs_location_callback"}, T1: time.Now().UTC(),
-			EMS: &opstore.ConsoleEMS{DeskCalls: 3, DeskUnansweredAt: &emsAt},
+			EMS: &opstore.ConsoleEMS{DeskCalls: 3, DeskUnansweredAt: &emsAt, DeskCallsStopped: true},
 		}},
 	}, nil
 }
@@ -448,7 +448,7 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 		t.Fatalf("readonly_observer leaked unauthorized task counts: %+v", obsSnap.GetSnapshot().GetTaskCounts())
 	}
 	if c, e := obsSnap.GetSnapshot().GetTaskCounts(), obsSnap.GetSnapshot().GetIncidents()[0].GetEms(); c.GetDeskUnanswered() != 1 || c.GetDeskWaiting() != 2 ||
-		e.GetDeskCalls() != 3 || !e.GetDeskUnansweredAt().AsTime().Equal(emsAt) || e.DeskConfirmedAt != nil || e.AmbulanceAskedAt != nil {
+		e.GetDeskCalls() != 3 || !e.GetDeskUnansweredAt().AsTime().Equal(emsAt) || !e.GetDeskCallsStopped() || e.DeskConfirmedAt != nil || e.AmbulanceAskedAt != nil {
 		t.Fatalf("calls to 912: counts %+v, incident %+v", c, e)
 	}
 	if _, err := obsClient.GetMoHReport(context.Background(), &v1.GetMoHReportRequest{FiscalYear: "FY2026/27"}); err == nil {

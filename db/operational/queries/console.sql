@@ -15,11 +15,19 @@ SELECT (SELECT count(*)::int FROM op.incidents i
        (SELECT count(*)::int FROM op.incidents i
          WHERE i.state NOT IN ('closed', 'merged') AND 'needs_location_callback' = ANY (i.flags)) AS location_callbacks,
        (SELECT count(*)::int FROM op.incidents i
-         WHERE i.state NOT IN ('closed', 'merged') AND 'ems_desk_unanswered' = ANY (i.flags)
-           AND NOT 'ems_desk_seen' = ANY (i.flags)) AS desk_unanswered,
+         WHERE i.state NOT IN ('closed', 'merged') AND NOT 'ems_desk_seen' = ANY (i.flags)
+           AND ('ems_desk_unanswered' = ANY (i.flags)
+                OR ('ems_desk_called' = ANY (i.flags) AND NOT EXISTS (
+                    SELECT 1 FROM op.incident_events e
+                     WHERE e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
+                       AND e.recorded_at > now() - sqlc.arg(desk_overdue)::interval)))) AS desk_unanswered,
        (SELECT count(*)::int FROM op.incidents i
          WHERE i.state NOT IN ('closed', 'merged') AND 'ems_desk_called' = ANY (i.flags)
-           AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']) AS desk_waiting,
+           AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']
+           AND EXISTS (
+               SELECT 1 FROM op.incident_events e
+                WHERE e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
+                  AND e.recorded_at > now() - sqlc.arg(desk_overdue)::interval)) AS desk_waiting,
        (SELECT count(*)::int FROM op.follow_ups f
          WHERE f.status IN ('queued', 'awaiting_consent')) AS follow_ups_pending,
        (SELECT count(*)::int FROM op.dsr_requests d
@@ -74,6 +82,7 @@ LIMIT sqlc.arg(max_rows)::int;
 -- What Sauti has recorded about 912 on these incidents (ADR-0063). The request
 -- that stands is the first one after the last word against it. It ends when the
 -- patient arrives or the incident does, as in the messages of internal/emslink.
+-- Calls have stopped when nothing followed the last one and the next is overdue.
 SELECT e.incident_id,
        (count(*) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called'))::int AS desk_calls,
        (max(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called'))::timestamptz AS desk_last_call_at,
@@ -85,7 +94,9 @@ SELECT e.incident_id,
              AND e.seq > coalesce((SELECT max(n.seq) FROM op.incident_events n
                                     WHERE n.incident_id = e.incident_id AND n.type = 'incident.flagged'
                                       AND n.payload ->> 'flag' = 'ems_ambulance_not_needed'), 0)
-       ))::timestamptz AS ambulance_asked_at
+       ))::timestamptz AS ambulance_asked_at,
+       coalesce(max(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called') <= now() - sqlc.arg(desk_overdue)::interval
+                AND NOT bool_or(e.payload ->> 'flag' IN ('ems_desk_seen', 'ems_desk_unanswered')), false)::boolean AS desk_calls_stopped
 FROM op.incident_events e
 JOIN op.incidents i ON i.id = e.incident_id
 WHERE e.incident_id = ANY(sqlc.arg(incident_ids)::uuid[]) AND e.type = 'incident.flagged'

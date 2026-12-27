@@ -115,7 +115,12 @@ type ConsoleEMS struct {
 	DeskCalls                                         int
 	DeskLastCallAt, DeskConfirmedAt, DeskUnansweredAt *time.Time
 	AmbulanceAskedAt                                  *time.Time
+	DeskCallsStopped                                  bool // nothing followed the last call, and the next is overdue
 }
+
+// deskOverdue is well past the three minutes from one call to the next
+// (ivr.DefaultDeskRetry) and the length of a call.
+var deskOverdue = pgtype.Interval{Microseconds: (5 * time.Minute).Microseconds(), Valid: true}
 
 // aboutEMS reports whether a flag of the incident is about 912. The records are
 // read only then, so the board costs nothing more while the link is off.
@@ -127,14 +132,14 @@ func consoleEMS(ctx context.Context, q *opdb.Queries, ids []pgtype.UUID) (map[uu
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := q.ConsoleEMSRecords(ctx, ids)
+	rows, err := q.ConsoleEMSRecords(ctx, opdb.ConsoleEMSRecordsParams{IncidentIds: ids, DeskOverdue: deskOverdue})
 	if err != nil {
 		return nil, fmt.Errorf("opstore: records about 912: %w", err)
 	}
 	out := make(map[uuid.UUID]*ConsoleEMS, len(rows))
 	for _, r := range rows {
 		out[uuid.UUID(r.IncidentID.Bytes)] = &ConsoleEMS{DeskCalls: int(r.DeskCalls), DeskLastCallAt: tsOpt(r.DeskLastCallAt),
-			DeskConfirmedAt: tsOpt(r.DeskConfirmedAt), DeskUnansweredAt: tsOpt(r.DeskUnansweredAt), AmbulanceAskedAt: tsOpt(r.AmbulanceAskedAt)}
+			DeskConfirmedAt: tsOpt(r.DeskConfirmedAt), DeskUnansweredAt: tsOpt(r.DeskUnansweredAt), AmbulanceAskedAt: tsOpt(r.AmbulanceAskedAt), DeskCallsStopped: r.DeskCallsStopped}
 	}
 	return out, nil
 }
@@ -490,7 +495,7 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 	if err != nil {
 		return ConsoleBoardSnapshot{}, err
 	}
-	cntRow, err := q.ConsoleTaskCounts(ctx)
+	cntRow, err := q.ConsoleTaskCounts(ctx, deskOverdue)
 	if err != nil {
 		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board counts: %w", err)
 	}

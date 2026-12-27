@@ -1235,7 +1235,7 @@ func toIncidentPB(in opstore.ConsoleIncident) *v1.IncidentSummary {
 	}
 	if e := in.EMS; e != nil {
 		out.Ems = &v1.EMSRecord{DeskCalls: toInt32(e.DeskCalls), DeskLastCallAt: tsOptPB(e.DeskLastCallAt), DeskConfirmedAt: tsOptPB(e.DeskConfirmedAt),
-			DeskUnansweredAt: tsOptPB(e.DeskUnansweredAt), AmbulanceAskedAt: tsOptPB(e.AmbulanceAskedAt)}
+			DeskUnansweredAt: tsOptPB(e.DeskUnansweredAt), AmbulanceAskedAt: tsOptPB(e.AmbulanceAskedAt), DeskCallsStopped: e.DeskCallsStopped}
 	}
 	if in.ZoneCol != nil && in.ZoneRow != nil {
 		out.HasZone = true

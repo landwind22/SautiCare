@@ -5,7 +5,6 @@ import type { ConsoleRole } from "../lib/auth";
 import { type DeskState, deskState, deskUnconfirmed, type EmsLink, readAnswers } from "../lib/ems";
 import { formatEAT } from "../lib/format";
 import { useEmsLink } from "../lib/useEmsLink";
-import { useNow } from "../lib/useNow";
 import { SeverityBadge } from "../ui/Badge";
 import { Button, LinkButton } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
@@ -41,21 +40,22 @@ function DeskPanel({
   loading: boolean;
   onOpen: (id: string) => void;
 }) {
-  const now = useNow(5_000);
   const calls = active
-    .map((incident) => ({ incident, state: deskState(incident.ems, now) }))
+    .map((incident) => ({ incident, state: deskState(incident.ems) }))
     .filter(({ state }) => deskUnconfirmed(state))
     .sort((a, b) => (DESK_ORDER[a.state] ?? 0) - (DESK_ORDER[b.state] ?? 0));
   const red = active.filter((i) => i.severity === "red");
-  const notRung = red.filter((i) => deskState(i.ems, now) === "not_rung").length;
+  const notRung = red.filter((i) => deskState(i.ems) === "not_rung").length;
   const counts = snapshot?.taskCounts;
   // The counts cover the whole store, and the board may be cut short.
-  const unlisted = (counts?.deskUnanswered ?? 0) + (counts?.deskWaiting ?? 0) - calls.length;
+  const inStore = (counts?.deskUnanswered ?? 0) + (counts?.deskWaiting ?? 0);
+  const total = Math.max(inStore, calls.length);
+  const unlisted = total - calls.length;
   return (
     <Panel
       title="Calls that 912 has not confirmed"
       icon={PhoneOff}
-      urgent={calls.some(({ state }) => state !== "waiting")}
+      urgent={(counts?.deskUnanswered ?? 0) > 0 || calls.some(({ state }) => state !== "waiting")}
       description={
         callsOn
           ? "Sauti rings the 912 desk about each red incident, three times at most. A person there confirms. Dispatch does not wait for it."
@@ -63,7 +63,7 @@ function DeskPanel({
       }
       aside={
         <span className="font-semibold text-muted tabular-nums">
-          {snapshot && (callsOn || calls.length > 0) ? `${calls.length} not confirmed` : ""}
+          {snapshot && (callsOn || total > 0) ? `${total} not confirmed` : ""}
         </span>
       }
     >
@@ -101,14 +101,15 @@ function DeskPanel({
                 </li>
               ))}
             </ul>
-          ) : callsOn ? (
+          ) : total > 0 ? null : callsOn ? (
             <p className="text-muted">No call is waiting for a confirmation.</p>
           ) : callsOn === undefined && !loading ? (
             <p>The console cannot tell whether Sauti is set to ring 912.</p>
           ) : null}
           {unlisted > 0 ? (
             <p className="mt-2 font-semibold">
-              {unlisted} more not listed here, because the board is cut short.
+              {unlisted} {calls.length > 0 ? "more " : ""}not listed here, because the board is cut
+              short.
             </p>
           ) : null}
           {callsOn && notRung > 0 ? (
@@ -160,7 +161,7 @@ function answerColumns(link: EmsLink, onOpen: (id: string) => void): Column<Inci
 function answerRows(active: readonly IncidentSummary[], link: EmsLink): IncidentSummary[] {
   const open = (i: IncidentSummary) => {
     if (!i.ems?.ambulanceAskedAt) return 1;
-    return readAnswers(link.threads.get(i.reference)).answered ? 1 : 0;
+    return readAnswers(i.ems, link.threads.get(i.reference)).answered ? 1 : 0;
   };
   return active
     .filter((i) => link.threads.has(i.reference) || i.ems?.ambulanceAskedAt)

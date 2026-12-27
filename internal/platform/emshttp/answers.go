@@ -32,7 +32,9 @@ type Answers struct {
 const (
 	answersTimeout = 2 * time.Second
 	// answersFor is how long one reading serves every open console.
-	answersFor   = 2 * time.Second
+	answersFor = 2 * time.Second
+	// answersBytes protects this process. It holds about 20,000 answers, and
+	// ems-link gives only those that still count, on open incidents.
 	answersBytes = 8 << 20
 )
 
@@ -95,7 +97,7 @@ func (a *AnswersReader) fetch(ctx context.Context) (Answers, error) {
 	}
 	var out Answers
 	if err := json.UnmarshalRead(io.LimitReader(res.Body, answersBytes), &out); err != nil {
-		return Answers{}, errors.New("emshttp: 912's answers are not readable")
+		return Answers{}, fmt.Errorf("emshttp: 912's answers are not readable, or longer than %d MiB", answersBytes>>20)
 	}
 	if out.KeptSince.IsZero() {
 		return Answers{}, errors.New("emshttp: 912's answers do not say since when they are kept")
