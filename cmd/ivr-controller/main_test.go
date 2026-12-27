@@ -449,11 +449,11 @@ func (noStore) BridgeTargetsForCaller(context.Context, []crypto.MAC) ([]dispatch
 	return nil, nil
 }
 
-func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (uuid.UUID, bool, error) {
-	return uuid.NewV7(), true, nil
+func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (dispatch.OpenReport, error) {
+	return dispatch.OpenReport{IncidentID: uuid.NewV7(), Unaccepted: true}, nil
 }
 
-func (noStore) ReportWaits(context.Context, uuid.UUID, time.Duration, time.Duration) (bool, error) {
+func (noStore) CanGoOn(context.Context, uuid.UUID, time.Duration) (bool, error) {
 	return false, errors.New("store down")
 }
 
@@ -472,6 +472,7 @@ func TestAReportThatCannotRingACoordinatorIsCounted(t *testing.T) {
 		if offer, _, err := o.Offers(t.Context(), "+256772000001"); err != nil || offer != ivr.OfferNothing {
 			t.Fatalf("offered %v %v", offer, err)
 		}
+		time.Sleep(time.Minute) // it tries for a while
 		synctest.Wait()
 		if v, _ := reg.Value("sauti_ivr_lookup_failures_total"); v != 1 {
 			t.Errorf("%v failures counted, want 1", v)

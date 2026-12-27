@@ -63,7 +63,14 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	ids, err := s.q.FindResumable(ctx, opdb.FindResumableParams{Macs: sums, WindowSeconds: secs})
+	ids, err := s.q.UnfinishedReports(ctx, opdb.UnfinishedReportsParams{Macs: sums, WindowSeconds: secs})
+	if err != nil {
+		return uuid.UUID{}, false, fmt.Errorf("opstore: unfinished reports: %w", err)
+	}
+	if len(ids) == 0 {
+		return uuid.UUID{}, false, nil
+	}
+	ids, err = s.q.LastHeard(ctx, opdb.LastHeardParams{Ids: ids, WindowSeconds: secs})
 	if err != nil {
 		return uuid.UUID{}, false, fmt.Errorf("opstore: find resumable: %w", err)
 	}
@@ -71,6 +78,17 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 		return uuid.UUID{}, false, nil
 	}
 	return uuid.UUID(ids[0].Bytes), true, nil
+}
+
+// CanGoOn reports whether the caller of an unfinished report did something in it
+// within window, so that they can go on with it (FindResumable; op_ivr).
+func (s *Store) CanGoOn(ctx context.Context, id uuid.UUID, window time.Duration) (bool, error) {
+	secs, err := resumeSeconds(window)
+	if err != nil {
+		return false, err
+	}
+	ids, err := s.q.LastHeard(ctx, opdb.LastHeardParams{Ids: []pgtype.UUID{pgID(id)}, WindowSeconds: secs})
+	return len(ids) == 1, mapErr(err)
 }
 
 func resumeSeconds(window time.Duration) (int32, error) {

@@ -59,34 +59,17 @@ func bridgeTarget(inc pgtype.UUID, ref, role string, resp pgtype.UUID) dispatch.
 }
 
 // OpenIncidentForCaller finds the newest open incident reported from a
-// number (its lookup MACs), assigned or not.
-func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {
+// number (its lookup MACs), assigned or not. None is the zero OpenReport.
+func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	ids, err := s.q.OpenIncidentForCaller(ctx, sums)
-	if err != nil || len(ids) == 0 {
-		return uuid.UUID{}, false, mapErr(err)
+	rows, err := s.q.OpenIncidentForCaller(ctx, sums)
+	if err != nil || len(rows) == 0 {
+		return dispatch.OpenReport{}, mapErr(err)
 	}
-	return uuid.UUID(ids[0].Bytes), true, nil
-}
-
-// ReportWaits reports whether the incident is a report that nobody has accepted
-// and that its caller cannot go on with: finished, or with nothing new in it
-// for resume, the window of FindResumable. One that was finished within since
-// does not count (op_ivr).
-func (s *Store) ReportWaits(ctx context.Context, id uuid.UUID, resume, since time.Duration) (bool, error) {
-	secs, err := resumeSeconds(resume)
-	if err != nil {
-		return false, err
-	}
-	ms, err := i32(int(since / time.Millisecond))
-	if err != nil {
-		return false, err
-	}
-	w, err := s.q.ReportWaits(ctx, opdb.ReportWaitsParams{ID: pgID(id), WindowSeconds: secs, SinceMs: ms})
-	return len(w) == 1 && w[0], mapErr(err)
+	return dispatch.OpenReport{IncidentID: rows[0].ID.Bytes, Unaccepted: rows[0].Unaccepted, Finished: rows[0].Finished}, nil
 }
 
 // Escalate records an incident.escalated event for reason through the

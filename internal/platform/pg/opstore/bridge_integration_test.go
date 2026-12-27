@@ -183,9 +183,8 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	caller := []crypto.MAC{{KeyID: "dev:k:2", Sum: make([]byte, 32)}}
-	id, ok, err := r.ivr.OpenIncidentForCaller(ctx, caller)
-	if err != nil || !ok || id != r.incident {
-		t.Fatalf("open incident for the caller: %v %v %v", id, ok, err)
+	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != r.incident {
+		t.Fatalf("open incident for the caller: %+v %v", o, err)
 	}
 	// Only a report that nobody has accepted waits, and only if its caller
 	// cannot go on with it: a finished one, or one cut off at the last question
@@ -194,11 +193,11 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	// after an escalation an old report still waits, and is not gone on with.
 	owner, escalations := r.c.Owner(t, pg.StoreOperational), 0
 	for _, tc := range []struct {
-		state             string
-		screen            int
-		heard             time.Duration // how long ago the caller did something
-		waits, unfinished bool
-	}{{"dispatching", 8, 0, true, false}, {"dispatching", 7, 0, false, true}, {"dispatching", 7, 9 * time.Minute, false, true},
+		state               string
+		screen              int
+		heard               time.Duration // how long ago the caller did something
+		unaccepted, resumes bool
+	}{{"dispatching", 8, 0, true, false}, {"dispatching", 7, 0, true, true}, {"dispatching", 7, 9 * time.Minute, true, true},
 		{"dispatching", 7, 11 * time.Minute, true, false}, {"dispatching", 8, 11 * time.Minute, true, false},
 		{"assigned", 8, 0, false, false}, {"assigned", 7, 11 * time.Minute, false, false}, {"transporting", 8, 0, false, false}} {
 		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
@@ -209,11 +208,15 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute, 0); err != nil || got != tc.waits {
-				t.Errorf("%s at screen %d, %v old, waits: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.waits)
+			want := dispatch.OpenReport{IncidentID: r.incident, Unaccepted: tc.unaccepted, Finished: tc.screen == 8}
+			if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o != want {
+				t.Errorf("%s at screen %d: %+v %v, want %+v", tc.state, tc.screen, o, err, want)
 			}
-			if id, got, err := r.ivr.FindResumable(ctx, caller, 10*time.Minute); err != nil || got != tc.unfinished || got && id != r.incident {
-				t.Errorf("%s at screen %d, %v old, resumes: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.unfinished)
+			if got, err := r.ivr.CanGoOn(ctx, r.incident, 10*time.Minute); err != nil || got != (tc.heard < 10*time.Minute) {
+				t.Errorf("%v old, the caller can go on: %v %v", tc.heard, got, err)
+			}
+			if id, got, err := r.ivr.FindResumable(ctx, caller, 10*time.Minute); err != nil || got != tc.resumes || got && id != r.incident {
+				t.Errorf("%s at screen %d, %v old, resumes: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.resumes)
 			}
 			escalations++ // each in a scope of its own, so each is recorded
 			if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, fmt.Sprint("aged:", escalations), 0); err != nil {
@@ -221,27 +224,9 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 			}
 		}
 	}
-	// Finished 5 seconds ago: a call that began 2 seconds ago finds it waiting,
-	// and one that began a minute ago may have finished it itself. The window
-	// counts all the same.
-	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = 'dispatching', last_screen = 8 WHERE id = $1", r.incident); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		heard, began time.Duration
-		waits        bool
-	}{{5 * time.Second, 2 * time.Second, true}, {5 * time.Second, time.Minute, false}, {11 * time.Minute, time.Hour, true}} {
-		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
-			WHERE incident_id = $1 AND actor_kind = 'caller'`, r.incident, tc.heard.Seconds()); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := r.ivr.ReportWaits(ctx, r.incident, 10*time.Minute, tc.began); err != nil || got != tc.waits {
-			t.Errorf("finished %v ago, the call began %v ago, waits: %v %v, want %v", tc.heard, tc.began, got, err, tc.waits)
-		}
-	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
-	if _, ok, err := r.ivr.OpenIncidentForCaller(ctx, other); err != nil || ok {
-		t.Fatalf("another number found an incident: %v %v", ok, err)
+	if o, err := r.ivr.OpenIncidentForCaller(ctx, other); err != nil || o != (dispatch.OpenReport{}) {
+		t.Fatalf("another number found an incident: %+v %v", o, err)
 	}
 	for _, scope := range []string{"bridge:in-1", "bridge:in-1", "bridge:in-2"} {
 		if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, scope, 0); err != nil {

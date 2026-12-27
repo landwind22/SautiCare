@@ -836,7 +836,7 @@ type slowStore struct {
 	hold chan struct{}
 }
 
-func (s slowStore) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {
+func (s slowStore) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
 	<-s.hold
 	return s.bridgeStore.OpenIncidentForCaller(ctx, macs)
 }

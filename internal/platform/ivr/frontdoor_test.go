@@ -236,10 +236,8 @@ func TestOffers(t *testing.T) {
 		"a responder with an alert":       {&bridgeStore{responders: isResponder, alertWaits: true}, responderNum, OfferAlert},
 		"a responder with nothing":        {&bridgeStore{responders: isResponder}, responderNum, OfferNothing},
 		"a report with nobody assigned":   {&bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}}, callerNum, OfferNothing},
-		"an alert, and a report that cannot be looked up": {&bridgeStore{responders: isResponder, alertWaits: true,
-			open: map[string]uuid.UUID{responderNum: uuid.NewV7()}, failReportWaits: 2}, responderNum, OfferAlert},
-		"an unknown number": {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
-		"a withheld number": {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
+		"an unknown number":               {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
+		"a withheld number":               {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
 	} {
 		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
 		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
@@ -258,51 +256,60 @@ const resumeWindow = 10 * time.Minute
 
 // A caller who rings back because nobody has accepted their report is asked
 // the questions, and their report rings the coordinator line, once per window
-// with the bridge's own. One who rings back to finish a report does not. A
-// report that runs out just before the questions look at it is not forgotten,
-// nor is one that the call's own short look could not see. One that this call
-// finishes has not waited.
+// with the bridge's own. One who rings back to finish a report does not, also
+// when they finish it in this call. A report that runs out just before the
+// questions look at it is not forgotten, nor is one that the store is slow or
+// fails to tell of. The caller never waits for any of it: that would tell them,
+// or somebody who forged their number, that there is a report.
 func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
+	const slow = doorOpTimeout / 2
+	alert := map[string]uuid.UUID{callerNum: uuid.NewV7()} // they are a responder too, with an alert
 	for name, tc := range map[string]struct {
 		heard  time.Duration // how long ago
 		store  *bridgeStore
-		ends   bool // the questions of this call finish the report
+		goesOn bool // with the report, in this call, and finishes it
 		waits  bool
 		failed float64
 	}{
-		"finished":                         {0, &bridgeStore{complete: true}, false, true, 0},
-		"too old to go on with":            {resumeWindow + time.Second, &bridgeStore{}, false, true, 0},
-		"runs out as the call begins":      {resumeWindow - time.Second, &bridgeStore{}, false, true, 0},
-		"the caller can go on with it":     {resumeWindow - time.Minute, &bridgeStore{}, false, false, 0},
-		"finished, the database is slow":   {time.Minute, &bridgeStore{complete: true, slowReportWaits: 2 * offerWithin}, false, true, 0},
-		"too old, it is slow":              {resumeWindow + time.Second, &bridgeStore{slowReportWaits: 2 * offerWithin}, false, true, 0},
-		"runs out while it is slow":        {resumeWindow - time.Second, &bridgeStore{slowReportWaits: 2 * offerWithin}, false, true, 0},
-		"it is slow, and they can go on":   {resumeWindow - time.Minute, &bridgeStore{slowReportWaits: 2 * offerWithin}, false, false, 0},
-		"it is slow, and they finish it":   {resumeWindow - time.Minute, &bridgeStore{slowReportWaits: 2 * offerWithin}, true, false, 0},
-		"no look succeeds":                 {resumeWindow + time.Second, &bridgeStore{failReportWaits: 2}, false, false, 1},
-		"the escalation cannot be written": {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, false, false, 1},
+		"finished":                           {0, &bridgeStore{complete: true}, false, true, 0},
+		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, false, false, 0},
+		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, false, true, 0},
+		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, false, true, 0},
+		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, false, false, 0},
+		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, false, true, 0},
+		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, false, false, 0},
+		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowCanGoOn: slow}, false, true, 0},
+		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowCanGoOn: slow}, true, false, 0},
+		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failCanGoOn: 2}, false, true, 0},
+		"no look succeeds":                   {resumeWindow + time.Second, &bridgeStore{failCanGoOn: 1000}, false, false, 1},
+		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, false, true, 0},
+		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, false, false, 1},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			id, st, reg := uuid.NewV7(), tc.store, metrics.NewRegistry()
-			st.open, st.heard = map[string]uuid.UUID{callerNum: id}, time.Now().Add(-tc.heard)
+			id, st, reg, began := uuid.NewV7(), tc.store, metrics.NewRegistry(), time.Now()
+			st.open, st.heard = map[string]uuid.UUID{callerNum: id}, began.Add(-tc.heard)
 			ctx, cancel := context.WithTimeout(t.Context(), offerWithin) // as offer asks
-			defer cancel()
-			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != OfferNothing {
-				t.Fatalf("offered %v %v", got, err)
+			want := OfferNothing
+			if st.alertWaits {
+				want = OfferAlert
 			}
-			if tc.ends {
+			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
+				t.Fatalf("%s: offered %v %v after %v, want %v at once", name, got, err, time.Since(began), want)
+			}
+			cancel()
+			if tc.goesOn {
 				st.mu.Lock()
 				st.complete, st.heard = true, time.Now()
 				st.mu.Unlock()
 			}
 			time.Sleep(2 * doorOpTimeout)
 			synctest.Wait()
-			var want []string
+			var rung []string
 			if tc.waits {
-				want = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
+				rung = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
 			}
-			if !slices.Equal(st.escalated, want) {
-				t.Errorf("%s: escalated %v, want %v", name, st.escalated, want)
+			if !slices.Equal(st.escalated, rung) {
+				t.Errorf("%s: escalated %v, want %v", name, st.escalated, rung)
 			}
 			if got, _ := reg.Value("failed"); got != tc.failed {
 				t.Errorf("%s: %v failures counted, want %v", name, got, tc.failed)
@@ -311,23 +318,12 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 	}
 }
 
-// A responder with a report of their own hears that an alert waits, also when
-// the look at the report takes all the time there is. The report still rings.
-func TestASlowLookAtAReportDoesNotHideAnAlert(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: uuid.NewV7()}, alertWaits: true, complete: true,
-			open: map[string]uuid.UUID{responderNum: uuid.NewV7()}, heard: time.Now().Add(-time.Minute), slowReportWaits: 2 * offerWithin}
-		ctx, cancel := context.WithTimeout(t.Context(), offerWithin)
-		defer cancel()
-		if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(ctx, responderNum); err != nil || got != OfferAlert {
-			t.Errorf("offered %v %v, want the alert", got, err)
-		}
-		time.Sleep(2 * doorOpTimeout)
-		synctest.Wait()
-		if len(st.escalated) != 1 {
-			t.Errorf("escalated %v, want the report", st.escalated)
-		}
-	})
+// The offer of an alert ends within alertOfferMax, however it ends.
+func TestAnAlertIsOfferedForLessThanItsMargin(t *testing.T) {
+	c := New(&fakeARI{}, &scripted{}, slog.New(slog.DiscardHandler), Options{})
+	if most := offerWithin + c.opt.PromptMax + c.opt.NoInput + 2*c.opt.OpTimeout; most >= alertOfferMax {
+		t.Errorf("an offer can take %v, and the margin is %v", most, alertOfferMax)
+	}
 }
 
 // The caller left while the event stream was down, so Sauti was never told.

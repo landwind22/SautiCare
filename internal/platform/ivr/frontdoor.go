@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/ari"
@@ -52,6 +53,10 @@ const offerWithin = time.Second
 // doorOpTimeout bounds the work done off the call's path.
 const doorOpTimeout = 3 * time.Second
 
+// alertOfferMax is longer than the prompt of an alert can keep a caller from the
+// questions: its recording (Options.PromptMax) and the silence after it.
+const alertOfferMax = time.Minute
+
 // OffersFunc finds what waits for a caller's number, and the incident it is
 // about, if any.
 type OffersFunc func(ctx context.Context, from string) (Offer, uuid.UUID, error)
@@ -61,10 +66,9 @@ type DoorStore interface {
 	BridgeStore
 	// AlertWaits reports an alert that the responder's USSD menu can answer.
 	AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error)
-	// ReportWaits reports a report that nobody has accepted, and that its caller
-	// can no longer go on with: it is older than resume, or it was finished, and
-	// not within since.
-	ReportWaits(ctx context.Context, incidentID uuid.UUID, resume, since time.Duration) (bool, error)
+	// CanGoOn reports whether the caller of an unfinished report did something in
+	// it within window.
+	CanGoOn(ctx context.Context, incidentID uuid.UUID, window time.Duration) (bool, error)
 }
 
 // Offers looks a number up as the bridge and the USSD menu do, so the front
@@ -74,12 +78,12 @@ type DoorStore interface {
 //
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
-// Off the call's path, their report rings the coordinator line, as it does
-// for a caller on the bridge. resume is how long a caller can go on with an
-// unfinished report, and failed counts the reports that could not ring.
+// Their report rings the coordinator line, as it does for a caller on the
+// bridge. That is worked out off the call's path, so the wait does not say it
+// either. resume is how long a caller can go on with an unfinished report, and
+// failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
-		began := time.Now()
 		r, err := recognise(ctx, store, keys, from)
 		if err != nil {
 			return OfferNothing, uuid.UUID{}, err
@@ -87,47 +91,60 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metr
 		if targets := slices.Concat(r.asResp, r.asCaller); len(targets) > 0 {
 			return OfferConnection, targets[0].IncidentID, nil
 		}
-		// The alert first: only this call can say it, and a report that this look
-		// has no time left for is looked at again.
-		offer, offerErr := OfferNothing, error(nil)
+		offer := OfferNothing
 		if r.self != (uuid.UUID{}) {
 			var waits bool
-			if waits, offerErr = store.AlertWaits(ctx, r.self); waits && offerErr == nil {
+			if waits, err = store.AlertWaits(ctx, r.self); waits && err == nil {
 				offer = OfferAlert
 			}
 		}
-		if r.open != (uuid.UUID{}) {
-			// Asked before the questions: this call may finish the report, and then
-			// it would seem to have waited. The questions ask the store again whether
-			// the report can go on. One that runs out in between counts as waiting:
-			// the coordinator rings once too often, never not at all.
-			waits, err := store.ReportWaits(ctx, r.open, resume-doorOpTimeout, 0)
-			if err != nil || waits {
-				go func() {
-					if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, waits && err == nil, resume, began); err != nil {
-						count(failed)
-						log.Error("ivr repeat call not escalated", "incident", r.open, "err", err)
-					}
-				}()
+		if r.open.Unaccepted {
+			// The questions ask the store again whether the report can go on. One
+			// that runs out before they do counts as waiting: the coordinator rings
+			// once too often, never not at all.
+			margin := doorOpTimeout
+			if offer == OfferAlert {
+				margin = alertOfferMax
 			}
+			go func() {
+				if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, resume-margin); err != nil {
+					count(failed)
+					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
+				}
+			}()
 		}
-		return offer, uuid.UUID{}, offerErr
+		return offer, uuid.UUID{}, err
 	}
 }
 
-// escalateWaiting rings the coordinator line about a report that waits. If the
-// caller's own lookup could not tell in its short time, it is asked again here.
-// The questions go on meanwhile, and a report that they finish has not waited.
-// The database may look as late as doorOpTimeout after it was asked.
-func escalateWaiting(ctx context.Context, store DoorStore, id uuid.UUID, sure bool, resume time.Duration, began time.Time) error {
+// escalateWaiting rings the coordinator line about a report that waits: one that
+// was finished before this call, or one that its caller cannot go on with. If
+// they go on with it meanwhile, that is their latest word in it, and it has not
+// waited. It tries again until doorOpTimeout is over.
+func escalateWaiting(ctx context.Context, store DoorStore, r dispatch.OpenReport, window time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
 	defer cancel()
-	if !sure {
-		if waits, err := store.ReportWaits(ctx, id, resume, time.Since(began)+doorOpTimeout); err != nil || !waits {
+	waits := r.Finished
+	try := func() error {
+		if !waits {
+			if canGoOn, err := store.CanGoOn(ctx, r.IncidentID, window); err != nil || canGoOn {
+				return err
+			}
+			waits = true
+		}
+		return store.Escalate(ctx, r.IncidentID, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	}
+	for {
+		err := try()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
 			return err
+		case <-time.After(doorOpTimeout / 10):
 		}
 	}
-	return store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 }
 
 // offer looks the caller up, plays what waits for them and reports whether
