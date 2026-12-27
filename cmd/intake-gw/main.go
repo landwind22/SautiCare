@@ -144,7 +144,8 @@ func run(log *slog.Logger) error {
 		Requests:  reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received, including transport rejections."),
 		Fallbacks: reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
 		Duration:  reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
-	}, wiring.FrontDoor{Report: svc, Responder: menu, Log: log}, log)
+	}, wiring.FrontDoor{Report: svc, Responder: menu, Log: log,
+		Failures: reg.Counter("sauti_ussd_menu_failures_total", "USSD callbacks whose number could not be looked up, or whose responder got no menu.")}, log)
 	if err != nil {
 		return err
 	}

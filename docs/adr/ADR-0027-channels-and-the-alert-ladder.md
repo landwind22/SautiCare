@@ -48,7 +48,7 @@ Chosen option: **ports, adapters, attempts claimed once**.
   - All copy is PENDING, and production refuses it.
 - Caller notices go to the caller's number only: the callback given at screen 8, otherwise the number called from. `op.caller_contact` returns it sealed and bound to its row. Responder messages go to the responder's number only.
 
-**Responder menu** (`respond`, intake-gw, `SAUTI_USSD_RESPONDER_CODES`):
+**Responder menu** (`respond`, intake-gw; on the one code that everyone dials, since [ADR-0067](ADR-0067-one-code-and-one-number.md)):
 - A registered responder is recognised by the keyed hash of their number.
 - They can accept their most recent alert, then hear where to go. A late accept hears "already taken".
 - They can decline it. Once decision 6's amendment allows, they choose from the role's closed list, whose last option is Other (Build Prompt §10.5, verbatim); the code is stored (scenario 10).

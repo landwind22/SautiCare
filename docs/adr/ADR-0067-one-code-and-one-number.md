@@ -35,9 +35,11 @@ Chosen: **one code and one number. Sauti recognises who is calling by the keyed 
 | Anyone who is not a registered responder | Tool 1, screen 1, as before |
 | A registered responder | their menu: 1 accept, 2 decline, 3 availability, and the new 4, which starts Tool 1 |
 
-- The lookup has 250 ms. If it fails on the first screen, the caller gets Tool 1.
+- The lookup has 250 ms, and a responder's first menu another 250 ms. If either fails on the first screen, the person gets Tool 1.
+- Key 4 starts Tool 1 even while the lookup or the alerts cannot be read.
 - A session that has begun Tool 1 stays in Tool 1. Its "1" for a language can never be read as "1 Accept".
 - If the lookup fails in the middle of a responder's menu, the screen gives the free voice line. The keys are not taken as answers to Tool 1.
+- Each such failure is counted, and `SautiResponderMenuFailing` pages, because the responder cannot accept on the code meanwhile.
 - `SAUTI_USSD_RESPONDER_CODES` is gone. intake-gw refuses to start while it is set, so that no responder is left with a dead code.
 
 **The number** (`internal/platform/ivr/frontdoor.go`, in ivr-controller):
@@ -49,11 +51,12 @@ Chosen: **one code and one number. Sauti recognises who is calling by the keyed 
 | A responder with an alert they can still answer | one prompt: dial the code to answer it, or press any key for a new emergency |
 
 - Any other key, 15 seconds of silence, a failed lookup or a prompt that does not play leads to the emergency questions. The lookup has 1 second.
-- Key 1 sends the call to the `sauti-bridge` dialplan context, and so to the masked bridge. The bridge looks the number up again and works as [ADR-0028](ADR-0028-masked-bridge-and-surge.md) says.
+- A caller whose finished report nobody has accepted hears the emergency questions. Their number alone does not show that they reported. Off the call's path, their report rings the coordinator line, at most once in 10 minutes, as it does for a caller on the bridge.
+- Key 1 sends the call to the `sauti-bridge` dialplan context, and so to the masked bridge. The dialplan names that context when it hands a call over. An older dialplan does not, and then nothing is offered. If Asterisk refuses the transfer, a coordinator takes the call, and the incident that it was about is escalated. The bridge looks the number up again and works as [ADR-0028](ADR-0028-masked-bridge-and-surge.md) says.
 - **An incoming call accepts no alert.** Anyone can forge the number that a voice call shows. The mobile network vouches for the number of a USSD session, and Sauti itself dials the responder on an alert call. Those stay the only two ways to accept.
 - `SAUTI_ARI_CALLER_ID`, the number that Sauti shows, is the same toll-free number. A person who rings back a missed call reaches this front door.
 
-**Triage stays automatic, and stays a signed table of rules** ([ADR-0019](ADR-0019-signed-triage-decision-table.md)). No person takes part in it. The table gives the same answer to the same keys every time, in microseconds, without the internet, and a clinician can read and sign it. [What is automatic, and when a person steps in](../reference/automatic-and-human.md) lists every case that reaches a coordinator.
+**Triage stays automatic, and stays a signed table of rules** ([ADR-0019](ADR-0019-signed-triage-decision-table.md)). No person takes part in it. The table gives the same answer to the same keys every time, in microseconds, without the internet, and a clinician can read and sign it. [What is automatic, and when a person steps in](../reference/automatic-and-human.md) lists the cases that reach a coordinator.
 
 This replaces, and only this:
 - in [ADR-0027](ADR-0027-channels-and-the-alert-ladder.md), the responder menu's own service code;
@@ -74,14 +77,16 @@ This replaces, and only this:
 * Good: a responder who sees a missed call from Sauti rings back and is told what to do.
 * Bad: a registered responder who reports an emergency presses one more key. So does a caller who already has a helper on the way. T1 is recorded after that key.
 * Bad: the emergency questions wait for the lookup, up to 250 ms on USSD and 1 second on voice when the database is slow.
-* Bad: a person who forges a number can learn, from the first prompt, that this number has a helper on the way, or belongs to a responder with an alert waiting. The bridge number already gave the first away. The second is new, lasts only while the alert can be answered, and gives no name, place or number.
-* Neutral: a caller whose report has nobody assigned yet hears the emergency questions, like anyone else. A second report about the same emergency is merged ([ADR-0022](ADR-0022-deduplication-merge-and-split.md)). Before, such a call to the bridge number was escalated quietly. The escalations for a slow or failed search still run.
+* Bad: a person who forges a number can learn, from the first prompt, that this number has a helper on the way, or belongs to a responder with an alert waiting. The bridge number already gave the first away. The second is new, lasts while the alert can be answered, up to an hour, and gives no name, place or number. An attacker who files a false report can cause such an alert, and so test whether a number is a registered responder's. The prompt stays because a responder who sees a missed call rings back, and would otherwise hear only the emergency questions. The Data Protection Officer should review this.
+* Bad: a caller whose report nobody has accepted, and who answers the questions again, makes a second report. It is merged with the first only within 15 minutes, for the same kind of emergency and a known landmark ([ADR-0022](ADR-0022-deduplication-merge-and-split.md)). Otherwise responders are alerted twice, which is the safe error.
+* Bad: if ivr-controller crashes while a caller hears the choice, the caller still goes to a coordinator, live, but no escalation is recorded. A normal stop records one for the incident that the choice was about.
+* Neutral: a responder who dials the code and a key in one go (`*384*1*1#`) accepts at once, on networks that pass the key on. The next screen names the place.
 * Neutral: two more recordings are needed, `sauti/connect-or-report` and `sauti/alert-waiting`. Each is in both languages, because the caller's language is not known yet.
 
 Not tested here: a call on a real telephone line, and a code on a real network.
 
 ## Confirmation
 
-- USSD: `internal/platform/wiring/frontdoor_test.go::TestFrontDoor`, `::TestFrontDoorShowsNoMenuWhenTheSessionIsUnknown`; `internal/respond/ussd_test.go::TestRecogniseOnlyRegisteredNumbers`, `::TestResponderCanReportFromTheMenu`; `tests/e2e/frontdoor_test.go::TestAResponderReportsOnTheOneCode`; `cmd/intake-gw/main_test.go::TestTheRetiredResponderCodeIsRefused`.
-- Voice: `internal/platform/ivr/frontdoor_test.go::TestTheEmergencyQuestionsComeFirst`, `::TestASlowLookupDoesNotHoldTheQuestionsBack`, `::TestTheFrontDoorOffers`, `::TestAnUnansweredFrontDoorIsAReport`, `::TestARefusedConnectionGoesToACoordinator`, `::TestOffers`; `internal/platform/ivr/dialplan_test.go::TestOneInboundContext`; `internal/platform/wiring/scenarios_integration_test.go::TestScenario1RedTraumaThroughTheChannels`, `::TestAResponderRingsBackAboutAnAlert`.
+- USSD: `internal/platform/wiring/frontdoor_test.go::TestFrontDoor`, `::TestFrontDoorShowsNoMenuWhenTheSessionIsUnknown`, `::TestASlowLookupLeavesTimeForTheQuestions`, `::TestAFailedMenuNeverBlocksAReport`; `internal/respond/ussd_test.go::TestRecogniseOnlyRegisteredNumbers`, `::TestResponderCanReportFromTheMenu`; `tests/e2e/frontdoor_test.go::TestAResponderReportsOnTheOneCode`; `cmd/intake-gw/main_test.go::TestTheRetiredResponderCodeIsRefused`.
+- Voice: `internal/platform/ivr/frontdoor_test.go::TestTheEmergencyQuestionsComeFirst`, `::TestASlowLookupDoesNotHoldTheQuestionsBack`, `::TestTheFrontDoorOffers`, `::TestARefusedOfferIsAReport`, `::TestAnUnansweredFrontDoorIsAReport`, `::TestARefusedConnectionGoesToACoordinator`, `::TestACallDroppedAtTheDoorIsCounted`, `::TestACallerWhoRingsBackUnhelpedIsEscalated`, `::TestOffers`; `internal/platform/ivr/dialplan_test.go::TestOneInboundContext`; `internal/platform/wiring/scenarios_integration_test.go::TestScenario1RedTraumaThroughTheChannels`, `::TestAResponderRingsBackAboutAnAlert`.
 - Texts: `internal/config/sms_test.go::TestTextsNameOneCode`.

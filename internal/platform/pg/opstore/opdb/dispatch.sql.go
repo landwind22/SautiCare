@@ -104,6 +104,18 @@ func (q *Queries) AlertForAttempt(ctx context.Context, attemptID pgtype.UUID) (A
 	return i, err
 }
 
+const alertWaits = `-- name: AlertWaits :one
+SELECT op.responder_alert_waits($1::uuid)::boolean AS waits
+`
+
+// Whether the responder has an alert that the menu can still answer (ADR-0067).
+func (q *Queries) AlertWaits(ctx context.Context, responderID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, alertWaits, responderID)
+	var waits bool
+	err := row.Scan(&waits)
+	return waits, err
+}
+
 const autoSuspendDispatch = `-- name: AutoSuspendDispatch :one
 SELECT op.auto_suspend_dispatch($1::int, $2::int)::boolean AS changed
 `

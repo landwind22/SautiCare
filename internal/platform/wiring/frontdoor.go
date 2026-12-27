@@ -9,11 +9,13 @@ import (
 
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/respond"
 )
 
-// recogniseWithin bounds the lookup of who is calling, so that a slow one
-// leaves Tool 1 most of the callback's 800 ms (spec §7.5).
+// recogniseWithin bounds each step before a first screen (who is calling, and
+// their menu), so that slow ones leave Tool 1 time to answer within the
+// callback's 800 ms (spec §7.5).
 const recogniseWithin = 250 * time.Millisecond
 
 // Reporter is Tool 1 on USSD (intake.Service).
@@ -30,12 +32,16 @@ type ResponderMenu interface {
 
 // FrontDoor serves everyone on one USSD code (ADR-0067). A registered
 // responder gets their menu, which can also start a report; every other
-// number goes straight to Tool 1. Reporting never waits for recognition: a
-// caller Sauti fails to look up is asked the questions.
+// number goes straight to Tool 1. A fault in recognition or in the menu never
+// stops a report: a caller Sauti fails to look up, a responder whose menu
+// fails to open, and one who presses 4 all get the questions.
 type FrontDoor struct {
 	Report    Reporter
 	Responder ResponderMenu
 	Log       *slog.Logger
+	// Failures counts callbacks whose number could not be looked up, or whose
+	// responder got no menu.
+	Failures *metrics.Counter
 }
 
 // HandleUSSD answers one callback.
@@ -43,11 +49,13 @@ func (d FrontDoor) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake
 	lctx, cancel := context.WithTimeout(ctx, recogniseWithin)
 	id, known, err := d.Responder.Recognise(lctx, r.Phone)
 	cancel()
+	if err != nil {
+		d.failed(err)
+	}
 	if err == nil && !known {
 		return d.Report.HandleUSSD(ctx, r)
 	}
 	if err != nil && r.Text == "" {
-		d.Log.Error("ussd caller not looked up; asking the emergency questions", "err", err)
 		return d.Report.HandleUSSD(ctx, r)
 	}
 	// A session answering Tool 1 stays there: a number looked up only now
@@ -58,12 +66,32 @@ func (d FrontDoor) HandleUSSD(ctx context.Context, r intake.USSDRequest) (intake
 		return intake.Screen{}, berr
 	case began:
 		return d.Report.HandleUSSD(ctx, r)
+	case err != nil && r.Text == "4": // the menu's key for a report
+		return d.Report.HandleUSSD(ctx, r)
 	case err != nil: // mid-menu: these keys are not answers to Tool 1
 		return intake.Screen{}, err
 	}
-	sc, err := d.Responder.Menu(ctx, id, r)
+	mctx := ctx
+	if r.Text == "" {
+		mctx, cancel = context.WithTimeout(ctx, recogniseWithin)
+		defer cancel()
+	}
+	sc, err := d.Responder.Menu(mctx, id, r)
 	if errors.Is(err, respond.ErrReport) {
 		return d.Report.HandleUSSD(ctx, r)
 	}
+	if err != nil {
+		d.failed(err)
+		if r.Text == "" {
+			return d.Report.HandleUSSD(ctx, r)
+		}
+	}
 	return sc, err
+}
+
+func (d FrontDoor) failed(err error) {
+	d.Log.Error("ussd caller not looked up, or menu not opened", "err", err)
+	if d.Failures != nil {
+		d.Failures.Add(1)
+	}
 }

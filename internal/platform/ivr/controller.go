@@ -18,6 +18,7 @@ import (
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // Event types re-exported from the ARI client.
@@ -85,7 +86,11 @@ type Options struct {
 	OnEscalationLost func()
 	// Offers finds what waits for a caller's number before the emergency
 	// questions (Offers in this package; nil: nothing ever does).
-	Offers func(ctx context.Context, callID, from string) (Offer, error)
+	Offers OffersFunc
+	// LookupFailures counts callers whose number could not be looked up.
+	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
+	// an offer was heard: they opened no report of their own.
+	LookupFailures, DroppedAtDoor *metrics.Counter
 }
 
 // maxCallbackDigits bounds a typed callback number (E.164 is at most 15).
@@ -556,6 +561,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 			c.noInput(ctx, st)
 		}
 	case EventStasisEnd, EventHangupRequest:
+		c.leftAtDoor(st)
 		st.ended = true
 	}
 }
@@ -577,7 +583,7 @@ func (c *Controller) start(ctx context.Context, st *call, e Event) {
 	if st.phone, err = pii.ParsePhone(e.CallerNumber); err != nil {
 		st.phone = pii.Phone{}
 	}
-	if c.offer(ctx, st, e.CallerNumber); st.offered == OfferNothing {
+	if !c.offer(ctx, st, e) {
 		c.report(ctx, st)
 	}
 }
@@ -688,11 +694,14 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 		return
 	} else if err != nil {
 		c.log.Error("ivr play failed", "channel", st.ch, "err", err)
-		if end {
+		switch {
+		case end:
 			c.hangup(ctx, st)
-			return
+		case st.offered != OfferNothing:
+			c.report(ctx, st)
+		default:
+			c.handOver(ctx, st)
 		}
-		c.handOver(ctx, st)
 		return
 	}
 	// The backstop: if the prompt's end is never reported, silence is still
@@ -713,6 +722,7 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 // transfer and the hang-up both failed.
 func (c *Controller) handOver(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
+	c.leftAtDoor(st)
 	c.escalate(ctx, st)
 	c.present(ctx, st)
 	octx, cancel := c.op(ctx)

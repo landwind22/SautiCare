@@ -1015,6 +1015,33 @@ func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterRespond
 	return registered, err
 }
 
+const reportWaits = `-- name: ReportWaits :many
+SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
+  FROM op.incidents WHERE id = $1::uuid
+`
+
+// Whether an incident is a finished report that nobody has accepted: its
+// caller rings back because no help has come (ADR-0067), not to finish it.
+func (q *Queries) ReportWaits(ctx context.Context, id pgtype.UUID) ([]bool, error) {
+	rows, err := q.db.Query(ctx, reportWaits, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []bool
+	for rows.Next() {
+		var waits bool
+		if err := rows.Scan(&waits); err != nil {
+			return nil, err
+		}
+		items = append(items, waits)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const responderByPhone = `-- name: ResponderByPhone :many
 SELECT id FROM op.responders WHERE phone_mac = ANY ($1::bytea[]) AND status <> 'retired' LIMIT 2
 `

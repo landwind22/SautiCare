@@ -70,6 +70,13 @@ func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (u
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
+// ReportWaits reports whether the incident is a finished report that nobody
+// has accepted (op_ivr).
+func (s *Store) ReportWaits(ctx context.Context, id uuid.UUID) (bool, error) {
+	w, err := s.q.ReportWaits(ctx, pgID(id))
+	return len(w) == 1 && w[0], mapErr(err)
+}
+
 // Escalate records an incident.escalated event for reason through the
 // single write path, once per scope (a bridge call) and, with every > 0,
 // once per window of that length on the database's clock.

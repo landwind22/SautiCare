@@ -133,6 +133,10 @@ func (s *Service) Recognise(ctx context.Context, phone pii.Phone) (uuid.UUID, bo
 // screen is recomputed from the accumulated text, an invalid choice
 // re-prompting in place, so a retried callback gets the same answer.
 func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) (intake.Screen, error) {
+	keys := tokens(r.Text)
+	if len(keys) > 0 && keys[0] == "4" { // needs no alert: a report does not wait for that read
+		return intake.Screen{}, ErrReport
+	}
 	lang := s.c.Language
 	end := func(name string, v map[string]string) (intake.Screen, error) {
 		return intake.Screen{Text: s.fill(s.c.Copy.Text(name, lang), v), End: true}, nil
@@ -155,7 +159,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		}
 	}
 	at, invalid := atTop, false
-	for _, in := range tokens(r.Text) {
+	for _, in := range keys {
 		invalid = false
 		switch at {
 		case atTop:

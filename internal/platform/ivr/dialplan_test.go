@@ -47,7 +47,7 @@ func section(conf, name string) []string {
 func TestDialplanFallsBackToACoordinator(t *testing.T) {
 	conf := dialplan(t)
 	inbound := section(conf, "sauti-ivr-inbound")
-	stasis := slices.IndexFunc(inbound, func(l string) bool { return strings.Contains(l, "Stasis(sauti-ivr)") })
+	stasis := slices.IndexFunc(inbound, func(l string) bool { return strings.Contains(l, "Stasis(sauti-ivr,"+BridgeContext+")") })
 	if stasis < 0 || stasis+1 >= len(inbound) ||
 		!strings.Contains(inbound[stasis+1], `GotoIf($["${STASISSTATUS}"="FAILED"]?`+FallbackContext+`,s,1)`) {
 		t.Fatalf("no fallback straight after Stasis: %q", inbound)

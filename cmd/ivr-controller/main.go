@@ -163,20 +163,9 @@ func run(log *slog.Logger) error {
 	// A handed-over call's caller ID is masked by the fallback dialplan
 	// (SAUTI_CALLER_ID in extensions.conf), never by an ARI request (rule 5).
 	reg := metrics.NewRegistry()
-	// A hand-over escalation still refused after its retries is lost; the
-	// runbook recovers it with sautictl incident escalate-handover.
-	lost := reg.Counter("sauti_ivr_handover_escalation_lost_total", "Hand-over escalations still refused after 10 minutes of retries.")
 	dial, line, callerID := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL"), os.Getenv("SAUTI_ARI_CALLER_ID")
 	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
-	// Something is offered before the emergency questions only where this
-	// process can call out: without a bridge there is nobody to connect to.
-	var offers func(ctx context.Context, callID, from string) (ivr.Offer, error)
-	if dial != "" && callerID != "" {
-		offers = ivr.Offers(store, ids)
-	}
-	ctrl := ivr.New(client, built.Service, log, ivr.Options{NoInput: 15 * time.Second, MaxReprompts: 2, MaxNoMatch: 3,
-		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
-		OnEscalationLost: func() { lost.Add(1) }, Offers: offers})
+	ctrl := ivr.New(client, built.Service, log, callOptions(reg, store, ids, log, dial, callerID))
 
 	admin := http.NewServeMux()
 	admin.Handle("/livez", health.Handler(map[string]health.Check{}, nil))
@@ -323,6 +312,24 @@ func run(log *slog.Logger) error {
 	}
 	_ = adminSrv.Shutdown(sctx)
 	return nil
+}
+
+// callOptions tunes the toll-free line's calls. Something is offered before
+// the emergency questions only where this process can call out: without a dial
+// template and a caller ID there is no bridge to connect to.
+func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys, log *slog.Logger, dial, callerID string) ivr.Options {
+	// A hand-over escalation still refused after its retries is lost; the
+	// runbook recovers it with sautictl incident escalate-handover.
+	lost := reg.Counter("sauti_ivr_handover_escalation_lost_total", "Hand-over escalations still refused after 10 minutes of retries.")
+	o := ivr.Options{NoInput: 15 * time.Second, MaxReprompts: 2, MaxNoMatch: 3,
+		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
+		OnEscalationLost: func() { lost.Add(1) },
+		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
+		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice.")}
+	if dial != "" && callerID != "" {
+		o.Offers = ivr.Offers(store, ids, log)
+	}
+	return o
 }
 
 // noInputSetting reads SAUTI_OUTBOUND_NO_INPUT: how long an answered

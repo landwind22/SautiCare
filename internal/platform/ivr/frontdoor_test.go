@@ -11,31 +11,56 @@ import (
 	"uuid"
 
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/responder"
 )
 
-func doorController(s *scripted, offers func(context.Context, string, string) (Offer, error)) (*Controller, *fakeARI) {
-	a := &fakeARI{}
-	return New(a, s, slog.New(slog.DiscardHandler), Options{NoInput: time.Hour, MaxReprompts: 2, Offers: offers}), a
+func doorController(s *scripted, offers OffersFunc) (*Controller, *fakeARI, *metrics.Registry) {
+	a, reg := &fakeARI{}, metrics.NewRegistry()
+	return New(a, s, slog.New(slog.DiscardHandler), Options{NoInput: time.Hour, MaxReprompts: 2, Offers: offers,
+		LookupFailures: reg.Counter("failed", ""), DroppedAtDoor: reg.Counter("dropped", "")}), a, reg
 }
 
-func offering(o Offer, err error) func(context.Context, string, string) (Offer, error) {
-	return func(context.Context, string, string) (Offer, error) { return o, err }
+// theirs is the incident every offered connection is about.
+var theirs = uuid.NewV7()
+
+func offering(o Offer, err error) OffersFunc {
+	return func(context.Context, string) (Offer, uuid.UUID, error) {
+		if o == OfferConnection {
+			return o, theirs, err
+		}
+		return o, uuid.UUID{}, err
+	}
+}
+
+// arrive is a call on the shipped dialplan (TestOneInboundContext).
+func arrive(from string) Event {
+	return Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: from, Args: []string{BridgeContext}}
 }
 
 // One number for everyone (ADR-0067). A caller with nothing waiting, or whom
 // Sauti cannot look up, hears the emergency questions first.
 func TestTheEmergencyQuestionsComeFirst(t *testing.T) {
-	for name, f := range map[string]func(context.Context, string, string) (Offer, error){
-		"no bridge here":   nil,
-		"nothing waiting":  offering(OfferNothing, nil),
-		"the lookup fails": offering(OfferConnection, errors.New("store down")),
+	for name, tc := range map[string]struct {
+		offers OffersFunc
+		args   []string
+		failed float64
+	}{
+		"no bridge here":       {nil, []string{BridgeContext}, 0},
+		"nothing waiting":      {offering(OfferNothing, nil), []string{BridgeContext}, 0},
+		"the lookup fails":     {offering(OfferConnection, errors.New("store down")), []string{BridgeContext}, 1},
+		"an older dialplan":    {offering(OfferConnection, nil), nil, 0},
+		"no such context here": {offering(OfferConnection, nil), []string{"other"}, 0},
 	} {
 		s := &scripted{prompts: prompts()}
-		c, a := doorController(s, f)
-		send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: callerNum})
+		c, a, reg := doorController(s, tc.offers)
+		send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: callerNum, Args: tc.args})
 		if _, snd := a.lastPlay(); a.playCount() != 1 || snd[0] != "sauti/language" || s.phone.E164() != callerNum {
 			t.Errorf("%s: played %v for %v", name, a.plays, s.phone)
+		}
+		if got, _ := reg.Value("failed"); got != tc.failed {
+			t.Errorf("%s: %v failed lookups counted, want %v", name, got, tc.failed)
 		}
 	}
 }
@@ -44,12 +69,12 @@ func TestTheEmergencyQuestionsComeFirst(t *testing.T) {
 func TestASlowLookupDoesNotHoldTheQuestionsBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &scripted{prompts: prompts()}
-		c, a := doorController(s, func(ctx context.Context, _, _ string) (Offer, error) {
+		c, a, _ := doorController(s, func(ctx context.Context, _ string) (Offer, uuid.UUID, error) {
 			<-ctx.Done()
-			return OfferNothing, ctx.Err()
+			return OfferNothing, uuid.UUID{}, ctx.Err()
 		})
 		ctx, cancel := context.WithCancel(t.Context())
-		c.Handle(ctx, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: callerNum})
+		c.Handle(ctx, arrive(callerNum))
 		time.Sleep(time.Second)
 		synctest.Wait()
 		if _, snd := a.lastPlay(); snd[0] != "sauti/language" {
@@ -71,8 +96,8 @@ func TestTheFrontDoorOffers(t *testing.T) {
 	}{{OfferConnection, "1", true}, {OfferConnection, "2", false}, {OfferConnection, "0", false}, {OfferConnection, "#", false},
 		{OfferAlert, "1", false}, {OfferAlert, "2", false}} {
 		s := &scripted{prompts: prompts()}
-		c, a := doorController(s, offering(tc.offer, nil))
-		send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: responderNum})
+		c, a, _ := doorController(s, offering(tc.offer, nil))
+		send(t, c, arrive(responderNum))
 		if _, snd := a.lastPlay(); !slices.Equal(snd, []string{offerSound[tc.offer]}) || !s.phone.IsZero() {
 			t.Fatalf("offer %v: first heard %v; report opened for %v", tc.offer, snd, s.phone)
 		}
@@ -87,14 +112,26 @@ func TestTheFrontDoorOffers(t *testing.T) {
 	}
 }
 
-// An offer nobody answers, or that cannot be played, is a report too.
+// An offer that Asterisk refuses to play is a report too, opened as if no
+// offer had been made.
+func TestARefusedOfferIsAReport(t *testing.T) {
+	s := &scripted{prompts: prompts()}
+	c, a, _ := doorController(s, offering(OfferConnection, nil))
+	a.failPlay = func(sounds []string) bool { return sounds[0] == offerSound[OfferConnection] }
+	send(t, c, arrive(responderNum))
+	if _, snd := a.lastPlay(); a.playCount() != 2 || snd[0] != "sauti/language" || s.phone.IsZero() || len(s.handedOver()) != 0 {
+		t.Fatalf("then %v, handed over %v", snd, s.handedOver())
+	}
+}
+
+// An offer nobody answers, or whose playback fails, is a report too.
 func TestAnUnansweredFrontDoorIsAReport(t *testing.T) {
 	for name, state := range map[string]string{"silence": "done", "not played": playbackFailed} {
 		synctest.Test(t, func(t *testing.T) {
 			s := &scripted{prompts: prompts()}
-			c, a := doorController(s, offering(OfferConnection, nil))
+			c, a, _ := doorController(s, offering(OfferConnection, nil))
 			ctx, cancel := context.WithCancel(t.Context())
-			c.Handle(ctx, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: responderNum})
+			c.Handle(ctx, arrive(responderNum))
 			synctest.Wait()
 			pb, _ := a.lastPlay()
 			c.Handle(ctx, Event{Type: EventPlaybackStarted, ChannelID: "ch1", PlaybackID: pb})
@@ -112,16 +149,41 @@ func TestAnUnansweredFrontDoorIsAReport(t *testing.T) {
 	}
 }
 
-// A connection Asterisk refuses ends with a person, never in silence.
+// A caller who hangs up during an offer opened no report, so the count is the
+// only record that they rang. A call that went on to a report is not counted.
+func TestACallDroppedAtTheDoorIsCounted(t *testing.T) {
+	for key, want := range map[string]float64{"": 1, "1": 0, "2": 0} {
+		s := &scripted{prompts: prompts()}
+		c, a, reg := doorController(s, offering(OfferConnection, nil))
+		send(t, c, arrive(callerNum))
+		if key != "" {
+			started(t, c, a, "ch1")
+			send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: key})
+		}
+		send(t, c, Event{Type: EventStasisEnd, ChannelID: "ch1"})
+		if got, _ := reg.Value("dropped"); got != want || len(s.handedOver()) != 0 {
+			t.Errorf("key %q: %v counted, want %v; handed over %v", key, got, want, s.handedOver())
+		}
+	}
+}
+
+// A connection Asterisk refuses goes to a coordinator, live and on the
+// incident it was about, and is hung up only if that is refused too.
 func TestARefusedConnectionGoesToACoordinator(t *testing.T) {
-	s := &scripted{prompts: prompts()}
-	c, a := doorController(s, offering(OfferConnection, nil))
-	send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: responderNum})
-	started(t, c, a, "ch1")
-	a.failContinue = true // both the bridge and the fallback
-	send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: "1"})
-	if len(s.handedOver()) != 1 || a.count(&a.hangups) != 1 {
-		t.Fatalf("handed over %v, hung up %v", s.handedOver(), a.hangups)
+	for _, tc := range []struct {
+		refused string // "": every context
+		put     []string
+		hangups int
+	}{{BridgeContext, []string{"ch1 " + FallbackContext + ",s,1"}, 0}, {"", nil, 1}} {
+		s := &scripted{prompts: prompts()}
+		c, a, _ := doorController(s, offering(OfferConnection, nil))
+		send(t, c, arrive(responderNum))
+		started(t, c, a, "ch1")
+		a.failContinue, a.failContext = true, tc.refused
+		send(t, c, Event{Type: EventDTMF, ChannelID: "ch1", Digit: "1"})
+		if got := s.handedAbout; !slices.Equal(got, []uuid.UUID{theirs}) || !slices.Equal(a.continues, tc.put) || a.count(&a.hangups) != tc.hangups {
+			t.Errorf("%q refused: handed over %v, put through %v, hung up %v", tc.refused, got, a.continues, a.hangups)
+		}
 	}
 }
 
@@ -133,30 +195,49 @@ func TestOffers(t *testing.T) {
 	resp := uuid.NewV7()
 	mine := target("1234567894", responder.RoleVHT)
 	isResponder := map[string]uuid.UUID{responderNum: resp}
-	with := func(outcome string, actionable bool) *dispatch.ResponderAlert {
-		return &dispatch.ResponderAlert{AlertID: uuid.NewV7(), Outcome: outcome, Actionable: actionable}
-	}
 	for name, tc := range map[string]struct {
 		store *bridgeStore
 		from  string
 		want  Offer
 	}{
 		"a responder on an incident": {&bridgeStore{responders: isResponder, byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {mine}},
-			menuAlert: with(dispatch.OutcomePending, false)}, responderNum, OfferConnection},
+			alertWaits: true}, responderNum, OfferConnection},
 		"a caller whose helper is coming": {&bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {mine}}}, callerNum, OfferConnection},
-		"a responder with a new alert":    {&bridgeStore{responders: isResponder, menuAlert: with(dispatch.OutcomePending, false)}, responderNum, OfferAlert},
-		"a late responder still needed":   {&bridgeStore{responders: isResponder, menuAlert: with(dispatch.OutcomeNoResponse, true)}, responderNum, OfferAlert},
-		"a late responder not needed":     {&bridgeStore{responders: isResponder, menuAlert: with(dispatch.OutcomeNoResponse, false)}, responderNum, OfferNothing},
+		"a responder with an alert":       {&bridgeStore{responders: isResponder, alertWaits: true}, responderNum, OfferAlert},
 		"a responder with nothing":        {&bridgeStore{responders: isResponder}, responderNum, OfferNothing},
 		"a report with nobody assigned":   {&bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}}, callerNum, OfferNothing},
-		"an unknown number":               {&bridgeStore{menuAlert: with(dispatch.OutcomePending, false)}, callerNum, OfferNothing},
+		"an unknown number":               {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
 		"a withheld number":               {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
 	} {
-		if got, err := Offers(tc.store, bridgeKeys{})(t.Context(), "ch1", tc.from); err != nil || got != tc.want {
-			t.Errorf("%s: %v %v, want %v", name, got, err, tc.want)
+		got, about, err := Offers(tc.store, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
+		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
+			t.Errorf("%s: %v about %v, %v; want %v", name, got, about, err, tc.want)
 		}
 	}
-	if _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{})(t.Context(), "ch1", callerNum); err == nil {
+	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
 		t.Error("a failed lookup is not reported")
+	}
+}
+
+// A caller who rings back because nobody has accepted their report is asked
+// the questions, and their report rings the coordinator line, once per window
+// with the bridge's own. One who rings back to finish a report does not.
+func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
+	for _, waits := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			id := uuid.NewV7()
+			st := &bridgeStore{open: map[string]uuid.UUID{callerNum: id}, reportWaits: waits}
+			if got, _, err := Offers(st, bridgeKeys{}, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
+				t.Fatalf("offered %v %v", got, err)
+			}
+			synctest.Wait()
+			var want []string
+			if waits {
+				want = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
+			}
+			if !slices.Equal(st.escalated, want) {
+				t.Errorf("waits %v: escalated %v, want %v", waits, st.escalated, want)
+			}
+		})
 	}
 }

@@ -626,12 +626,15 @@ func (b *Bridge) noAnswer(ctx context.Context, st *bridgeCall) {
 
 // quietWindow bounds the quiet escalation of an open report found on the
 // bridge: at most once per incident per window, measured by the database's
-// clock, however often the number calls.
-const quietWindow = 10 * time.Minute
+// clock, however often the number calls (quietScope is its key).
+const (
+	quietWindow = 10 * time.Minute
+	quietScope  = "bridge-open"
+)
 
 func (b *Bridge) escalateQuietly(ctx context.Context, id uuid.UUID) {
 	if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, "bridge-open", quietWindow)
+		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 	}); err != nil {
 		b.c.Log.Error("bridge escalation not recorded", "incident", id, "err", err)
 	}

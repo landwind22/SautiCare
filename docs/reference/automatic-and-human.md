@@ -19,23 +19,34 @@ Sauti triages and dispatches without a person. A coordinator is rung when an aut
 
 ## When a coordinator is rung
 
-The coordinator line rings every 2 minutes until somebody presses 1. After 3 unanswered rings the backup line rings too. After 10 minutes the engineer on call is paged.
+The coordinator line rings every 2 minutes until somebody presses 1. After 3 unanswered rings the backup line rings too. An escalation that has waited over 10 minutes pages the engineer on call, once the paging service is set up (P0).
 
 | What happened | When | Reason code |
 |---|---|---|
 | The rules could not run. The case is treated as red | at once | `triage_rule_error` |
 | A red case has a role that nobody has accepted | 3 minutes after dispatch began | `red_no_acceptance` |
 | Nobody is left to ask for a role | at once | `no_eligible_responder` |
-| Dispatch has done nothing, or could not process the case | after 2 minutes, or at once | `dispatch_stalled`, `dispatch_error` |
+| Dispatch has done nothing before anyone accepted, or could not process the case | after 2 minutes, or at once | `dispatch_stalled`, `dispatch_error` |
 | The caller stopped answering after a danger sign, after a red result, or after giving a ward | after 120 seconds of silence | `abandoned_after_danger_yes`, `abandoned_red_before_dispatch`, `dispatch_not_started` |
 | The voice line could not go on: three wrong keys, silence after an answer, or a fault. The caller is also put through | at once | `voice_handed_over` |
 | The caller rang their helper and nobody answered. The caller is also put through | at once | `bridge_unanswered` |
+| The caller rang back, and nobody has accepted their report | at once, at most once in 10 minutes | `bridge_unanswered` |
+| The responder reports that they cannot find the patient, or that the place is unsafe | at once | `assigned_follow_up` |
 | Dispatch is suspended, by staff or by the stopping rule | at once | `dispatch_suspended` |
 | Somebody accepted, but the patient has not left the scene and the case is still open | 20 minutes after the first acceptance | `assigned_follow_up` |
+
+With `mode: amended`, three more reasons apply: `no_responder_nearby`, `forwarded_to_facility` and `no_facility_acknowledged`.
 
 The [runbook](../runbooks/no-eligible-responders.md) says what to do for each, and lists the codes that only a flag or an old record can give.
 
 A person also closes each finished case on the console. Nothing waits for that: a responder is free as soon as their part is recorded as done.
+
+## Cases that reach nobody today
+
+Both are known, and both are decisions for the Medical Director or the PI.
+
+- A caller who answers no danger sign, or does not know, and whose call drops before they give a ward ([finding V-07](../explanation/evaluation-audit-2026-11.md)).
+- A caller who reports a danger sign and then chooses "somewhere else" as the ward, unless `out_of_area_escalate_after_danger` is on.
 
 ## What would leave less for people to do
 

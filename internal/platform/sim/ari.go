@@ -336,7 +336,7 @@ func (f *FakeARI) StartCall(channelID, callerNumber string) {
 	f.mu.Lock()
 	f.apps[channelID] = "sauti-ivr"
 	f.mu.Unlock()
-	f.Emit(event{"type": "StasisStart", "args": []string{},
+	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge"},
 		"channel": map[string]any{"id": channelID, "state": "Ring", "caller": map[string]string{"number": callerNumber}}})
 }
 

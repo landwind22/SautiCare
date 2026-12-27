@@ -189,26 +189,26 @@ func (bridgeKeys) PhoneLookupMACs(_ context.Context, p pii.Phone) ([]crypto.MAC,
 }
 
 type bridgeStore struct {
-	mu         sync.Mutex
-	failLookup bool
-	slowFinish bool                 // the end of a call is logged only when its time runs out
-	responders map[string]uuid.UUID // MAC sum → responder
-	byResp     map[uuid.UUID][]dispatch.BridgeTarget
-	byCaller   map[string][]dispatch.BridgeTarget // MAC sum → targets
-	phones     map[uuid.UUID]string               // responder → number (default responderNum)
-	begun      []string                           // initiated_by
-	answered   int
-	finished   map[uuid.UUID]string
-	open       map[string]uuid.UUID     // MAC sum → the open incident reported from it
-	menuAlert  *dispatch.ResponderAlert // the alert the responder's menu shows
-	escalated  []string                 // "<incident> <reason> <scope>"
+	mu          sync.Mutex
+	failLookup  bool
+	slowFinish  bool                 // the end of a call is logged only when its time runs out
+	responders  map[string]uuid.UUID // MAC sum → responder
+	byResp      map[uuid.UUID][]dispatch.BridgeTarget
+	byCaller    map[string][]dispatch.BridgeTarget // MAC sum → targets
+	phones      map[uuid.UUID]string               // responder → number (default responderNum)
+	begun       []string                           // initiated_by
+	answered    int
+	finished    map[uuid.UUID]string
+	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
+	alertWaits  bool                 // the responder's menu can answer an alert
+	reportWaits bool                 // a finished report that nobody has accepted
+	escalated   []string             // "<incident> <reason> <scope>"
 }
 
-func (s *bridgeStore) MenuAlert(context.Context, []byte, uuid.UUID) (dispatch.ResponderAlert, bool, error) {
-	if s.menuAlert == nil {
-		return dispatch.ResponderAlert{}, false, nil
-	}
-	return *s.menuAlert, true, nil
+func (s *bridgeStore) AlertWaits(context.Context, uuid.UUID) (bool, error) { return s.alertWaits, nil }
+
+func (s *bridgeStore) ReportWaits(context.Context, uuid.UUID) (bool, error) {
+	return s.reportWaits, nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {

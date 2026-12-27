@@ -198,6 +198,10 @@ SELECT m.alert_id::uuid AS id, m.incident_id::uuid AS incident_id, m.role::text 
 FROM op.responder_menu_alert(sqlc.arg(session_key)::bytea, sqlc.arg(responder_id)::uuid)
      AS m(alert_id, incident_id, role, outcome, reference, severity, category, ward, landmark, language, assigned, actionable);
 
+-- Whether the responder has an alert that the menu can still answer (ADR-0067).
+-- name: AlertWaits :one
+SELECT op.responder_alert_waits(sqlc.arg(responder_id)::uuid)::boolean AS waits;
+
 -- name: AvailableUntil :many
 SELECT upper(period)::timestamptz AS until FROM op.availability
 WHERE responder_id = sqlc.arg(responder_id)::uuid AND period @> clock_timestamp();

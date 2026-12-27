@@ -41,13 +41,18 @@ func phoneOf(t *testing.T, n int) pii.Phone {
 
 func dialMenu(t *testing.T, s *respond.Service, phone pii.Phone, text string) intake.Screen {
 	t.Helper()
+	return dialMenuIn(t, s, "R", phone, text)
+}
+
+func dialMenuIn(t *testing.T, s *respond.Service, session string, phone pii.Phone, text string) intake.Screen {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	id, ok, err := s.Recognise(ctx, phone)
 	if err != nil || !ok {
 		t.Fatalf("responder not recognised: %v %v", ok, err)
 	}
-	sc, err := s.Menu(ctx, id, intake.USSDRequest{Provider: "at", SessionID: "R", ServiceCode: "*384*1#", Phone: phone, Text: text})
+	sc, err := s.Menu(ctx, id, intake.USSDRequest{Provider: "at", SessionID: session, ServiceCode: "*384*1#", Phone: phone, Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}

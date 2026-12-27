@@ -223,7 +223,7 @@ func TestAcceptFromTheMenu(t *testing.T) {
 	w, _ := g.Ward("w01")
 	done := dial(t, s, "1")
 	if !done.End || !strings.Contains(done.Text, "123 456 7894") || !strings.Contains(done.Text, w.Name.EN) || len(f.accepted) != 1 ||
-		!strings.Contains(done.Text, "bridge line") {
+		!strings.Contains(done.Text, "ring 0800-XXX-XXX and press 1") {
 		t.Fatalf("accepted %q %v", done.Text, f.accepted)
 	}
 	f.accept = dispatch.AlreadyTaken
@@ -291,7 +291,7 @@ func TestMenuShowsTheActiveAssignment(t *testing.T) {
 	w, _ := g.Ward("w01")
 	top := dial(t, s, "")
 	if top.End || !strings.Contains(top.Text, "123 456 7894") || !strings.Contains(top.Text, w.Name.EN) ||
-		strings.Contains(top.Text, "1 Accept") || !strings.Contains(top.Text, "3 Availability") || !strings.Contains(top.Text, "Bridge.") {
+		strings.Contains(top.Text, "1 Accept") || !strings.Contains(top.Text, "3 Availability") {
 		t.Fatalf("assigned menu %q", top.Text)
 	}
 	if strings.Contains(top.Text, "0772") || strings.Contains(top.Text, "+256") {
@@ -381,7 +381,7 @@ func TestALapsedAlertWithItsRoleOpenCanBeAccepted(t *testing.T) {
 		if menu := dial(t, s, ""); menu.End || !strings.Contains(menu.Text, "1 Accept") || !strings.Contains(menu.Text, "123 456 7894") {
 			t.Fatalf("%s: lapsed, role open: menu %q", role, menu.Text)
 		}
-		if done := dial(t, s, "1"); !done.End || len(f.accepted) != 1 || f.accepted[0] != a.AlertID || !strings.Contains(done.Text, "bridge line") {
+		if done := dial(t, s, "1"); !done.End || len(f.accepted) != 1 || f.accepted[0] != a.AlertID || !strings.Contains(done.Text, "ring 0800-XXX-XXX and press 1") {
 			t.Fatalf("%s: late accept %q %v", role, done.Text, f.accepted)
 		}
 		if sc := dial(t, s, "2"); !sc.End || strings.Contains(sc.Text, "No longer needed") || len(f.declined) != 0 {

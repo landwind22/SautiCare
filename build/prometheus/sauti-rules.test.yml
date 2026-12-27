@@ -620,3 +620,37 @@ tests:
             exp_annotations:
               summary: A voice hand-over escalation was still refused after retries and needs operator recovery.
               runbook: docs/runbooks/ivr-controller-down.md
+
+  - name: responders who lose their menu page
+    input_series:
+      - series: 'sauti_ussd_menu_failures_total{instance="intake-gw-a"}'
+        values: '0 1 1 3 4 4'
+      - series: 'sauti_ussd_menu_failures_total{instance="intake-gw-b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m # one failure
+        alertname: SautiResponderMenuFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiResponderMenuFailing
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: Sauti cannot tell who dials the code, or open their menu; responders may be unable to accept on it.
+              runbook: docs/runbooks/intake-gateway-errors.md
+
+  - name: failing voice lookups warn
+    input_series:
+      - series: 'sauti_ivr_lookup_failures_total{instance="ivr-controller-a"}'
+        values: '0 1 1 3 4 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiVoiceLookupFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiVoiceLookupFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: The voice line cannot look numbers up; callers with a helper on the way are not offered the connection.
+              runbook: docs/runbooks/ivr-controller-down.md

@@ -303,7 +303,7 @@ func throughTheFrontDoor(t *testing.T, r *engineRig, ch string, phone pii.Phone)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var none ivr.Intake // a report here is a nil call: the test fails loudly
-	ctrl := ivr.New(client, none, slog.New(slog.DiscardHandler), ivr.Options{NoInput: time.Minute, Offers: ivr.Offers(r.ivr, r.ids)})
+	ctrl := ivr.New(client, none, slog.New(slog.DiscardHandler), ivr.Options{NoInput: time.Minute, Offers: ivr.Offers(r.ivr, r.ids, slog.New(slog.DiscardHandler))})
 	go func() { _ = ctrl.Run(ctx, client) }()
 	select {
 	case <-fake.Connected():
@@ -331,29 +331,44 @@ func throughTheFrontDoor(t *testing.T, r *engineRig, ch string, phone pii.Phone)
 
 // A responder who missed Sauti's call rings the toll-free number back
 // (ADR-0067). As op_ivr, on the real lookups, they are told that the alert is
-// waiting on the code while the menu can still answer it, and offered the
-// caller once they have accepted. Before and after, the number has nothing
-// waiting, so it goes straight to the emergency questions.
+// waiting on the code exactly while the menu can answer it, also after it
+// lapsed with the role still open, and offered the caller once they have
+// accepted. Otherwise the number goes straight to the emergency questions.
 func TestAResponderRingsBackAboutAnAlert(t *testing.T) {
 	r := newEngineRig(t, nil)
 	r.responder(t, responder.RoleVHT)
 	vht := phoneOf(t, r.phones)
 	want := func(when string, offer ivr.Offer) {
 		t.Helper()
-		if got, err := ivr.Offers(r.ivr, r.ids)(r.ctx, uuid.NewV4().String(), vht.E164()); err != nil || got != offer {
+		if got, _, err := ivr.Offers(r.ivr, r.ids, slog.New(slog.DiscardHandler))(r.ctx, vht.E164()); err != nil || got != offer {
 			t.Fatalf("%s: offered %v %v, want %v", when, got, err, offer)
+		}
+		if can := strings.Contains(dialMenuIn(t, r.menu(t, false), when, vht, "").Text, "1 Accept"); can != (offer == ivr.OfferAlert) {
+			t.Fatalf("%s: offered %v, but the menu can accept: %v", when, offer, can)
 		}
 	}
 	want("no alert", ivr.OfferNothing)
 	id := r.incident(t, incident.SevRed)
 	r.mustProcess(t, id)
 	want("alerted", ivr.OfferAlert)
+	owner := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner("UPDATE op.alerts SET outcome = 'no_response', closed_at = now(), sent_at = now() - interval '59 minutes' WHERE incident_id = $1", id)
+	want("lapsed, the role still open", ivr.OfferAlert)
+	owner("UPDATE op.incidents SET state = 'transporting' WHERE id = $1", id)
+	want("the patient has left", ivr.OfferNothing)
+	owner("UPDATE op.incidents SET state = 'dispatching' WHERE id = $1", id)
+	owner("UPDATE op.alerts SET sent_at = now() - interval '61 minutes' WHERE incident_id = $1", id)
+	want("an hour later", ivr.OfferNothing)
+	owner("UPDATE op.alerts SET outcome = 'pending', closed_at = NULL, sent_at = now() WHERE incident_id = $1", id)
 	if sc := dialMenu(t, r.menu(t, false), vht, "1"); !strings.Contains(sc.Text, "Accepted") {
 		t.Fatalf("accept on the code: %q", sc.Text)
 	}
 	want("accepted", ivr.OfferConnection)
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, "UPDATE op.assignments SET released_at = now() WHERE incident_id = $1", id); err != nil {
-		t.Fatal(err)
-	}
+	owner("UPDATE op.assignments SET released_at = now() WHERE incident_id = $1", id)
 	want("released", ivr.OfferNothing)
 }

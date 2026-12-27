@@ -100,6 +100,12 @@ WHERE i.state NOT IN ('closed', 'merged')
 ORDER BY i.updated_at DESC
 LIMIT 1;
 
+-- name: ReportWaits :many
+-- Whether an incident is a finished report that nobody has accepted: its
+-- caller rings back because no help has come (ADR-0067), not to finish it.
+SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
+  FROM op.incidents WHERE id = sqlc.arg(id)::uuid;
+
 -- name: UnacknowledgedEscalation :many
 -- An incident's escalations no coordinator has acknowledged
 -- (op.acknowledge_coordinator_call), one row per (reason, role), oldest
