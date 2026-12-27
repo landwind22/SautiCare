@@ -40,6 +40,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/devkeys"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/obshttp"
@@ -106,7 +107,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer lifecycle.Close(pool.Close)
 
 	store := opstore.New(pool)
 	root := env.Default("SAUTI_RULES_ROOT", ".")
@@ -194,24 +195,19 @@ func run(log *slog.Logger) error {
 		reports: reportGauge{store: store, log: log,
 			most: reg.Gauge("sauti_reports_from_one_number", "The most emergencies one phone number has opened in the last hour (0 on a standby).")},
 	}
+	leader := make(chan error, 1)
 	go func() {
-		_ = pg.RunAsLeader(ctx, pool, sweeperLeaderKey, 5*time.Second, func(lctx context.Context) error { return leaderTerm(lctx, lt) })
+		leader <- pg.RunAsLeader(ctx, pool, sweeperLeaderKey, 5*time.Second, func(lctx context.Context) error { return leaderTerm(lctx, lt) })
 	}()
 	log.Info("intake-gw listening", "env", senv, "config", cfg.Fingerprint, "protocol", cfg.ProtocolStatus,
 		"triage", built.Triage.LogicVersion(), "gazetteer", built.Gazetteer.Version)
 
-	select {
-	case <-ctx.Done():
-	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-	}
+	err = lifecycle.Await(ctx, stop, errc, leader)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	_ = public.Shutdown(sctx)
 	_ = adminSrv.Shutdown(sctx)
-	return nil
+	return err
 }
 
 // term is what one leader term of intake-gw runs: the dispatch watchdog, the

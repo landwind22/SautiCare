@@ -32,6 +32,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/devkeys"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -134,12 +135,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer opPool.Close()
+	defer lifecycle.Close(opPool.Close)
 	auditPool, err := pg.Connect(ctx, auditDSN, "outbox-relay", 4)
 	if err != nil {
 		return err
 	}
-	defer auditPool.Close()
+	defer lifecycle.Close(auditPool.Close)
 
 	reg := metrics.NewRegistry()
 	pg.ExportPool(reg, opPool)
@@ -162,20 +163,10 @@ func run(log *slog.Logger) error {
 	mux.Handle("/readyz", health.Handler(nil, map[string]health.Check{"operational_db": opPool.Ping}))
 	mux.Handle("/metrics", reg.Handler())
 	srv := &http.Server{Addr: env.Default("SAUTI_HTTP_ADDR", "127.0.0.1:9101"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("health listener", "err", err)
-			stop()
-		}
-	}()
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
+	adminErr := make(chan error, 1)
+	go func() { adminErr <- srv.ListenAndServe() }()
 
-	log.Info("outbox-relay waiting for leadership", "env", senv, "config", cfg.Fingerprint)
-	return pg.RunAsLeader(ctx, opPool, leaderKey, 5*time.Second, func(lctx context.Context) error {
+	term := func(lctx context.Context) error {
 		m.leader.Set(1)
 		defer m.leader.Set(0)
 		log.Info("outbox-relay is the active leader")
@@ -216,7 +207,16 @@ func run(log *slog.Logger) error {
 		return m.relayPastPoison(lctx, log, poisonRetry, func(c context.Context) error {
 			return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
 		})
-	})
+	}
+	leader := make(chan error, 1)
+	go func() { leader <- pg.RunAsLeader(ctx, opPool, leaderKey, 5*time.Second, term) }()
+	log.Info("outbox-relay waiting for leadership", "env", senv, "config", cfg.Fingerprint)
+
+	err = lifecycle.Await(ctx, stop, adminErr, leader)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	return err
 }
 
 // poisonRetry is how often a relay held by a poison row reads it again.

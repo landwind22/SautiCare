@@ -43,6 +43,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/egress"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -93,7 +94,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer lifecycle.Close(pool.Close)
 	store := opstore.New(pool)
 	channel, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
 		return smsChannel(ctx, cfg, store, senv)
@@ -182,39 +183,10 @@ func run(log *slog.Logger) error {
 		})
 	}()
 
-	err = await(ctx, stop, adminErr, leaderErr)
+	err = lifecycle.Await(ctx, stop, adminErr, leaderErr)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = adminSrv.Shutdown(sctx)
-	return err
-}
-
-// await waits for a signal, or the first failure of the admin listener or
-// the leader. On every path it cancels the leader (stop) and waits for
-// RunAsLeader to return before run's deferred pool.Close: the leader holds
-// its lock connection until its context ends, and pool.Close waits for every
-// connection, so returning first would hang the worker with the lock held
-// (CodeRabbit PR #10). RunAsLeader's own calls are bounded, so the wait is.
-func await(ctx context.Context, stop context.CancelFunc, adminErr, leaderErr <-chan error) error {
-	var err error
-	leaderDone := false
-	select {
-	case <-ctx.Done():
-	case err = <-adminErr:
-	case err = <-leaderErr:
-		leaderDone = true
-	}
-	stop()
-	if !leaderDone {
-		// Cancelled, the leader returns context.Canceled; anything else is
-		// reported unless an earlier failure is.
-		if lerr := <-leaderErr; err == nil && !errors.Is(lerr, context.Canceled) {
-			err = lerr
-		}
-	}
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled) {
-		return nil
-	}
 	return err
 }
 

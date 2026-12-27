@@ -48,6 +48,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/health"
 	"sautihealth.com/sauti/internal/platform/ivr"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -136,7 +137,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer lifecycle.Close(pool.Close)
 
 	root := env.Default("SAUTI_RULES_ROOT", ".")
 	doc, sig, err := wiring.ReadTriageBundle(root, cfg.Triage.RulesFile)
@@ -195,18 +196,13 @@ func run(log *slog.Logger) error {
 	admin.Handle("/metrics", reg.Handler())
 	adminSrv := &http.Server{Addr: env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9101"), Handler: admin, ReadHeaderTimeout: 2 * time.Second}
 
-	errc := make(chan error, 3)
-	go func() { errc <- adminSrv.ListenAndServe() }()
-	ctrlDone := make(chan struct{})
-	go func() { defer close(ctrlDone); errc <- ctrl.Run(ctx, client) }()
-	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports."), log)
-
 	// Outbound calls (M2 Part B; scenarios 7–9, 11): an alert still pending
 	// after voice_fallback_after rings the responder; forwarded health centres
 	// are called (both need SAUTI_ARI_DIAL); every escalation rings the
 	// coordinator line (SAUTI_COORDINATOR_DIAL), whichever else is set. One
 	// leader places the calls and alone holds the outbound application's
 	// websocket (outboundTerm).
+	var placeCalls func(context.Context) error
 	if dial != "" || line != "" {
 		alertClient, err := ari.New(ari.Config{
 			BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),
@@ -289,34 +285,38 @@ func run(log *slog.Logger) error {
 			log.Warn("SAUTI_COORDINATOR_DIAL is not set: escalations are not rung to coordinators")
 		}
 		outbound.connected = alertClient.EventsConnected // before the leader runs: its atomic store publishes it
-		go func() {
-			_ = pg.RunAsLeader(ctx, pool, alertCallsLeaderKey, 5*time.Second, outboundTerm(alertClient.Events, outbound, out, loops...))
-		}()
+		placeCalls = outboundTerm(alertClient.Events, outbound, out, loops...)
 	} else {
 		log.Warn("SAUTI_ARI_DIAL and SAUTI_COORDINATOR_DIAL are not set: no outbound calls")
 	}
+
+	// Nothing runs until every setting has been read: a refused one must not
+	// leave a call, or the leader lock, behind.
+	adminErr := make(chan error, 1)
+	go func() { adminErr <- adminSrv.ListenAndServe() }()
+	calls := make(chan error, 1)
+	go func() { calls <- ctrl.Run(ctx, client) }()
+	running := []<-chan error{calls}
+	if placeCalls != nil {
+		leader := make(chan error, 1)
+		go func() { leader <- pg.RunAsLeader(ctx, pool, alertCallsLeaderKey, 5*time.Second, placeCalls) }()
+		running = append(running, leader)
+	}
+	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports."), log)
 	log.Info("ivr-controller running", "env", senv, "config", cfg.Fingerprint, "protocol", cfg.ProtocolStatus,
 		"triage", built.Triage.LogicVersion(), "gazetteer", built.Gazetteer.Version)
 
-	select {
-	case <-ctx.Done():
-	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, context.Canceled) {
-			return err
-		}
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
 	// Live calls are handed to a coordinator before the process exits.
-	select {
-	case <-ctrlDone:
-	case <-sctx.Done():
+	err = lifecycle.Await(ctx, stop, adminErr, running...)
+	if errors.Is(err, lifecycle.ErrNotStopped) {
 		// Escalations still being retried are reported lost before the exit
 		// (the runbook recovers them from the log's call IDs).
 		ctrl.FlushLost()
 	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	_ = adminSrv.Shutdown(sctx)
-	return nil
+	return err
 }
 
 // callOptions tunes the toll-free line's calls. Something is offered before
