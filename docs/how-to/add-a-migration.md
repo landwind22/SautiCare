@@ -8,6 +8,7 @@
    - Give every `SECURITY DEFINER` function `SET search_path = <schema>, pg_temp`.
    - Set timestamps with `clock_timestamp()`, and keep them out of runtime roles' INSERT grants: grant INSERT on the data columns only.
    - A table whose runtime roles hold column-level INSERT (for example `op.ussd_steps` since 0027, and the analytic, linkage and media writer tables) gives a new column no INSERT privilege: grant it explicitly in the migration that adds the column.
+   - Keep the file quick. It waits at most 3 seconds for each lock and is tried 4 times ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). No statement may run for longer than 1 minute: a file that needs more sets its own limit first, with `SET LOCAL statement_timeout = '…';`, and says why in a comment.
 3. If the statement uses PostgreSQL 18 syntax that sqlc v1.31.1 cannot parse (`WITHOUT OVERLAPS`), put it inside `DO $$ BEGIN EXECUTE '…'; END $$;` with a comment pointing at ADR-0011.
 4. Add or adjust queries in `db/<store>/queries/`, then run `scripts/tools/install-sqlc.sh && bin/sqlc generate` and commit the generated code.
 5. Write the integration test first, then run it: `go test -tags integration ./internal/platform/pg/...`.

@@ -7,6 +7,9 @@
 // before applying anything, because the database would no longer match what
 // its history says it ran. Problems are fixed forward with a new migration —
 // there are no down migrations.
+//
+// A migration waits only a short time for each lock and then starts again, a
+// few times (F-18): while it waits, every write to the table waits behind it.
 package migrate
 
 import (
@@ -24,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrChecksumMismatch reports an applied migration whose file has changed.
@@ -33,6 +37,17 @@ var ErrChecksumMismatch = errors.New("migrate: applied migration file has change
 var ErrMissingMigration = errors.New("migrate: applied migration file is missing")
 
 var fileName = regexp.MustCompile(`^[0-9]{4}_[a-z0-9_]+\.sql$`)
+
+// How long a migration waits for one lock, and how long after each refusal it
+// is tried again: at most 19 s in all for a file that needs one lock. No
+// statement may run for longer than statementTimeout; a file that needs more
+// sets its own with SET LOCAL.
+var (
+	lockTimeout = 3 * time.Second
+	retryAfter  = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+)
+
+const statementTimeout = time.Minute
 
 const ledgerDDL = `CREATE TABLE IF NOT EXISTS public.schema_migrations (
 	version    text PRIMARY KEY,
@@ -133,12 +148,68 @@ func Run(ctx context.Context, conn *pgx.Conn, store string, fsys fs.FS) ([]strin
 		if _, ok := applied[f.version]; ok {
 			continue
 		}
-		if err := apply(ctx, conn, f); err != nil {
+		if err := applyPatiently(ctx, conn, f); err != nil {
 			return done, fmt.Errorf("migrate: %s/%s: %w", store, f.version, err)
 		}
 		done = append(done, f.version)
 	}
 	return done, nil
+}
+
+// applyPatiently applies f, starting again when it could not get a lock in
+// time. The last refusal names the sessions that hold the lock.
+func applyPatiently(ctx context.Context, conn *pgx.Conn, f file) error {
+	for _, wait := range retryAfter {
+		if err := apply(ctx, conn, f); !lockRefused(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	holders := watchHolders(ctx, conn)
+	err := apply(ctx, conn, f)
+	if who := holders(); lockRefused(err) {
+		return fmt.Errorf("%w (tried %d times; the lock is held by %s)", err, len(retryAfter)+1, who)
+	}
+	return err
+}
+
+// lockRefused reports lock_not_available: lock_timeout passed.
+func lockRefused(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "55P03"
+}
+
+// watchHolders asks, from a second connection, which sessions block conn: once
+// its lock is refused, nobody can tell any more. The result stops the watch and
+// gives the last answer.
+func watchHolders(ctx context.Context, conn *pgx.Conn) func() string {
+	ctx, cancel := context.WithCancel(ctx)
+	last := make(chan string, 1)
+	go func() {
+		who := "an unknown session"
+		defer func() { last <- who }()
+		c, err := pgx.ConnectConfig(ctx, conn.Config())
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		for ctx.Err() == nil {
+			var now *string
+			if err := c.QueryRow(ctx, `SELECT string_agg(format('pid %s (%s)', pid, application_name), ', ')
+				FROM pg_stat_activity WHERE pid = ANY (pg_blocking_pids($1))`, conn.PgConn().PID()).Scan(&now); err == nil && now != nil {
+				who = *now
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(lockTimeout / 10):
+			}
+		}
+	}()
+	return func() string { cancel(); return <-last }
 }
 
 func apply(ctx context.Context, conn *pgx.Conn, f file) error {
@@ -147,6 +218,10 @@ func apply(ctx context.Context, conn *pgx.Conn, f file) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d; SET LOCAL statement_timeout = %d",
+		lockTimeout.Milliseconds(), statementTimeout.Milliseconds())); err != nil {
+		return err
+	}
 	// No arguments: pgx uses the simple protocol, so a file may hold many statements.
 	if _, err := tx.Exec(ctx, f.body); err != nil {
 		return err

@@ -5,11 +5,15 @@ package migrate_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"sautihealth.com/sauti/internal/platform/pg/migrate"
 	"sautihealth.com/sauti/internal/platform/pg/pgtest"
@@ -166,5 +170,115 @@ func TestMigrateRejectsBadFileName(t *testing.T) {
 	bad := fstest.MapFS{"migrations/1_x.sql": {Data: []byte("SELECT 1;")}}
 	if _, err := migrate.Run(pgtest.Context(t), c, "test", bad); err == nil {
 		t.Fatal("badly named migration accepted")
+	}
+}
+
+// addColumn is a migration that needs an exclusive lock on table a.
+func addColumn() fstest.MapFS {
+	fsys := files()
+	fsys["migrations/0003_c.sql"] = &fstest.MapFile{Data: []byte("ALTER TABLE a ADD COLUMN z int;")}
+	return fsys
+}
+
+// openRead leaves a transaction open that has read table a, as a forgotten
+// psql session does, and returns its pid.
+func openRead(ctx context.Context, t *testing.T, c *pgx.Conn) (tx pgx.Tx, pid int) {
+	t.Helper()
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM (SELECT count(*) FROM a)").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return tx, pid
+}
+
+// F-18: a migration that cannot get its lock lets the writes behind it go on,
+// tries again a few times, and then fails naming the session in its way.
+func TestMigrationGivesUpOnALockInsteadOfQueueingWrites(t *testing.T) {
+	const lock = 300 * time.Millisecond
+	dsn := pgtest.EmptyDB(t)
+	c, ctx := conn(t, dsn), pgtest.Context(t)
+	if _, err := migrate.Run(ctx, c, "test", files()); err != nil {
+		t.Fatal(err)
+	}
+	tx, pid := openRead(ctx, t, conn(t, dsn))
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	stop, slowest := make(chan struct{}), make(chan time.Duration, 1)
+	writer := conn(t, dsn)
+	go func() { // intake, writing to the same table all the while
+		var worst time.Duration
+		defer func() { slowest <- worst }()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			start := time.Now()
+			if _, err := writer.Exec(ctx, "INSERT INTO a VALUES ($1)", i); err != nil {
+				t.Errorf("write: %v", err)
+				return
+			}
+			worst = max(worst, time.Since(start))
+		}
+	}()
+
+	migrate.ShortWaits(t, lock, 50*time.Millisecond, 100*time.Millisecond)
+	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	applied, err := migrate.Run(mctx, c, "test", addColumn())
+	close(stop)
+	var pe *pgconn.PgError
+	if len(applied) != 0 || !errors.As(err, &pe) || pe.Code != "55P03" {
+		t.Fatalf("applied %v, err %v; want lock_not_available", applied, err)
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("pid %d ", pid)) {
+		t.Fatalf("err = %v, want it to name pid %d", err, pid)
+	}
+	if worst := <-slowest; worst < lock/2 || worst > lock+time.Second {
+		t.Fatalf("the slowest write waited %v; want about the lock timeout, %v", worst, lock)
+	}
+}
+
+func TestMigrationAppliesOnceTheLockIsFree(t *testing.T) {
+	dsn := pgtest.EmptyDB(t)
+	c, ctx := conn(t, dsn), pgtest.Context(t)
+	if _, err := migrate.Run(ctx, c, "test", files()); err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := openRead(ctx, t, conn(t, dsn))
+	freed := make(chan error, 1)
+	go func() { time.Sleep(300 * time.Millisecond); freed <- tx.Rollback(ctx) }()
+	migrate.ShortWaits(t, 100*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond)
+	applied, err := migrate.Run(ctx, c, "test", addColumn())
+	if err != nil || len(applied) != 1 {
+		t.Fatalf("applied %v, err %v; want the file applied after a retry", applied, err)
+	}
+	if err := <-freed; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The limits hold inside each file, a file may set its own, and neither
+// outlives its transaction.
+func TestMigrationsRunUnderTheirLimits(t *testing.T) {
+	c, ctx := conn(t, pgtest.EmptyDB(t)), pgtest.Context(t)
+	limits := "INSERT INTO limits SELECT current_setting('lock_timeout') || ' ' || current_setting('statement_timeout');"
+	if _, err := migrate.Run(ctx, c, "test", fstest.MapFS{
+		"migrations/0001_a.sql": {Data: []byte("CREATE TABLE limits (v text);" + limits)},
+		"migrations/0002_b.sql": {Data: []byte("SET LOCAL statement_timeout = '10min';" + limits)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := c.QueryRow(ctx, `SELECT string_agg(v, ', ' ORDER BY v DESC) || ', ' || current_setting('lock_timeout') || ' ' ||
+		current_setting('statement_timeout') FROM limits`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "3s 1min, 3s 10min, 0 0"; got != want {
+		t.Fatalf("limits %q, want %q", got, want)
 	}
 }
