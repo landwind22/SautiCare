@@ -179,6 +179,7 @@ func TestThrottledSendRetriesOnce(t *testing.T) {
 		"seconds":            {answer{http: 429, retryAfter: "1"}, time.Second},
 		"a date":             {answer{http: 429, retryAfter: "Sat, 01 Jan 2000 00:00:01 GMT"}, time.Second}, // synctest starts at midnight on that day
 		"a long wait":        {answer{http: 429, retryAfter: "3600"}, 2 * time.Second},
+		"a wait of ages":     {answer{http: 429, retryAfter: "10000000000"}, 2 * time.Second},
 		"a negative wait":    {answer{http: 429, retryAfter: "-1"}, 0},
 		"an unreadable wait": {answer{http: 429, retryAfter: "soon"}, 500 * time.Millisecond},
 	} {
