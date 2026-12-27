@@ -122,7 +122,7 @@ func (q *Queries) AuditGaps(ctx context.Context, arg AuditGapsParams) ([]AuditGa
 
 const auditMisdated = `-- name: AuditMisdated :many
 SELECT g.event_id::uuid AS event_id, g.event_type::text AS event_type, g.incident_id::uuid AS incident_id
-FROM op.audit_misdated($1::timestamptz) AS g(event_id, event_type, incident_id)
+FROM op.audit_misdated() AS g(event_id, event_type, incident_id)
 `
 
 type AuditMisdatedRow struct {
@@ -131,8 +131,8 @@ type AuditMisdatedRow struct {
 	IncidentID pgtype.UUID
 }
 
-func (q *Queries) AuditMisdated(ctx context.Context, afterAt pgtype.Timestamptz) ([]AuditMisdatedRow, error) {
-	rows, err := q.db.Query(ctx, auditMisdated, afterAt)
+func (q *Queries) AuditMisdated(ctx context.Context) ([]AuditMisdatedRow, error) {
+	rows, err := q.db.Query(ctx, auditMisdated)
 	if err != nil {
 		return nil, err
 	}

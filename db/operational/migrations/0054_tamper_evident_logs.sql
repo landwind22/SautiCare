@@ -147,12 +147,14 @@ AS $$
            clock_timestamp()
 $$;
 
---    Records of a time that no span covers, so that audit_gaps never sees them.
-CREATE FUNCTION op.audit_misdated(p_after timestamptz) RETURNS TABLE (event_id uuid, event_type text, incident_id uuid)
+--    Records of a time that no span covers, so that audit_gaps never sees them: of
+--    more than a day ahead (aheadMax in internal/audit/reconcile.go), or from
+--    before Sauti. The caller cannot ask for others.
+CREATE FUNCTION op.audit_misdated() RETURNS TABLE (event_id uuid, event_type text, incident_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
-    SELECT r.id, r.type, r.inc FROM op.audit_records r WHERE r.at < op.audit_start() OR r.at > p_after ORDER BY r.at, r.id
+    SELECT r.id, r.type, r.inc FROM op.audit_records r WHERE r.at < op.audit_start() OR r.at > clock_timestamp() + interval '1 day' ORDER BY r.at, r.id
 $$;
 
 --    How many records there are, whatever the outbox says.
@@ -161,6 +163,6 @@ LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$ SELECT count(*) FROM op.audit_records $$;
 
-REVOKE ALL ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz), op.audit_start(),
+REVOKE ALL ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(), op.audit_start(),
     op.id_from(timestamptz), op.payload_sum(bytea, jsonb), op.append_only() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated(timestamptz) TO op_readonly;
+GRANT EXECUTE ON FUNCTION op.audit_count(), op.audit_gaps(timestamptz, timestamptz), op.audit_span(), op.audit_misdated() TO op_readonly;

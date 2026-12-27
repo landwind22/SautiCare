@@ -19,7 +19,6 @@ type fakeRecords struct {
 	queue      []OutboxRow // in the order of their IDs
 	gaps       map[time.Time]Gap
 	misdated   []Gap
-	latest     time.Time   // what AuditMisdated was asked
 	asked      []time.Time // the ends of the spans, from began on
 	pages      int
 	err        error
@@ -46,8 +45,7 @@ func (r *fakeRecords) AuditGaps(_ context.Context, from, to time.Time) ([]Gap, e
 	return out, r.err
 }
 
-func (r *fakeRecords) AuditMisdated(_ context.Context, after time.Time) ([]Gap, error) {
-	r.latest = after
+func (r *fakeRecords) AuditMisdated(context.Context) ([]Gap, error) {
 	return r.misdated, nil
 }
 
@@ -144,8 +142,9 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	odd(GapUnread, OutboxRow{ID: queued(t, at).ID, Payload: []byte(`{}`)}, true, nil)
 	gone := queued(t, at)
 	odd(GapNotQueued, gone, false, &gone)
-	odd(GapUnread, OutboxRow{Payload: []byte(`{}`)}, true, nil)                 // the smallest ID there is
-	r.queue = append(r.queue, queued(t, now), queued(t, now.Add(23*time.Hour))) // the relay may still be on its way
+	odd(GapUnread, OutboxRow{ID: queued(t, now).ID, Payload: []byte(`{}`)}, true, nil) // time does not mend it
+	odd(GapUnread, OutboxRow{Payload: []byte(`{}`)}, true, nil)                        // the smallest ID there is
+	r.queue = append(r.queue, queued(t, now), queued(t, now.Add(23*time.Hour)))        // the relay may still be on its way
 	for field, value := range map[string]any{"event_type": "other", "incident_id": nil, "staff_id": uuid.NewV7().String(),
 		"logic_version": "x+sha256:000000000000", "payload_sha256": fmt.Sprintf("%064x", 8), "occurred_at": at.Add(-time.Minute).UTC().Format(time.RFC3339Nano)} {
 		row := queued(t, at)
@@ -169,14 +168,11 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.latest.Equal(now.Add(24 * time.Hour)) {
-		t.Errorf("records after %v are misdated, want a day from now", r.latest)
-	}
 	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
 		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1512 || c.Entries != 1509 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1512 and 1509", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1513 || c.Entries != 1509 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1513 and 1509", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
 	for _, g := range found {

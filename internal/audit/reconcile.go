@@ -40,9 +40,9 @@ type Records interface {
 	AuditSpan(ctx context.Context) (began, now time.Time, err error)
 	// AuditGaps compares the records of a span of time with their entries.
 	AuditGaps(ctx context.Context, from, to time.Time) ([]Gap, error)
-	// AuditMisdated returns the records of a time after this one, or from before
-	// Sauti existed.
-	AuditMisdated(ctx context.Context, after time.Time) ([]Gap, error)
+	// AuditMisdated returns the records of a time more than aheadMax from now, or
+	// from before Sauti existed.
+	AuditMisdated(ctx context.Context) ([]Gap, error)
 	// AuditEntriesAfter returns a page of the queued entries, by ID. nil: the first.
 	AuditEntriesAfter(ctx context.Context, after *uuid.UUID) ([]OutboxRow, error)
 	// AuditEntriesKnown returns those of ids that were queued.
@@ -104,7 +104,7 @@ func VerifyCoverage(ctx context.Context, r Records, l Entries, before time.Time,
 		}
 		c.add(gaps...)
 	}
-	misdated, err := r.AuditMisdated(ctx, now.Add(aheadMax))
+	misdated, err := r.AuditMisdated(ctx)
 	if err != nil {
 		return c, err
 	}
@@ -140,7 +140,7 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, before, lat
 		for _, row := range page {
 			at := made(row.ID)
 			req, err := ParseOutboxPayload(row)
-			if young := !at.Before(before) && !at.After(latest); young && (err != nil || !req.OccurredAt.Before(before)) {
+			if err == nil && !at.Before(before) && !at.After(latest) && !req.OccurredAt.Before(before) {
 				continue // perhaps still on its way
 			}
 			c.Queued++

@@ -154,9 +154,16 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	misdated, err := r.ro.AuditMisdated(ctx, to)
+	misdated, err := r.ro.AuditMisdated(ctx)
 	if err != nil || len(misdated) != 2 || misdated[0].ID != ids[4] || misdated[1].ID != ids[3] || misdated[0].Problem != audit.GapMisdated {
 		t.Errorf("misdated: %v %v", misdated, err)
+	}
+	var untyped [16]byte // it has no ID of a record: its own is named
+	if err := owner.QueryRow(ctx, "SELECT id FROM op.outbox WHERE payload ? 'occurred_at' AND NOT payload ? 'event_type'").Scan(&untyped); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(gaps, func(g audit.Gap) bool { return g.ID == untyped && g.EventType == "" }) {
+		t.Errorf("the entry without a type is not named: %v", gaps)
 	}
 	var got []string
 	for _, g := range gaps {
@@ -256,6 +263,17 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	var sum string
 	if err := owner.QueryRow(ctx, "SELECT $1::jsonb ->> 'payload_sha256'", good).Scan(&sum); err != nil {
 		t.Fatal(err)
+	}
+	// A row that a faulty producer gave the hash of another record that has no entry
+	// becomes that record's entry, which is true, and the check names its own.
+	rewrite(broken, row, `{}`)
+	rewrite("UPDATE op.outbox SET payload = (SELECT jsonb_build_object('payload_sha256', op.payload_sum(payload_salt, payload)) FROM op.incident_events WHERE idem_key = 'by-hand') WHERE id = $1", row)
+	if err := correct(row); err != nil {
+		t.Errorf("the hash of a record without an entry: %v", err)
+	}
+	gaps, err := storeAs(t, c, "op_readonly").AuditGaps(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Minute))
+	if err != nil || len(gaps) != 1 || gaps[0].Problem != audit.GapNoEntry || gaps[0].ID != o.EventID {
+		t.Errorf("gaps %v, %v; want the record %s without its entry", gaps, err, o.EventID)
 	}
 	// Whatever else the row says, its hash names the record.
 	rewrite(broken, row, `{"payload_sha256":"`+sum+`","event_id":"`+other.EventID.String()+`","occurred_at":"never","more":"x"}`)

@@ -24,8 +24,9 @@ import (
 
 func TestMain(m *testing.M) { pgtest.Main(m) }
 
-// The page asks the stores where an entry is that the comparison did not find in
-// the ledger: it is there by now, it is still queued, or it is lost.
+// An entry that the comparison did not find in the ledger, but that is there by now
+// or still queued, has not been compared: the page says that it waits. One that is
+// lost is a gap, and so is any other.
 func TestThePageAsksAgainAboutALateEntry(t *testing.T) {
 	c, ctx := pgtest.Cluster(t), pgtest.Context(t)
 	pool := func(s pg.Store, role string) *pgxpool.Pool {
@@ -78,8 +79,9 @@ func TestThePageAsksAgainAboutALateEntry(t *testing.T) {
 	queued := late(newest())
 
 	st := &stack{ro: pool(pg.StoreOperational, "op_readonly")}
-	left, waiting, err := st.lookAgain(ctx, auditstore.New(pool(pg.StoreAudit, "audit_reader")), []audit.Gap{came, lost, queued})
-	if err != nil || waiting != 1 || !slices.Equal(left, []audit.Gap{lost}) {
-		t.Errorf("%d waiting, left %v, %v; want 1, and only the lost entry", waiting, left, err)
+	changed := audit.Gap{Problem: audit.GapLedger, ID: came.ID}
+	left, waiting, err := st.lookAgain(ctx, auditstore.New(pool(pg.StoreAudit, "audit_reader")), []audit.Gap{came, lost, queued, changed})
+	if err != nil || waiting != 2 || !slices.Equal(left, []audit.Gap{lost, changed}) {
+		t.Errorf("%d waiting, left %v, %v; want 2, and the lost and the changed entry", waiting, left, err)
 	}
 }

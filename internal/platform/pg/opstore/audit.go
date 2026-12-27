@@ -41,8 +41,8 @@ func (s *Store) AuditGaps(ctx context.Context, from, to time.Time) ([]audit.Gap,
 }
 
 // AuditMisdated implements audit.Records.
-func (s *Store) AuditMisdated(ctx context.Context, after time.Time) ([]audit.Gap, error) {
-	rows, err := s.q.AuditMisdated(ctx, pgtype.Timestamptz{Time: after, Valid: true})
+func (s *Store) AuditMisdated(ctx context.Context) ([]audit.Gap, error) {
+	rows, err := s.q.AuditMisdated(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("opstore: misdated records: %w", err)
 	}

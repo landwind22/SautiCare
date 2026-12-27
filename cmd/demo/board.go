@@ -301,25 +301,12 @@ type auditResult struct {
 	Drift          int    `json:"drift"`
 }
 
-// arrived leaves out the entries that were missing from the ledger only because a
-// slow write committed them during the comparison: those still queued, which it
-// counts, and those that the ledger has by now. Any other gap stays.
-func arrived(gaps []audit.Gap, queued, held map[uuid.UUID]bool) (left []audit.Gap, waiting int64) {
-	for _, g := range gaps {
-		switch late := g.Problem == audit.GapNotInLog; {
-		case late && queued[g.ID]:
-			waiting++
-		case late && held[g.ID]:
-		default:
-			left = append(left, g)
-		}
-	}
-	return left, waiting
-}
-
-// lookAgain asks where the entries are that were not in the ledger. The queue comes
-// first: the relay writes to the ledger before it marks an entry as delivered.
-func (st *stack) lookAgain(ctx context.Context, ledger audit.Entries, gaps []audit.Gap) ([]audit.Gap, int64, error) {
+// lookAgain leaves out the entries that were missing from the ledger only because a
+// slow write committed them during the comparison, and counts them: they are still
+// queued, or the ledger has them by now, but nothing has compared them. Any other
+// gap stays. The queue is asked first: the relay writes to the ledger before it
+// marks an entry as delivered.
+func (st *stack) lookAgain(ctx context.Context, ledger audit.Entries, gaps []audit.Gap) (left []audit.Gap, late int64, err error) {
 	ids, text := make([]uuid.UUID, len(gaps)), make([]string, len(gaps))
 	for i, g := range gaps {
 		ids[i], text[i] = g.ID, g.ID.String()
@@ -332,19 +319,25 @@ func (st *stack) lookAgain(ctx context.Context, ledger audit.Entries, gaps []aud
 	if err != nil {
 		return nil, 0, err
 	}
-	queued, held := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
+	came := map[uuid.UUID]bool{}
 	for _, id := range waiting {
-		queued[uuid.MustParse(id)] = true
+		came[uuid.MustParse(id)] = true
 	}
 	entries, err := ledger.EntriesByID(ctx, ids)
 	if err != nil {
 		return nil, 0, err
 	}
 	for _, e := range entries {
-		held[e.EntryID] = true
+		came[e.EntryID] = true
 	}
-	left, n := arrived(gaps, queued, held)
-	return left, n, nil
+	for _, g := range gaps {
+		if g.Problem == audit.GapNotInLog && came[g.ID] {
+			late++
+		} else {
+			left = append(left, g)
+		}
+	}
+	return left, late, nil
 }
 
 // verifyLedger signs a checkpoint of the ledger head, as `sautictl
