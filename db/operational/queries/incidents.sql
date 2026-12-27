@@ -199,6 +199,11 @@ SELECT op.register_responder(sqlc.arg(id)::uuid, sqlc.arg(role)::text, sqlc.arg(
     sqlc.arg(ward)::text, sqlc.arg(stage)::text, sqlc.narg(certified_at)::timestamptz, sqlc.narg(insured_until)::timestamptz,
     sqlc.arg(kit_ok)::boolean, sqlc.arg(research_consent)::boolean);
 
+-- name: RegisterResponderOnce :one
+SELECT op.register_responder_once(sqlc.arg(id)::uuid, sqlc.arg(role)::text, sqlc.arg(name_ct)::bytea, sqlc.arg(name_key_id)::text,
+    sqlc.arg(phone_ct)::bytea, sqlc.arg(phone_key_id)::text, sqlc.arg(phone_mac)::bytea, sqlc.arg(phone_mac_key_id)::text,
+    sqlc.arg(ward)::text, sqlc.arg(stage)::text, sqlc.arg(lookup)::bytea[])::boolean AS registered;
+
 -- name: SetResponderGates :exec
 SELECT op.set_responder_gates(sqlc.arg(id)::uuid, sqlc.narg(certified_at)::timestamptz, sqlc.narg(insured_until)::timestamptz,
     sqlc.arg(kit_ok)::boolean, sqlc.arg(status)::text);

@@ -5,6 +5,8 @@ package opstore_test
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,5 +316,53 @@ func TestResponderQualificationsAndExpiryEnforcedInSQL(t *testing.T) {
 	accRetry, err := intake.AcceptAlert(ctx, issued.AlertID, reg.ID)
 	if err != nil || accRetry.Result != dispatch.Accepted {
 		t.Fatalf("idempotent AcceptAlert retry after expiry = %+v, err=%v; want Accepted", accRetry, err)
+	}
+}
+
+// Several imports of the same number at once register it once (ADR-0063). Two
+// entries would make the menu refuse the number as ambiguous.
+func TestANumberMovesOnceHoweverManyTryAtOnce(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := pgtest.Context(t)
+	phone, err := pii.ParsePhone("0772000777")
+	if err != nil {
+		t.Fatal(err)
+	}
+	macs, err := r.ids.PhoneLookupMACs(ctx, phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := responder.CommunityUser{Role: responder.RoleVHT, Name: pii.NewPersonName("Synthetic"), Phone: phone, Ward: "w01", Stage: "w01_stage"}
+	service := responder.NewService(r.console, r.ids)
+	var wg sync.WaitGroup
+	var moved, failed atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			ok, err := service.Move(ctx, r.console, u, macs)
+			if err != nil {
+				t.Error(err)
+				failed.Add(1)
+			}
+			if ok {
+				moved.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if moved.Load() != 1 || failed.Load() != 0 {
+		t.Errorf("%d of 8 registered the number", moved.Load())
+	}
+	id, ok, err := r.intake.ResponderByPhone(ctx, macs)
+	if err != nil || !ok {
+		t.Fatalf("the menu does not know the number: %v, %v", ok, err)
+	}
+	all, err := r.dispatcher.Responders(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range all {
+		if x.ID == id && x.Gates(time.Now()) == nil {
+			t.Error("a person who was moved may be alerted before anybody checked the training")
+		}
 	}
 }

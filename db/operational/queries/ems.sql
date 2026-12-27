@@ -16,7 +16,7 @@ SELECT v.version, v.status FROM op.gazetteer_versions v WHERE v.version = sqlc.a
 -- name: DueDeskCalls :many
 -- Open red incidents that no person at the 912 desk has confirmed, whose last
 -- call is long enough ago.
-SELECT i.id, count(e.id)::int AS calls
+SELECT i.id, i.version, count(e.id)::int AS calls
 FROM op.incidents i
 LEFT JOIN op.incident_events e
        ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
@@ -24,7 +24,7 @@ WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - sqlc.arg(max_age)::interval
   AND i.state NOT IN ('closed', 'merged')
   AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']
-GROUP BY i.id, i.t2
+GROUP BY i.id, i.version, i.t2
 HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - sqlc.arg(retry)::interval, true)
 ORDER BY i.t2
 LIMIT sqlc.arg(max_rows)::int;

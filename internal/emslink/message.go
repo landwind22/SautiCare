@@ -23,7 +23,7 @@ import (
 )
 
 // SchemaVersion is the contract version that every message names.
-const SchemaVersion = "1.0-draft.2"
+const SchemaVersion = "1.0-draft.3"
 
 // Type names a message. The direction of each is fixed by the contract.
 type Type string

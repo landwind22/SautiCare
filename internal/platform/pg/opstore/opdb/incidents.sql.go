@@ -976,6 +976,45 @@ func (q *Queries) RegisterResponder(ctx context.Context, arg RegisterResponderPa
 	return err
 }
 
+const registerResponderOnce = `-- name: RegisterResponderOnce :one
+SELECT op.register_responder_once($1::uuid, $2::text, $3::bytea, $4::text,
+    $5::bytea, $6::text, $7::bytea, $8::text,
+    $9::text, $10::text, $11::bytea[])::boolean AS registered
+`
+
+type RegisterResponderOnceParams struct {
+	ID            pgtype.UUID
+	Role          string
+	NameCt        []byte
+	NameKeyID     string
+	PhoneCt       []byte
+	PhoneKeyID    string
+	PhoneMac      []byte
+	PhoneMacKeyID string
+	Ward          string
+	Stage         string
+	Lookup        [][]byte
+}
+
+func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterResponderOnceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, registerResponderOnce,
+		arg.ID,
+		arg.Role,
+		arg.NameCt,
+		arg.NameKeyID,
+		arg.PhoneCt,
+		arg.PhoneKeyID,
+		arg.PhoneMac,
+		arg.PhoneMacKeyID,
+		arg.Ward,
+		arg.Stage,
+		arg.Lookup,
+	)
+	var registered bool
+	err := row.Scan(&registered)
+	return registered, err
+}
+
 const responderByPhone = `-- name: ResponderByPhone :many
 SELECT id FROM op.responders WHERE phone_mac = ANY ($1::bytea[]) AND status <> 'retired' LIMIT 2
 `

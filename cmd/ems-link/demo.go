@@ -12,7 +12,6 @@ import (
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/emshttp"
-	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // demo plays two emergencies of two hours ago in one go: 912 answers the first,
@@ -22,7 +21,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, "127.0.0.1:0", c, &emslink.Journal{}, metrics.NewRegistry(), log)
+	l, err := start(ctx, practice(places, "127.0.0.1:0", c, log))
 	if err != nil {
 		return err
 	}
@@ -43,7 +42,7 @@ func demo(ctx context.Context, places location.File, out io.Writer, log *slog.Lo
 		}
 		return cl.Send(ctx, m)
 	}
-	ems, facility := emslink.EMS912(), facilityModule(places)
+	ems, facility := emslink.EMS912(), emslink.Facility("facility-module", places.Facilities[0].ID, places.Facilities[len(places.Facilities)-1].ID)
 	seen, err := read(ems)
 	if err != nil {
 		return err

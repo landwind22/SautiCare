@@ -416,7 +416,8 @@ func TestAssignedMenuNeverShowsACallerNumber(t *testing.T) {
 func TestAResponderOnSceneAsksForAnAmbulance(t *testing.T) {
 	b, g := repoConfig(t)
 	f := &fakeStore{id: uuid.NewV7(), known: true, hasAlert: true,
-		alert: dispatch.ResponderAlert{AlertID: uuid.NewV7(), IncidentID: uuid.NewV7(), Role: responder.RoleVHT, Assigned: true, Outcome: dispatch.OutcomeAccepted}}
+		alert: dispatch.ResponderAlert{AlertID: uuid.NewV7(), IncidentID: uuid.NewV7(), Role: responder.RoleVHT, Assigned: true, Outcome: dispatch.OutcomeAccepted,
+			Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed}}}
 	c := Config{Store: f, Keys: fakeKeys{}, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, ScreenLimit: 160, Tool2: b.Tool2}
 	off, err := New(c)
 	if err != nil {
@@ -452,7 +453,12 @@ func TestAResponderOnSceneAsksForAnAmbulance(t *testing.T) {
 	if sc := dialIn(t, on, "c", "1*5"); sc.Text != b.Responder.Text("field_closed", "en") {
 		t.Errorf("an incident that is over: %q", sc.Text)
 	}
-	c.Copy.Menu = map[string]config.Text{}
+	// 912 does not hear of yellow incidents, so nobody may think it was asked.
+	f.over, f.needed, f.alert.Facts.Severity = false, false, incident.SevYellow
+	if sc := dialIn(t, on, "d", "1*5"); f.needed || sc.End || strings.Contains(sc.Text, "Ask ambulance") {
+		t.Errorf("a yellow incident: %q, needed %v", sc.Text, f.needed)
+	}
+	c.Copy.Menu = map[string]config.Text{"ambulance_ask": {"en": " "}}
 	if _, err := New(c); err == nil || !strings.Contains(err.Error(), "ambulance_ask") {
 		t.Errorf("without the words: err = %v", err)
 	}

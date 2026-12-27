@@ -50,7 +50,7 @@ func TestEveryProblemOfTheListIsNamedWithoutAValue(t *testing.T) {
 }
 
 func TestAListWithAnotherFormIsRefusedWithoutAValue(t *testing.T) {
-	for _, list := range []string{"", "name,phone\nSecret Name,0772000301\n", listHeader + "vht,\"Secret Name,0772000301\n"} {
+	for _, list := range []string{"", "name,phone\nSecret Name,0772000301\n", listHeader + "vht,\"Secret Name,0772000301\n", listHeader + "\"Secret Name"} {
 		_, _, err := ReadCommunityUsers(strings.NewReader(list), listStages, listDay)
 		if err == nil || strings.Contains(err.Error(), "Secret") || strings.Contains(err.Error(), "77200") {
 			t.Errorf("%q: err = %v", list, err)

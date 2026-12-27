@@ -128,23 +128,46 @@ func loopback(addr string) error {
 	return nil
 }
 
-func start(ctx context.Context, places location.File, addr string, c *certs, j *emslink.Journal, reg *metrics.Registry, log *slog.Logger) (*lab, error) {
-	if err := loopback(addr); err != nil {
+// labConfig is what a lab serves.
+type labConfig struct {
+	addr   string
+	certs  *certs
+	places func() location.File
+	// facilities are those that the facility system serves.
+	facilities []string
+	journal    *emslink.Journal
+	metrics    *metrics.Registry
+	log        *slog.Logger
+}
+
+// practice is the lab of the sandbox, the desk and the demo: made-up incidents,
+// and one system that serves every facility.
+func practice(places location.File, addr string, c *certs, log *slog.Logger) labConfig {
+	ids := make([]string, len(places.Facilities))
+	for i, f := range places.Facilities {
+		ids[i] = f.ID
+	}
+	return labConfig{addr: addr, certs: c, places: func() location.File { return places }, facilities: ids,
+		journal: &emslink.Journal{}, metrics: metrics.NewRegistry(), log: log}
+}
+
+func start(ctx context.Context, c labConfig) (*lab, error) {
+	if err := loopback(c.addr); err != nil {
 		return nil, err
 	}
-	if len(places.Wards) == 0 || len(places.Landmarks) == 0 || len(places.Facilities) == 0 {
+	if p := c.places(); len(p.Wards) == 0 || len(p.Landmarks) == 0 || len(p.Facilities) == 0 {
 		return nil, errors.New("ems-link: the gazetteer needs a ward, a landmark and a facility")
 	}
-	l := &lab{journal: j, served: make(chan error, 1)}
-	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: places, Log: log, Metrics: emshttp.NewMetrics(reg)}
-	api.SetPartners(map[string]emslink.Partner{emshttp.Pin(c.desk.TLS.Leaf): emslink.EMS912(),
-		emshttp.Pin(c.facility.TLS.Leaf): facilityModule(places)})
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	l := &lab{journal: c.journal, served: make(chan error, 1)}
+	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: c.places, Log: c.log, Metrics: emshttp.NewMetrics(c.metrics)}
+	api.SetPartners(map[string]emslink.Partner{emshttp.Pin(c.certs.desk.TLS.Leaf): emslink.EMS912(),
+		emshttp.Pin(c.certs.facility.TLS.Leaf): emslink.Facility("facility-module", c.facilities...)})
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.addr)
 	if err != nil {
 		return nil, err
 	}
 	l.url = "https://" + ln.Addr().String() + "/ems/v1/messages"
-	l.srv = &http.Server{Handler: api.Handler(), TLSConfig: emshttp.TLSConfig(c.sauti.TLS, c.pool), ErrorLog: emshttp.ConnectionLog(log),
+	l.srv = &http.Server{Handler: api.Handler(), TLSConfig: emshttp.TLSConfig(c.certs.sauti.TLS, c.certs.pool), ErrorLog: emshttp.ConnectionLog(c.log),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	go func() { l.served <- l.srv.ServeTLS(ln, "", "") }()
 	return l, nil
@@ -154,13 +177,4 @@ func (l *lab) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = l.srv.Shutdown(ctx)
-}
-
-// facilityModule is one system that serves every facility of the test places.
-func facilityModule(places location.File) emslink.Partner {
-	ids := make([]string, len(places.Facilities))
-	for i, f := range places.Facilities {
-		ids[i] = f.ID
-	}
-	return emslink.Facility("facility-module", ids...)
 }

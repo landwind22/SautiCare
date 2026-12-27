@@ -40,6 +40,7 @@ No runtime role holds UPDATE or DELETE on events, audit entries or consent rows.
 - **Dispatch (M2, ADR-0025):**
   - availability periods of one responder never overlap (PostgreSQL 18 `PRIMARY KEY (responder_id, period WITHOUT OVERLAPS)`, which needs the contrib extension `btree_gist`; like `pg_trgm` it lives in its own schema, `gist`, with no USAGE for runtime roles), half-open, 8 hours on the database clock read after the responder's lock;
   - a responder registers only at a stage of their ward in the gazetteer in force (`op.register_responder`, migration 0023);
+  - a community user is registered only if no entry that is not retired has the number, checked and stored in one step (`op.register_responder_once`, migration 0049, [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md)); `op_console` may call it;
   - one alert per responder per incident (`UNIQUE (incident_id, responder_id)`); the database refuses an alert to a responder who is not active, certified, insured, kit OK and available now, who is assigned to another open incident, or whose role is taken, and an alert on a merged or closed incident;
   - first acceptance per role wins: a partial unique index on `assignments (incident_id, role) WHERE released_at IS NULL`; a responder holds at most one open assignment (`op.accept_alert` locks the incident, then the responder, before its checks);
   - `op.claim_due_dispatch` returns the claimed batch most urgent first (severity, then wake time);

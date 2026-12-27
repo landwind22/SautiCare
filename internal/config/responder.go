@@ -83,6 +83,16 @@ func (r Responder) Validate() error {
 			bad("menu.%s: unknown text", name)
 		}
 	}
+	for _, name := range optionalMenu {
+		if _, set := r.Menu[name]; !set {
+			continue
+		}
+		for _, lang := range r.Languages {
+			if t := r.Menu[name][lang]; strings.TrimSpace(t) == "" || smsPlaceholder.MatchString(t) {
+				bad("menu.%s/%s must be a text without a placeholder", name, lang)
+			}
+		}
+	}
 	for _, name := range slices.Sorted(mapKeys(responderMenu)) {
 		for _, lang := range r.Languages {
 			text := r.Menu[name][lang]

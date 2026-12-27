@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -24,12 +23,13 @@ type memory struct {
 	broken  error // every read
 	noPlace error // reads of the gazetteer
 	reads   int
+	version int64 // added to every version
 }
 
 func (m *memory) EMSChanges(context.Context, []incident.Severity, time.Time) ([]opstore.EMSChange, error) {
 	var out []opstore.EMSChange
 	for _, id := range m.order {
-		out = append(out, opstore.EMSChange{ID: id, Version: int64(len(m.events[id]))})
+		out = append(out, opstore.EMSChange{ID: id, Version: int64(len(m.events[id])) + m.version})
 	}
 	return out, m.broken
 }
@@ -70,7 +70,7 @@ func rig(t *testing.T) (*Publisher, *memory, *emslink.Journal) {
 	}
 	m, j := &memory{events: map[uuid.UUID][]incident.Event{}, places: places}, &emslink.Journal{}
 	p := &Publisher{Store: m, Journal: j, Share: []incident.Severity{incident.SevRed}, Log: slog.New(slog.DiscardHandler)}
-	j.ReadAt = p.ReadAt
+	j.ReadAt, j.Withheld = p.ReadAt, p.Withheld
 	return p, m, j
 }
 
@@ -111,8 +111,10 @@ func TestAStoreThatFailsLeavesTheTimeOfTheLastRead(t *testing.T) {
 func TestOneIncidentThatCannotBeReadDoesNotStopTheOthers(t *testing.T) {
 	p, m, j := rig(t)
 	bad := m.add(t, time.Now().Add(-2*time.Hour))
-	bad[len(bad)-3].Seq = 99
-	good := m.add(t, time.Now().Add(-time.Hour))
+	k := len(bad) - 3
+	right := bad[k].Seq
+	bad[k].Seq = 99
+	m.add(t, time.Now().Add(-time.Hour))
 	if err := p.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +125,19 @@ func TestOneIncidentThatCannotBeReadDoesNotStopTheOthers(t *testing.T) {
 	if len(refs) != 2 {
 		t.Errorf("912 hears of %d incidents, want both: the good one, and what can be read of the other", len(refs))
 	}
-	if !strings.Contains(string(good[0].Payload), "reference") {
-		t.Fatal("no reference")
+	// 912 must be able to tell this from a quiet feed. A facility is not concerned.
+	if n := read(t, j).Withheld; n != 1 {
+		t.Errorf("withheld = %d, want 1", n)
+	}
+	if page, err := j.After(t.Context(), emslink.Facility("f", "hc_test_1").Reads, "", 10); err != nil || page.Withheld != 0 {
+		t.Errorf("a facility hears of %d withheld incidents (%v)", page.Withheld, err)
+	}
+	bad[k].Seq = right
+	id := bad[0].IncidentID
+	m.events[id] = bad
+	m.version = 1
+	if err := p.Sync(t.Context()); err != nil || read(t, j).Withheld != 0 {
+		t.Errorf("after it can be read: withheld = %d (%v)", read(t, j).Withheld, err)
 	}
 }
 

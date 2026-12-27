@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sauti Dispatch and 912 link
-  version: 1.0-draft.2
+  version: 1.0-draft.3
   summary: Sauti's proposal for exchanging incidents with the 912 call and dispatch centre and with health facilities.
   description: |
     **Draft. Neither the Ministry of Health nor 912 has agreed to this contract.** It carries synthetic data only
@@ -27,6 +27,8 @@ info:
     - A request keeps the `reference` that it was made with, also after a merge. Answer with that reference.
     - Sauti takes a request back with `ambulance.request_withdrawn`, also when the incident closes before a unit has
       brought the patient to a facility. 912 decides what a unit on its way does. The answer to a status says in `request` whether the request still stands.
+    - Ignore a request that is taken back after your unit has brought the patient to a facility. Sauti keeps your
+      answers in memory only in this draft. After a restart it may send such a withdrawal, and answer `withdrawn`.
     - How soon 912 answers, and what Sauti then does, is not agreed yet.
 
     ## Order and time
@@ -39,7 +41,7 @@ info:
     - A message may arrive more than once with the same `message_id`. Record it once.
 
     ## When the link fails
-    An empty list with a fresh `as_of` means that nothing is new. No answer, or an old `as_of`, means that the link is
+    An empty list with a fresh `as_of` and `withheld` 0 means that nothing is new. No answer, or an old `as_of`, means that the link is
     down. Tell the desk, and go back to the telephone. Sauti watches how long each partner has been silent.
 
     ## Merged and closed incidents
@@ -215,7 +217,7 @@ components:
       required: [message_id, schema_version, type, reference, occurred_at]
       properties:
         message_id: {type: string, format: uuid, x-data-class: link, description: Stays the same when the message is sent again}
-        schema_version: {const: 1.0-draft.2, x-data-class: link}
+        schema_version: {const: 1.0-draft.3, x-data-class: link}
         type: {type: string, x-data-class: operational}
         reference: {$ref: "#/components/schemas/Reference"}
         occurred_at: {type: string, format: date-time, x-data-class: operational, description: In UTC, set by the sender's server}
@@ -497,7 +499,7 @@ components:
         receiving_unit: {enum: [emergency, maternity, newborn, paediatrics, theatre, intensive_care, ward, other], x-data-class: operational}
     Page:
       type: object
-      required: [messages, next, as_of]
+      required: [messages, next, as_of, withheld]
       properties:
         messages:
           type: array
@@ -508,6 +510,13 @@ components:
           format: date-time
           x-data-class: operational
           description: When Sauti last read its own records for this feed. If it is more than a minute old, the feed has stopped.
+        withheld:
+          type: integer
+          minimum: 0
+          x-data-class: operational
+          description: |
+            How many incidents have a latest state that Sauti could not send. If it is not 0, telephone Sauti. The rest
+            of the feed goes on. Always 0 for a facility.
     Result:
       type: object
       required: [message_id, result]
@@ -553,7 +562,7 @@ components:
     created:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000001
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: incident.created
         reference: "1234567894"
         occurred_at: "2026-12-01T06:00:52Z"
@@ -573,7 +582,7 @@ components:
     ambulanceRequested:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000002
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: ambulance.requested
         reference: "1234567894"
         occurred_at: "2026-12-01T06:10:00Z"
@@ -584,7 +593,7 @@ components:
     ambulanceWithdrawn:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000003
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: ambulance.request_withdrawn
         reference: "1234567894"
         occurred_at: "2026-12-01T06:11:00Z"
@@ -592,7 +601,7 @@ components:
     handover:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000004
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: handover.record
         reference: "1234567894"
         occurred_at: "2026-12-01T06:16:00Z"
@@ -600,7 +609,7 @@ components:
     handoverWithdrawn:
       value:
         message_id: 019b5a00-0000-7000-8000-00000000000b
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: handover.withdrawn
         reference: "1234567894"
         occurred_at: "2026-12-01T06:20:00Z"
@@ -608,7 +617,7 @@ components:
     erasure:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000005
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: incident.erasure_requested
         reference: "1234567894"
         occurred_at: "2026-12-02T08:00:00Z"
@@ -616,7 +625,7 @@ components:
     acknowledged:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000006
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: incident.acknowledged
         reference: "1234567894"
         occurred_at: "2026-12-01T06:01:30Z"
@@ -624,7 +633,7 @@ components:
     accepted:
       value:
         message_id: 019b5a00-0000-7000-8000-00000000000a
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: ambulance.status
         reference: "1234567894"
         occurred_at: "2026-12-01T06:11:00Z"
@@ -632,7 +641,7 @@ components:
     dispatched:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000007
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: ambulance.status
         reference: "1234567894"
         occurred_at: "2026-12-01T06:12:00Z"
@@ -644,7 +653,7 @@ components:
     declined:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000008
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: ambulance.status
         reference: "1234567894"
         occurred_at: "2026-12-01T06:12:00Z"
@@ -652,7 +661,7 @@ components:
     handedOver:
       value:
         message_id: 019b5a00-0000-7000-8000-000000000009
-        schema_version: 1.0-draft.2
+        schema_version: 1.0-draft.3
         type: handover.confirmed
         reference: "1234567894"
         occurred_at: "2026-12-01T06:31:00Z"

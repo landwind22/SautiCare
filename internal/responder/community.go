@@ -52,10 +52,10 @@ func ReadCommunityUsers(r io.Reader, stageWard map[string]string, now time.Time)
 		if errors.Is(err, io.EOF) {
 			return users, problems, nil
 		}
-		line, _ := in.FieldPos(0)
 		if err != nil {
 			return nil, nil, fmt.Errorf("responder: the list is not valid CSV after %d entries", n) // the csv error may quote a value
 		}
+		line, _ := in.FieldPos(0)
 		if n >= maxCommunityUsers {
 			return nil, nil, fmt.Errorf("responder: more than %d entries", maxCommunityUsers)
 		}

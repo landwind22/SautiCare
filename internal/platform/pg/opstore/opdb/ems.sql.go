@@ -42,7 +42,7 @@ func (q *Queries) AmbulanceNeeded(ctx context.Context, incidentID pgtype.UUID) (
 }
 
 const dueDeskCalls = `-- name: DueDeskCalls :many
-SELECT i.id, count(e.id)::int AS calls
+SELECT i.id, i.version, count(e.id)::int AS calls
 FROM op.incidents i
 LEFT JOIN op.incident_events e
        ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
@@ -50,7 +50,7 @@ WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - $1::interval
   AND i.state NOT IN ('closed', 'merged')
   AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']
-GROUP BY i.id, i.t2
+GROUP BY i.id, i.version, i.t2
 HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - $2::interval, true)
 ORDER BY i.t2
 LIMIT $3::int
@@ -63,8 +63,9 @@ type DueDeskCallsParams struct {
 }
 
 type DueDeskCallsRow struct {
-	ID    pgtype.UUID
-	Calls int32
+	ID      pgtype.UUID
+	Version int64
+	Calls   int32
 }
 
 // Open red incidents that no person at the 912 desk has confirmed, whose last
@@ -78,7 +79,7 @@ func (q *Queries) DueDeskCalls(ctx context.Context, arg DueDeskCallsParams) ([]D
 	var items []DueDeskCallsRow
 	for rows.Next() {
 		var i DueDeskCallsRow
-		if err := rows.Scan(&i.ID, &i.Calls); err != nil {
+		if err := rows.Scan(&i.ID, &i.Version, &i.Calls); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -1,6 +1,6 @@
 # Link with 912: interface reference
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.2 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.3 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
 
 This page says what each message carries, where Sauti gets it, and what it waits for. The contract file is the source for exact types and rules.
 
@@ -35,7 +35,7 @@ The sandbox writes test certificates to `var/ems-sandbox` and prints a `curl` co
 
 **The desk** shows the emergencies that wait for an answer first. It sends nothing by itself. "Practise a lost link" cuts the connection, so that staff can practise going back to the telephone. The page works on a phone, with a keyboard alone, and with a screen reader's announcements. No person who uses a screen reader has tested it.
 
-**`serve`** reads the database once a second and changes nothing in it. Health, counters and what 912 has answered are at `http://127.0.0.1:7872` (`/readyz`, `/metrics`, `/answers`). With `-to`, `-to-ca` and `-to-pin` it also sends each message to a partner's own address on this computer. It shares incidents that changed in the last 48 hours.
+**`serve`** reads the database once a second and changes nothing in it. Its certificates are in `var/ems-serve`, apart from those of the sandbox. Name the facilities whose handovers the facility system may read with `-facilities`; without it that system reads nothing. A new gazetteer version shows in the reference data within seconds. An incident whose latest state cannot be sent counts in `withheld`, and 912 should then telephone Sauti. Health, counters and what 912 has answered are at `http://127.0.0.1:7872` (`/readyz`, `/metrics`, `/answers`). With `-to`, `-to-ca` and `-to-pin` it also sends each message to a partner's own address on this computer. It shares incidents that changed in the last 48 hours.
 
 ## Messages
 

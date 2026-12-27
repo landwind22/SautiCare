@@ -17,14 +17,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
-	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/env"
 	"sautihealth.com/sauti/internal/platform/logging"
-	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 func main() {
@@ -41,7 +40,7 @@ const usage = `usage:
   ems-link demo
   ems-link sandbox [-addr 127.0.0.1:7870] [-dir var/ems-sandbox] [-pace 10] [-every 2m]
   ems-link desk    [-addr 127.0.0.1:7871] [-pace 10] [-every 0]
-  ems-link serve   [-addr 127.0.0.1:7870] [-dir var/ems-sandbox] [-admin 127.0.0.1:7872] [-to URL -to-ca FILE -to-pin PIN]`
+  ems-link serve   [-addr 127.0.0.1:7870] [-dir var/ems-serve] [-facilities ID,ID] [-admin 127.0.0.1:7872] [-to URL -to-ca FILE -to-pin PIN]`
 
 // A second call merges into the emergency before it, so the next one must begin
 // before that one ends.
@@ -74,7 +73,7 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		pace      float64
 		every     time.Duration
 	}{"demo": {}, "sandbox": {"127.0.0.1:7870", "var/ems-sandbox", sandboxPace, sandboxEvery}, "desk": {"127.0.0.1:7871", "", 10, 0},
-		"serve": {"127.0.0.1:7870", "var/ems-sandbox", 1, 0}}
+		"serve": {"127.0.0.1:7870", "var/ems-serve", 1, 0}}
 	d, known := defaults[args[0]]
 	fs := flag.NewFlagSet("ems-link", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -82,6 +81,7 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 	dir := fs.String("dir", d.dir, "directory for the test certificates")
 	pace := fs.Float64("pace", d.pace, "how many times faster than in life")
 	admin := fs.String("admin", "127.0.0.1:7872", "loopback address for health, counters and answers")
+	facilities := fs.String("facilities", "", "the facilities whose handovers the facility system may read, by ID")
 	var to target
 	fs.StringVar(&to.url, "to", "", "a partner's own address, to send to as well")
 	fs.StringVar(&to.ca, "to-ca", "", "the authority of that partner's certificate, PEM")
@@ -96,7 +96,7 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 	case "desk":
 		return deskPage(ctx, places, *addr, *pace, *every, out, log)
 	case "serve":
-		return serve(ctx, *addr, *admin, *dir, to, out, log)
+		return serve(ctx, serveConfig{addr: *addr, admin: *admin, dir: *dir, facilities: strings.FieldsFunc(*facilities, func(c rune) bool { return c == ',' }), to: to}, out, log)
 	}
 	return demo(ctx, places, out, log)
 }
@@ -106,7 +106,7 @@ func sandbox(ctx context.Context, places location.File, addr, dir string, pace f
 	if err != nil {
 		return err
 	}
-	l, err := start(ctx, places, addr, certs, &emslink.Journal{}, metrics.NewRegistry(), log)
+	l, err := start(ctx, practice(places, addr, certs, log))
 	if err != nil {
 		return err
 	}

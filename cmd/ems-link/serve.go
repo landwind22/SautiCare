@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/emsfeed"
 	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/env"
@@ -29,8 +31,21 @@ import (
 // target is a partner's own address.
 type target struct{ url, ca, pin string }
 
+// serveConfig is what the operator chooses.
+type serveConfig struct {
+	addr, admin string
+	// dir holds the certificates. It is not the sandbox's: a certificate that was
+	// given out for made-up incidents must not open real ones.
+	dir string
+	// facilities are named one by one. Without any, the facility system reads nothing.
+	facilities []string
+	to         target
+}
+
 const (
 	syncEvery = time.Second
+	// placesEvery is how often a new gazetteer version is looked for.
+	placesEvery = 5 * time.Second
 	// staleAfter is when the feed counts as stopped. The contract tells partners
 	// a minute; Sauti wants to know before them.
 	staleAfter = 30 * time.Second
@@ -40,8 +55,8 @@ const (
 // event log. It logs in as op_readonly, so it cannot change an incident. What a
 // partner sends stays in memory, because ambulance status is a new kind of
 // record that the DPO must approve first.
-func serve(ctx context.Context, addr, admin, dir string, to target, out io.Writer, log *slog.Logger) error {
-	if err := errors.Join(loopback(addr), loopback(admin)); err != nil {
+func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) error {
+	if err := errors.Join(loopback(c.addr), loopback(c.admin)); err != nil {
 		return err
 	}
 	dsn, err := env.Required("SAUTI_OP_READONLY_DSN")
@@ -54,39 +69,47 @@ func serve(ctx context.Context, addr, admin, dir string, to target, out io.Write
 	}
 	defer pool.Close()
 	store := opstore.New(pool)
-	places, err := store.Snapshot(ctx)
+	first, err := store.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	certs, err := keptCerts(dir)
+	for _, id := range c.facilities {
+		if !slices.ContainsFunc(first.Facilities, func(f location.Facility) bool { return f.ID == id }) {
+			return fmt.Errorf("ems-link: -facilities: %q is not in the gazetteer in force", id)
+		}
+	}
+	var places atomic.Pointer[location.File]
+	places.Store(&first)
+	certs, err := keptCerts(c.dir)
 	if err != nil {
 		return err
 	}
 	j := &emslink.Journal{}
-	feed := &emsfeed.Publisher{Store: store, Journal: j, Share: []incident.Severity{incident.SevRed}, Log: log}
-	j.ReadAt = feed.ReadAt
+	feed := &emsfeed.Publisher{Store: store, Journal: j, Share: incident.SharedWith912, Log: log}
+	j.ReadAt, j.Withheld = feed.ReadAt, feed.Withheld
 	if err := feed.Sync(ctx); err != nil {
 		return err
 	}
 	reg := metrics.NewRegistry()
 	reg.GaugeFunc("sauti_ems_feed_age_seconds", "Seconds since the 912 feed last read the operational store.", func() float64 { return time.Since(feed.ReadAt()).Seconds() })
+	reg.GaugeFunc("sauti_ems_withheld_incidents", "Incidents whose latest state could not be shared with 912.", func() float64 { return float64(feed.Withheld()) })
 	var push *emslink.Delivery
 	var waiting atomic.Int64
-	if to.url != "" {
-		if push, err = pushTo(to, certs, j, log); err != nil {
+	if c.to.url != "" {
+		if push, err = pushTo(c.to, certs, j, log); err != nil {
 			return err
 		}
 		reg.GaugeFunc("sauti_ems_waiting_messages", "Messages that the partner's own address has not taken yet.", func() float64 { return float64(waiting.Load()) })
 	}
-	l, err := start(ctx, places, addr, certs, j, reg, log)
+	l, err := start(ctx, labConfig{addr: c.addr, certs: certs, places: func() location.File { return *places.Load() }, facilities: c.facilities, journal: j, metrics: reg, log: log})
 	if err != nil {
 		return err
 	}
 	defer l.stop()
-	if err := certs.write(dir); err != nil {
+	if err := certs.write(c.dir); err != nil {
 		return err
 	}
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", admin)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.admin)
 	if err != nil {
 		return err
 	}
@@ -98,12 +121,22 @@ func serve(ctx context.Context, addr, admin, dir string, to target, out io.Write
 		go deliver(ctx, push, &waiting, log)
 	}
 	_, _ = fmt.Fprintf(out, "Serving red incidents of this development system at %s\nHealth, counters and 912's answers: http://%s\n\ncurl --cacert %s --cert %s --key %s %s\n",
-		l.url, ln.Addr(), quoted(dir, "ca.pem"), quoted(dir, "ems-912.pem"), quoted(dir, "ems-912-key.pem"), l.url)
-	select {
-	case <-ctx.Done():
-		return nil
-	case err := <-l.served:
-		return err
+		l.url, ln.Addr(), quoted(c.dir, "ca.pem"), quoted(c.dir, "ems-912.pem"), quoted(c.dir, "ems-912-key.pem"), l.url)
+	fresh := time.NewTicker(placesEvery)
+	defer fresh.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-l.served:
+			return err
+		case <-fresh.C:
+			if f, err := store.Snapshot(ctx); err == nil {
+				places.Store(&f)
+			} else if ctx.Err() == nil {
+				log.Error("the gazetteer could not be read again", "err", err)
+			}
+		}
 	}
 }
 

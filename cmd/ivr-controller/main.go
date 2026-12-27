@@ -256,7 +256,7 @@ func run(log *slog.Logger) error {
 			// (ADR-0063, Option A). It ships off.
 			if cfg.Flags.EMSDeskNotify {
 				if out.Desk, err = ivr.NewDeskCalls(ivr.DeskCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
-					Gazetteer: built.Gazetteer, Log: log, NoInput: noInput}); err != nil {
+					Gazetteer: built.Gazetteer, Log: log}); err != nil {
 					return err
 				}
 				loops = append(loops, func(lctx context.Context) error { return out.Desk.Run(lctx, 2*time.Second, onErr) })
@@ -382,6 +382,9 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 		defer func() {
 			if out.Alerts != nil {
 				out.Alerts.DisarmAll()
+			}
+			if out.Desk != nil {
+				out.Desk.HangUpAll(context.WithoutCancel(lctx))
 			}
 		}()
 		var sub sync.WaitGroup

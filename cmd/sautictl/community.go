@@ -66,7 +66,11 @@ func responderImport(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
-	var fresh []responder.CommunityUser
+	type candidate struct {
+		responder.CommunityUser
+		macs []crypto.MAC
+	}
+	var fresh []candidate
 	for _, u := range users {
 		macs, err := ids.PhoneLookupMACs(ctx, u.Phone)
 		if err != nil {
@@ -77,7 +81,7 @@ func responderImport(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		if !known {
-			fresh = append(fresh, u)
+			fresh = append(fresh, candidate{u, macs})
 		}
 	}
 	fmt.Fprintf(out, "%d people agreed to the move; %d are registered already, %d are new\n", len(users), len(users)-len(fresh), len(fresh))
@@ -90,13 +94,18 @@ func responderImport(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer pool.Close()
-	registry := responder.NewService(opstore.New(pool), ids)
-	for i, u := range fresh {
-		if _, err := registry.Register(ctx, responder.RegisterCmd{Role: u.Role, Name: u.Name, Phone: u.Phone, Ward: u.Ward, Stage: u.Stage}); err != nil {
-			return fmt.Errorf("line %d could not be registered after %d others; run the same command again: %w", u.Line, i, err)
+	store := opstore.New(pool)
+	registry, moved := responder.NewService(store, ids), 0
+	for _, u := range fresh {
+		ok, err := registry.Move(ctx, store, u.CommunityUser, u.macs)
+		if err != nil {
+			return fmt.Errorf("line %d could not be registered after %d others; run the same command again: %w", u.Line, moved, err)
+		}
+		if ok {
+			moved++
 		}
 	}
-	fmt.Fprintf(out, "registered %d; nobody is alerted until training, insurance and kit are checked\n", len(fresh))
+	fmt.Fprintf(out, "registered %d; nobody is alerted until training, insurance and kit are checked\n", moved)
 	return nil
 }
 

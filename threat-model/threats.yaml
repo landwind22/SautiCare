@@ -807,6 +807,7 @@ threats:
       - The desk hears codes and public places only, never a caller's number or the words that a caller typed
       - The number rung is the ward's centre in the frozen gazetteer; a wrong number there would disclose an incident, so the field team must check each one before Option A is switched on
       - The desk hears that a confirmation was taken only when it is stored; no answer after three calls is recorded, and dispatch never waits
+      - A certificate of the sandbox opens nothing in the feed of a development system, and the operator names each facility that may be read
       - A repeated USSD answer cannot take back a request for an ambulance
       - A community user is moved only with their own yes and its date; problems in the list name a line and never a value
       - A moved person is not alerted before training, insurance and kit are checked
@@ -815,6 +816,7 @@ threats:
       - internal/platform/ivr/emsdesk_test.go::TestTheWardsCentreIsRungAndConfirms
       - internal/platform/ivr/emsdesk_test.go::TestAConfirmationThatIsNotRecordedIsNotAcknowledged
       - internal/platform/ivr/emsdesk_test.go::TestADeskThatDoesNotConfirmIsRecordedAfterThreeCalls
+      - internal/platform/ivr/emsdesk_test.go::TestAConfirmationOfAnIncidentThatIsOverEndsTheCall
       - internal/respond/ussd_test.go::TestAResponderOnSceneAsksForAnAmbulance
       - internal/responder/community_test.go::TestEveryProblemOfTheListIsNamedWithoutAValue
       - cmd/sautictl/community_integration_test.go::TestCommunityUsersMoveOnceAndOnlyWithTheirConsent

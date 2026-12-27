@@ -84,6 +84,12 @@ func TestResponderMenuAndDeclineReasons(t *testing.T) {
 			t.Errorf("%s: loaded", name)
 		}
 	}
+	// The texts about an ambulance may be absent, and never blank.
+	for text, ok := range map[string]bool{`{en: "Ask ambulance", lg: "X"}`: true, `{en: " ", lg: "X"}`: false, `{en: "Ask"}`: false, `{en: "Ask {ref}", lg: "X"}`: false} {
+		if _, err := Load(responderFS(strings.Replace(approvedResponder, "menu:\n", "menu:\n  ambulance_ask: "+text+"\n", 1))); (err == nil) != ok {
+			t.Errorf("ambulance_ask %s: err = %v, want accepted %v", text, err, ok)
+		}
+	}
 	pending, err := Load(responderFS(strings.Replace(approvedResponder, "status: approved", "status: placeholder", 1)))
 	if err != nil {
 		t.Fatal(err)

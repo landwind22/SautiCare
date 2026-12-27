@@ -55,10 +55,11 @@ func (s *Store) GazetteerVersion(ctx context.Context, version string) (location.
 	return s.gazetteer(ctx, rows[0].Version, rows[0].Status)
 }
 
-// DeskCall is an incident about which the 912 desk is to be rung. Calls is how
-// often it was rung before.
+// DeskCall is an incident about which the 912 desk is to be rung, as it was at
+// Version. Calls is how often it was rung before.
 type DeskCall struct {
 	IncidentID uuid.UUID
+	Version    int64
 	Calls      int
 }
 
@@ -71,19 +72,23 @@ func (s *Store) DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, l
 	}
 	out := make([]DeskCall, len(rows))
 	for i, r := range rows {
-		out[i] = DeskCall{IncidentID: uuid.UUID(r.ID.Bytes), Calls: int(r.Calls)}
+		out[i] = DeskCall{IncidentID: uuid.UUID(r.ID.Bytes), Version: r.Version, Calls: int(r.Calls)}
 	}
 	return out, nil
 }
 
 // FlagIncident records a flag once for each key. It reports false when the key
-// was used before, and incident.ErrIllegalTransition for a closed incident.
-func (s *Store) FlagIncident(ctx context.Context, id uuid.UUID, flag, idem string) (bool, error) {
+// was used before. With a version it fails with incident.ErrVersionConflict if
+// the incident has changed since, so that a decision made on what was read is
+// not stored on something else. A closed incident is
+// incident.ErrIllegalTransition.
+func (s *Store) FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error) {
 	payload, err := json.Marshal(map[string]string{"flag": flag})
 	if err != nil {
 		return false, err
 	}
-	a, err := s.Append(ctx, incident.AppendParams{IncidentID: id, Type: incident.EvFlagged, Payload: payload, ActorKind: incident.ActorSystem, IdemKey: idem})
+	a, err := s.Append(ctx, incident.AppendParams{IncidentID: id, ExpectedVersion: version, Type: incident.EvFlagged, Payload: payload,
+		ActorKind: incident.ActorSystem, IdemKey: idem})
 	return err == nil && !a.Duplicate, err
 }
 
@@ -98,16 +103,25 @@ func (s *Store) AmbulanceNeeded(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // SetAmbulanceNeeded records that the responder on scene asks for an ambulance,
-// or no longer does. It reports false for an incident that is over.
+// or no longer does. It reports false once the patient is at a facility or the
+// incident is over, also when that happens at the same moment.
 func (s *Store) SetAmbulanceNeeded(ctx context.Context, id uuid.UUID, needed bool, idem string) (bool, error) {
 	flag := incident.FlagAmbulanceNotNeeded
 	if needed {
 		flag = incident.FlagAmbulanceNeeded
 	}
-	if _, err := s.FlagIncident(ctx, id, flag, idem); errors.Is(err, incident.ErrIllegalTransition) {
-		return false, nil
-	} else if err != nil {
-		return false, err
+	for {
+		p, err := s.Projection(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if p.State == incident.StateAtFacility || p.State.Terminal() {
+			return false, nil
+		}
+		if _, err := s.FlagIncident(ctx, id, p.Version, flag, idem); err == nil {
+			return true, nil
+		} else if !errors.Is(err, incident.ErrVersionConflict) || ctx.Err() != nil {
+			return false, err
+		}
 	}
-	return true, nil
 }

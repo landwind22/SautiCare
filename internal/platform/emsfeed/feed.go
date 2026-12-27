@@ -32,7 +32,7 @@ type Store interface {
 const Window = 48 * time.Hour
 
 // Publisher keeps a journal in step with the store. It is for one goroutine,
-// except ReadAt.
+// except ReadAt and Withheld.
 type Publisher struct {
 	Store   Store
 	Journal *emslink.Journal
@@ -40,9 +40,15 @@ type Publisher struct {
 	Log     *slog.Logger
 
 	seen   map[uuid.UUID]int64
+	broken map[uuid.UUID]bool // could not be shared in full
 	places map[string]location.File
 	readAt atomic.Int64 // Unix nanoseconds
+	held   atomic.Int64 // the size of broken
 }
+
+// Withheld is how many incidents could not be shared in full. It goes to 912,
+// which must then telephone, because the feed alone looks complete.
+func (p *Publisher) Withheld() int { return int(p.held.Load()) }
 
 // ReadAt is when the store was last read in full. It goes to partners as as_of,
 // so that they can tell a stopped feed from a quiet day.
@@ -50,18 +56,23 @@ func (p *Publisher) ReadAt() time.Time { return time.Unix(0, p.readAt.Load()) }
 
 // Sync reads what has changed and publishes it. If the store cannot be read,
 // ReadAt stays where it was. An incident that cannot be built in full does not
-// stop the others: what can be sent about it is sent, and the error is logged.
+// stop the others: what can be sent about it is sent, and it counts as withheld
+// until it can be.
 func (p *Publisher) Sync(ctx context.Context) error {
 	if p.seen == nil {
-		p.seen, p.places = map[uuid.UUID]int64{}, map[string]location.File{}
+		p.seen, p.broken, p.places = map[uuid.UUID]int64{}, map[uuid.UUID]bool{}, map[string]location.File{}
 	}
 	begin := time.Now()
 	changes, err := p.Store.EMSChanges(ctx, p.Share, begin.Add(-Window))
 	if err != nil {
 		return err
 	}
-	var fresh []emslink.Message
-	done := map[uuid.UUID]int64{}
+	type item struct {
+		incident uuid.UUID
+		m        emslink.Message
+	}
+	var fresh []item
+	done, failed := map[uuid.UUID]int64{}, map[uuid.UUID]bool{}
 	for _, c := range changes {
 		if p.seen[c.ID] == c.Version {
 			continue
@@ -78,22 +89,32 @@ func (p *Publisher) Sync(ctx context.Context) error {
 			return err
 		}
 		if err != nil {
+			failed[c.ID] = true
 			p.Log.Error("an incident could not be shared in full", "incident", c.ID, "err", err)
 		}
-		fresh, done[c.ID] = append(fresh, msgs...), c.Version
+		done[c.ID] = c.Version
+		for _, m := range msgs {
+			fresh = append(fresh, item{c.ID, m})
+		}
 	}
-	slices.SortStableFunc(fresh, func(a, b emslink.Message) int { return a.OccurredAt.Compare(b.OccurredAt) })
-	for _, m := range fresh {
+	slices.SortStableFunc(fresh, func(a, b item) int { return a.m.OccurredAt.Compare(b.m.OccurredAt) })
+	for _, x := range fresh {
+		m := x.m
 		if m.Withdrawal != nil && p.Journal.Served(m.Withdrawal.RequestID) {
 			continue
 		}
 		if err := p.Journal.Publish(m); err != nil {
+			failed[x.incident] = true
 			p.Log.Error("a message could not be published", "type", m.Type, "message", m.ID, "err", err)
 		}
 	}
 	for id, v := range done {
 		p.seen[id] = v
+		if delete(p.broken, id); failed[id] {
+			p.broken[id] = true
+		}
 	}
+	p.held.Store(int64(len(p.broken)))
 	p.readAt.Store(begin.UnixNano())
 	return nil
 }

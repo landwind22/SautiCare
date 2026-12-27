@@ -25,7 +25,7 @@ import (
 // DeskStore is the store as desk calls see it (op_ivr).
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
-	FlagIncident(ctx context.Context, id uuid.UUID, flag, idem string) (bool, error)
+	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
@@ -40,15 +40,18 @@ type DeskCallsConfig struct {
 	Language  string
 	Log       *slog.Logger
 	OpTimeout time.Duration
-	NoInput   time.Duration
-	Retry     time.Duration // between two calls about one incident (default DefaultDeskRetry)
+	Talk      time.Duration // how long an answered call may last in all (default DefaultDeskTalk)
+	Retry     time.Duration // from one call about an incident to the next (default DefaultDeskRetry)
 	MaxCalls  int           // then the desk counts as unanswered (default DefaultDeskCalls)
 }
 
 // The defaults are PENDING agreement with 912.
 const (
-	DefaultDeskRetry = 2 * time.Minute
+	DefaultDeskTalk  = 90 * time.Second
+	DefaultDeskRetry = 3 * time.Minute
 	DefaultDeskCalls = 3
+	// deskMargin is for placing a call and hanging it up.
+	deskMargin = 30 * time.Second
 	// deskMaxAge keeps a start after a long stop from ringing about old incidents.
 	deskMaxAge = time.Hour
 )
@@ -76,8 +79,8 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 		return nil, errors.New("ivr: desk calls need ARI, a store and a dial template with {number}")
 	}
 	c.Ring, c.Language, c.Log, c.OpTimeout = defaults(c.Ring, c.Language, c.Log, c.OpTimeout)
-	if c.NoInput <= 0 {
-		c.NoInput = DefaultNoInput
+	if c.Talk <= 0 {
+		c.Talk = DefaultDeskTalk
 	}
 	if c.Retry <= 0 {
 		c.Retry = DefaultDeskRetry
@@ -85,11 +88,18 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	if c.MaxCalls <= 0 {
 		c.MaxCalls = DefaultDeskCalls
 	}
+	// The next call, and the word "unanswered", come only when the call before
+	// must be over. This needs no memory, so it holds after a restart as well.
+	if c.Retry < c.Ring+c.Talk+deskMargin {
+		return nil, fmt.Errorf("ivr: desk calls need at least %s between two calls", c.Ring+c.Talk+deskMargin)
+	}
 	return &DeskCalls{c: c, calls: map[string]*deskCall{}}, nil
 }
 
 // RunOnce rings about every incident that is due. The flag is recorded before
-// the call, so two instances never ring twice.
+// the call, and only if the incident is as it was read. So two instances never
+// ring twice, and nobody is rung who has confirmed meanwhile. An incident that
+// has changed is looked at again in the next round.
 func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	due, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
 		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, 50)
@@ -107,13 +117,16 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 		number, ok := d.number(facts.Ward)
 		if !ok || x.Calls >= d.c.MaxCalls {
-			if _, err := d.flag(ctx, x.IncidentID, incident.FlagDeskUnanswered, "ems-desk:unanswered"); err != nil {
+			fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
+			if err != nil {
 				return n, err
 			}
-			d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
+			if fresh {
+				d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
+			}
 			continue
 		}
-		fresh, err := d.flag(ctx, x.IncidentID, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1))
+		fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1))
 		if err != nil {
 			return n, err
 		}
@@ -130,12 +143,12 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// flag records a flag. An incident that has ended meanwhile needs none.
-func (d *DeskCalls) flag(ctx context.Context, id uuid.UUID, flag, idem string) (bool, error) {
+// claim records what follows from x, if x still holds.
+func (d *DeskCalls) claim(ctx context.Context, x opstore.DeskCall, flag, idem string) (bool, error) {
 	fresh, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (bool, error) {
-		return d.c.Store.FlagIncident(c, id, flag, idem)
+		return d.c.Store.FlagIncident(c, x.IncidentID, x.Version, flag, idem)
 	})
-	if errors.Is(err, incident.ErrIllegalTransition) {
+	if errors.Is(err, incident.ErrVersionConflict) || errors.Is(err, incident.ErrIllegalTransition) {
 		return false, nil
 	}
 	return fresh, err
@@ -175,13 +188,20 @@ func (d *DeskCalls) Handle(ctx context.Context, e Event) {
 		if st.done || !outboundKey(e.Digit) {
 			return
 		}
-		d.arm(ctx, e.ChannelID, st)
 		cut(op, d.c.ARI, &st.current)
 		if e.Digit == "3" {
 			d.play(op, e.ChannelID, st, d.sounds(st.facts))
 			return
 		}
-		if _, err := d.flag(op, st.incident, incident.FlagDeskSeen, "ems-desk:seen"); err != nil {
+		_, err := d.c.Store.FlagIncident(op, st.incident, 0, incident.FlagDeskSeen, "ems-desk:seen")
+		if errors.Is(err, incident.ErrIllegalTransition) {
+			// Sauti has ended the incident during the call. Nothing is stored, so
+			// the desk must not hear that it is.
+			d.c.Log.Info("the desk confirmed an incident that is over", "incident", st.incident)
+			_ = hangupFresh(op, d.c.ARI, e.ChannelID)
+			return
+		}
+		if err != nil {
 			d.c.Log.Error("the desk's confirmation was not recorded", "incident", st.incident, "err", err)
 			return // no closing words: the desk may press again
 		}
@@ -215,7 +235,7 @@ func (d *DeskCalls) answered(ctx, op context.Context, e Event) {
 				d.mu.Lock()
 				d.calls[e.ChannelID] = st
 				d.mu.Unlock()
-				d.arm(ctx, e.ChannelID, st)
+				d.limit(ctx, e.ChannelID, st)
 				if d.c.ARI.Answer(op, e.ChannelID) == nil {
 					d.play(op, e.ChannelID, st, d.sounds(facts))
 				}
@@ -226,25 +246,36 @@ func (d *DeskCalls) answered(ctx, op context.Context, e Event) {
 	_ = hangupFresh(op, d.c.ARI, e.ChannelID)
 }
 
-// arm starts the no-input time, or starts it again.
-func (d *DeskCalls) arm(ctx context.Context, ch string, st *deskCall) {
+// limit ends the call after Talk, whatever is pressed. The next call relies on it.
+func (d *DeskCalls) limit(ctx context.Context, ch string, st *deskCall) {
+	bg := context.WithoutCancel(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if st.timer != nil {
-		st.timer.Reset(d.c.NoInput)
-		return
-	}
-	bg := context.WithoutCancel(ctx)
-	st.timer = time.AfterFunc(d.c.NoInput, func() {
+	st.timer = time.AfterFunc(d.c.Talk, func() {
 		d.mu.Lock()
 		live := d.calls[ch] == st
 		delete(d.calls, ch)
 		d.mu.Unlock()
 		if live {
-			d.c.Log.Warn("desk call hung up after no input", "incident", st.incident)
+			d.c.Log.Warn("a desk call reached its time limit", "incident", st.incident)
 			_ = hangupFresh(bg, d.c.ARI, ch)
 		}
 	})
+}
+
+// HangUpAll ends the calls of this process when its term ends: the next leader
+// does not know them, and could not hear their keys.
+func (d *DeskCalls) HangUpAll(ctx context.Context) {
+	d.mu.Lock()
+	calls := d.calls
+	d.calls = map[string]*deskCall{}
+	d.mu.Unlock()
+	for ch, st := range calls {
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+		_ = hangupFresh(ctx, d.c.ARI, ch)
+	}
 }
 
 // sounds say what the desk needs to find the place. A landmark that the caller

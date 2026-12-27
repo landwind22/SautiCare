@@ -23,6 +23,7 @@ import (
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
 	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -92,7 +93,7 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 		t.Fatal("no authority")
 	}
 
-	text, stop := begin(t, ctx, "serve", "-addr", "127.0.0.1:0", "-admin", "127.0.0.1:0", "-dir", dir,
+	text, stop := begin(t, ctx, "serve", "-addr", "127.0.0.1:0", "-admin", "127.0.0.1:0", "-dir", dir, "-facilities", "hc_test_1",
 		"-to", partner.URL+"/in", "-to-ca", ca, "-to-pin", emshttp.Pin(cert.TLS.Leaf))
 	defer stop()
 	admin := regexp.MustCompile(`http://[0-9.:]+`).FindString(text)
@@ -167,7 +168,7 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 	if err := to912.Send(ctx, ack); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{"/answers": `"partner_incident_id":"TEST-7"`, "/readyz": "", "/metrics": "sauti_ems_waiting_messages 0"} {
+	for path, want := range map[string]string{"/answers": `"partner_incident_id":"TEST-7"`, "/readyz": "", "/metrics": "sauti_ems_withheld_incidents 0"} {
 		res, err := http.Get(admin + path)
 		if err != nil {
 			t.Fatal(err)
@@ -177,5 +178,31 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 		if res.StatusCode != http.StatusOK || !strings.Contains(string(data), want) {
 			t.Errorf("%s: %d %s", path, res.StatusCode, data)
 		}
+	}
+	// A new gazetteer version shows in the reference data without a restart.
+	next := []byte(strings.Replace(string(raw), `version: "`+places.Version+`"`, `version: "next"`, 1))
+	f, err := location.ParseFile(next)
+	if err != nil || f.Version != "next" {
+		t.Fatal(f.Version, err)
+	}
+	if _, err := opstore.LoadGazetteer(ctx, c.Owner(t, pg.StoreOperational), f, next); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(4 * placesEvery); ; time.Sleep(200 * time.Millisecond) {
+		res, err := client.Get(strings.TrimSuffix(api, "messages") + "reference-data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if strings.Contains(string(data), `"version":"next"`) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the reference data is still %.80s", data)
+		}
+	}
+	if err := run(ctx, []string{"serve", "-addr", "127.0.0.1:0", "-admin", "127.0.0.1:0", "-dir", t.TempDir(), "-facilities", "nowhere"}, io.Discard, quiet); err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Errorf("a facility that nobody knows: err = %v", err)
 	}
 }

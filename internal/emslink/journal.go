@@ -25,6 +25,9 @@ type Journal struct {
 	// ReadAt is when the records behind this feed were last read. The default is
 	// now, for a journal that is itself the record.
 	ReadAt func() time.Time
+	// Withheld counts the incidents that this feed could not give in full. The
+	// default is none.
+	Withheld func() int
 
 	mu       sync.RWMutex
 	seal     cipher.Block // makes the cursors
@@ -160,6 +163,9 @@ func (j *Journal) After(_ context.Context, scope Scope, cursor string, limit int
 		}
 	}
 	page := Page{Messages: []Message{}, AsOf: j.readAt()}
+	if j.Withheld != nil && slices.Contains(scope.Types, IncidentUpdated) { // it is no matter of a facility
+		page.Withheld = j.Withheld()
+	}
 	for ; pos < len(j.out) && len(page.Messages) < limit; pos++ {
 		if j.visible(scope, j.out[pos]) {
 			page.Messages = append(page.Messages, j.out[pos])

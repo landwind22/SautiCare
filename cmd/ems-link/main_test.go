@@ -24,7 +24,6 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/egress"
-	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 var quiet = slog.New(slog.DiscardHandler)
@@ -242,7 +241,7 @@ func TestAGazetteerWithoutAFacilityIsAnErrorAndNotAPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := start(t.Context(), places, "127.0.0.1:0", c, &emslink.Journal{}, metrics.NewRegistry(), quiet); err == nil || !strings.Contains(err.Error(), "facility") {
+	if _, err := start(t.Context(), practice(places, "127.0.0.1:0", c, quiet)); err == nil || !strings.Contains(err.Error(), "facility") {
 		t.Errorf("err = %v", err)
 	}
 }

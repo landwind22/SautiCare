@@ -10,3 +10,8 @@ const (
 	FlagAmbulanceNeeded    = "ems_ambulance_needed"
 	FlagAmbulanceNotNeeded = "ems_ambulance_not_needed"
 )
+
+// SharedWith912 lists the severities that 912 hears of (PENDING agreement). A
+// responder may ask for an ambulance only for these: about any other incident
+// 912 would never receive the request.
+var SharedWith912 = []Severity{SevRed}

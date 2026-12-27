@@ -47,7 +47,7 @@ Some things were added to the simplest exchange, because it does not work withou
 
 **A practice desk.** `cmd/ems-link desk` is a page on which staff play the 912 desk with synthetic data. The public ambulance demo lets the platform send the ambulance. This page shows the proposed rule: Sauti asks, and a person at 912 decides. Dispatchers can try it before any field is agreed.
 
-**What is not connected.** This was so on 2026-12-26. [ADR-0063](ADR-0063-three-ways-to-work-with-912.md) adds `ems-link serve` for a development system. `cmd/ems-link` runs a demo, a sandbox and the practice desk with synthetic data on this computer only. It reads no Sauti database, contacts no other system, and refuses production. What a partner sends is kept in memory, because ambulance status and handover times would be a new kind of record.
+**What is not connected.** `cmd/ems-link` runs a demo, a sandbox and the practice desk with synthetic data on this computer only. It reads no Sauti database, contacts no other system, and refuses production. What a partner sends is kept in memory, because ambulance status and handover times would be a new kind of record.
 
 ## Consequences
 
@@ -55,7 +55,7 @@ A partner's developer can build and test against the sandbox now. A change to an
 
 Before a live link, these are still needed: an agreed field map, a signed data-sharing agreement, the DPO's approval of the new records, certificates and hosts in Uganda, a reader of the operational store, storage for what waits to be sent, alerts, and a page for coordinators that shows what 912 answered. [The interface reference](../reference/ems-link.md) lists what each field waits for.
 
-Two parts of the exchange had no source in Sauti when this was written. ADR-0063 adds both, switched off. No event says that a responder asks for an ambulance. No event names the destination before arrival, so a handover record cannot be addressed until one does.
+Two parts of the exchange have no source in Sauti yet. No event says that a responder asks for an ambulance. No event names the destination before arrival, so a handover record cannot be addressed until one does.
 
 The draft has one 912 partner that sees every shared incident. [ADR-0045](ADR-0045-moh-reference-data-and-dispatch-hubs.md) expects several regional centres. Before a second one joins, a partner's scope must name its wards or its centre, as a facility's scope names its facilities. The interface reference lists what else the draft does not cover.
 

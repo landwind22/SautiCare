@@ -4,6 +4,7 @@ package wiring_test
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"uuid"
 
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/field"
 	"sautihealth.com/sauti/internal/incident"
@@ -169,6 +171,10 @@ func TestAResponderOnTheMenuReaches912(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The patient has arrived: a responder who asks now must hear that it is too late.
+	if ok, err := r.intake.SetAmbulanceNeeded(r.ctx, id, true, "late"); err != nil || ok {
+		t.Errorf("asked after the arrival: taken %v, %v", ok, err)
+	}
 	if got := typesOf(sync()); got != "dispatching assigned on_scene ambulance.requested transporting at_facility ambulance.request_withdrawn" {
 		t.Errorf("912 reads %q at the end", got)
 	}
@@ -190,7 +196,7 @@ func TestAResponderOnTheMenuReaches912(t *testing.T) {
 	if err != nil || slices.ContainsFunc(after, func(m emslink.Message) bool { return m.Reference == p.Reference }) {
 		t.Errorf("the yellow incident was shared (%v)", err)
 	}
-	if _, err := readonly.FlagIncident(r.ctx, id, "x", "x"); err == nil {
+	if _, err := readonly.FlagIncident(r.ctx, id, 0, "x", "x"); err == nil {
 		t.Error("the feed's login can write to an incident")
 	}
 	r.noDrift(t)
@@ -233,13 +239,13 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	}
 	flag := func(id uuid.UUID, f, key string) bool {
 		t.Helper()
-		fresh, err := r.ivr.FlagIncident(r.ctx, id, f, key)
+		fresh, err := r.ivr.FlagIncident(r.ctx, id, 0, f, key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return fresh
 	}
-	if d := due(time.Minute); len(d) != 1 || d[0] != (opstore.DeskCall{IncidentID: red}) {
+	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 {
 		t.Fatalf("due %+v, want the red incident %s and not %s", d, red, yellow)
 	}
 	if !flag(red, incident.FlagDeskCalled, "ems-desk:call:1") || flag(red, incident.FlagDeskCalled, "ems-desk:call:1") {
@@ -251,12 +257,19 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	if d := due(0); len(d) != 1 || d[0].Calls != 1 {
 		t.Errorf("after the retry time: %+v", d)
 	}
+	stale := due(0)[0]
 	flag(red, incident.FlagDeskSeen, "ems-desk:seen")
+	if _, err := r.ivr.FlagIncident(r.ctx, red, stale.Version, incident.FlagDeskCalled, "ems-desk:call:2"); !errors.Is(err, incident.ErrVersionConflict) {
+		t.Errorf("a call claimed on what was read before the confirmation: err = %v", err)
+	}
 	if d := due(0); len(d) != 0 {
 		t.Errorf("due after a person confirmed: %+v", d)
 	}
-	if snap := r.mustProcess(t, red); len(snap.Alerts) != 0 && snap.State == "" {
-		t.Errorf("dispatch did not go on: %+v", snap)
+	// Dispatch goes on beside all this: the responder is alerted.
+	r.responder(t, responder.RoleVHT)
+	snap := r.mustProcess(t, red)
+	if as := alertsOf(snap, responder.RoleVHT); len(as) != 1 || r.deliveries.count(as[0].ID, dispatch.PurposeAlert) != 1 {
+		t.Errorf("alerts %+v after the desk calls, want one that was delivered", as)
 	}
 	r.noDrift(t)
 }
