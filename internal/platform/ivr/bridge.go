@@ -150,11 +150,12 @@ type bridgeCall struct {
 // Bridge runs bridge calls: the inbound calls put through to it and the legs
 // Sauti places for them, on the outbound application.
 type Bridge struct {
-	c     BridgeConfig
-	mu    sync.Mutex // serialises events and the no-answer timers
-	calls map[string]*bridgeCall
-	byID  map[uuid.UUID]*bridgeCall
-	left  map[string]bool // while Adopt asks Asterisk what is there: the channels that have ended since
+	c       BridgeConfig
+	mu      sync.Mutex // serialises events and the no-answer timers
+	calls   map[string]*bridgeCall
+	byID    map[uuid.UUID]*bridgeCall
+	left    map[string]bool // while Adopt asks Asterisk what is there: the channels that have ended since
+	telling sync.WaitGroup  // the quiet escalations being recorded
 }
 
 // NewBridge validates the wiring.
@@ -297,7 +298,7 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 		// each open one is escalated quietly, off this call's path, so the
 		// coordinator line rings.
 		for _, o := range open {
-			go b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID)
+			b.telling.Go(func() { b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID) })
 		}
 		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
@@ -723,12 +724,19 @@ const (
 )
 
 func (b *Bridge) escalateQuietly(ctx context.Context, id uuid.UUID) {
-	if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	ctx, cancel := b.op(ctx)
+	defer cancel()
+	if err := persist(ctx, func() error {
+		return b.c.Store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 	}); err != nil {
 		b.c.Log.Error("bridge escalation not recorded", "incident", id, "err", err)
 	}
 }
+
+// Wait returns once each quiet escalation is recorded or has failed. Call it when no
+// more events come: a process that ends before would lose them, and nobody would
+// hear of these callers.
+func (b *Bridge) Wait() { b.telling.Wait() }
 
 // noOneAnswered ends a call whose other party did not answer. A responder
 // hears so; a caller, who reached nobody, goes to a coordinator.

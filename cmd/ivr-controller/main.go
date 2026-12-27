@@ -486,6 +486,7 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			}
 			if out.Bridge != nil {
 				out.Bridge.Forget()
+				out.Bridge.Wait()
 			}
 		}()
 		var sub sync.WaitGroup

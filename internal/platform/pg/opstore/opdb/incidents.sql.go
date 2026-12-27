@@ -1003,7 +1003,7 @@ FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL)
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
-ORDER BY (i.state = 'dispatching') DESC, mine.last DESC
+ORDER BY (i.state = 'dispatching') DESC, (i.state = 'dispatching' AND (i.last_screen >= 8 OR NOT mine.own)) DESC, mine.last DESC
 LIMIT 20
 `
 
@@ -1015,8 +1015,9 @@ type OpenReportsForCallerRow struct {
 
 // The masked bridge (op_ivr): the open incidents that these numbers had a session
 // in (their own, or the incidents that those were merged into), assigned or not.
-// Those that nobody has accepted come first, then the one with their latest
-// session. Which of them waits for somebody depends on the time as well
+// Those that nobody has accepted come first, the finished ones before the others:
+// they always wait, so no newer report takes their place among the 20. Within each
+// group the latest session comes first. Which of them waits for somebody depends on the time as well
 // (ReportWaits), so whoever asks looks at each: one never stands for the others.
 // Dispatch begins before the last question, so a report can wait for a helper and
 // still be unfinished. It is finished for this caller too if theirs was merged

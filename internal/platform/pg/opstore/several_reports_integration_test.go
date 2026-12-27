@@ -41,7 +41,7 @@ func TestEveryOpenReportOfACallerIsFound(t *testing.T) {
 		"the newer is accepted":                   {report{"dispatching", 8, now}, report{"assigned", 8, now}, []int{0, 1}, []int{0}},
 		"both are accepted":                       {report{"assigned", 8, now}, report{"transporting", 8, now}, []int{1, 0}, nil},
 		"the older is closed":                     {report{"closed", 8, now}, report{"dispatching", 8, now}, []int{1}, []int{1}},
-		"the older was merged into a neighbour's": {report{"merged", 7, now}, report{"dispatching", 7, now}, []int{1, 0}, []int{0}},
+		"the older was merged into a neighbour's": {report{"merged", 7, now}, report{"dispatching", 7, now}, []int{0, 1}, []int{0}},
 	} {
 		mac := crypto.MAC{KeyID: "dev:k:2", Sum: make([]byte, 32)}
 		copy(mac.Sum, name)
@@ -95,5 +95,33 @@ func TestEveryOpenReportOfACallerIsFound(t *testing.T) {
 		if !slices.Equal(found, tc.found) || !slices.Equal(waiting, tc.waits) {
 			t.Errorf("%s: found %v and waiting %v, want %v and %v", name, found, waiting, tc.found, tc.waits)
 		}
+	}
+}
+
+// One look returns 20 reports at most. A finished one always waits, so reports that
+// were begun later and can still be gone on with do not push it out.
+func TestAFinishedReportIsAmongTheTwenty(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx, s, owner := pgtest.Context(t), storeAs(t, c, "op_intake"), c.Owner(t, pg.StoreOperational)
+	mac := crypto.MAC{KeyID: "dev:k:2", Sum: make([]byte, 32)}
+	var finished uuid.UUID
+	for i := range 22 {
+		p := openParams(t)
+		p.PhoneMAC = mac
+		o, err := s.OpenIncident(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		screen := 7
+		if i == 0 {
+			finished, screen = o.IncidentID, 8
+		}
+		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = 'dispatching', t2 = clock_timestamp(), last_screen = $2 WHERE id = $1", o.IncidentID, screen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports, err := storeAs(t, c, "op_ivr").OpenReportsForCaller(ctx, []crypto.MAC{mac})
+	if err != nil || len(reports) != 20 || !slices.ContainsFunc(reports, func(r dispatch.OpenReport) bool { return r.IncidentID == finished && r.Finished }) {
+		t.Errorf("%d reports, %v; want 20 with the finished one", len(reports), err)
 	}
 }

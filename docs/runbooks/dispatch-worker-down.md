@@ -61,7 +61,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
     WHERE x.status = 'claimed' AND x.claimed_at < now() - interval '1 minute';
    ```
 8. After `SautiDispatchStalled`: for each instance, on its own address (step 3), run `curl -sS --max-time 5 127.0.0.1:9102/metrics | grep sauti_dispatch_loop_stuck`. No line at all means that this instance was not checked. If it is 1, a stalled loop is still running, and that instance cannot lead until it is restarted. `/readyz` shows the same as `"dispatch_loop":"fail"` on an instance that does not lead. The log line `DISPATCH LOOP STALLED` gives the time. Then run the queries of steps 2 and 7: they show who is still without an alert.
-9. Does the lock belong to a host that is gone? PostgreSQL probes every session and closes one whose host is lost within about 11 seconds, so this should not last. To check, run this on the operational database, as a role with `pg_read_all_stats`:
+9. Does the lock belong to a host that is gone? PostgreSQL probes every session and closes one whose host is lost within about 11 seconds, so this should not last. To check, run this on the operational database, as a role with `pg_read_all_stats`. In `psql`, set `\set AUTOCOMMIT on` first, and run this statement and the one of Mitigation step 7 one at a time, outside a transaction: inside one, the second would see the sessions as they were at the first, and could end a leader that is alive again:
 
    ```sql
    SELECT l.pid, a.usename, a.client_addr, now() - a.state_change AS quiet
@@ -79,7 +79,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 4. If the operational database failed over, the pool reconnects by itself. Leases expire after 30 s and the work is retried.
 5. If two instances show `sauti_dispatch_leader 1` for more than a minute, one has lost its lock without noticing yet. Restart the instance whose backend does not hold lock 7347004 (Diagnosis step 3).
 6. Never insert or update `op.alerts`, `op.assignments` or `op.dispatch_timers` by hand.
-7. If the lock's session has been quiet for more than 30 seconds (Diagnosis step 9), end it with this, on the operational database, as a role with `pg_signal_backend` and `pg_read_all_stats`. It looks at the lock and the quiet time again, because a frozen process can wake up after you looked:
+7. If the lock's session has been quiet for more than 30 seconds (Diagnosis step 9), end it with this, on the operational database, as a role with `pg_signal_backend` and `pg_read_all_stats`. It looks at the lock and the quiet time again, because a frozen process can wake up after you looked. Run it outside a transaction (Diagnosis step 9), or it sees what you saw before:
 
    ```sql
    SELECT a.pid, pg_terminate_backend(a.pid) AS ended
