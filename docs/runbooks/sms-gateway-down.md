@@ -37,7 +37,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
      | HTTP status | Meaning | Sauti settles | Action |
      |---|---|---|---|
      | 2xx | the request was taken; read the per-recipient code below | — | — |
-     | 408, 429 | the provider is too busy. Sauti waits as it asks (`Retry-After`, at most 2 s) and sends the message once more, if the 5 s for the send allow it ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The table is for a message that was still not taken | `unknown` | wait. If it lasts, ask Africa's Talking support for the account's rate limit |
+     | 408, 429 | the provider is too busy. Sauti waits as it asks (`Retry-After`, at most 2 s) and sends the message once more, if the 5 s for the send allow it ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). | `unknown`, if it is still not taken | wait. If it lasts, ask Africa's Talking support for the account's rate limit |
      | 401, other 4xx | the request was refused, usually the credentials ("The supplied authentication is invalid": API key or application username) | `failed` | Mitigation step 2 (credentials) |
      | 5xx, timeout, no answer | the provider is down or unreachable | `unknown` | wait; step 3 below |
 
