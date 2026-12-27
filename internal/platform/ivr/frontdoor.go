@@ -133,25 +133,29 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync
 // escalateWaiting rings the coordinator line about a report that waits: one that
 // was finished before this call, or one that its caller cannot go on with. If
 // they go on with it meanwhile, that is their latest word in it, and it has not
-// waited. It tries again until doorOpTimeout is over, and looks again each time.
+// waited. It looks again before each try.
 func escalateWaiting(ctx context.Context, store DoorStore, r dispatch.OpenReport, window time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
-	defer cancel()
-	try := func() error {
+	return persist(ctx, doorOpTimeout, func(ctx context.Context) error {
 		if waits, err := store.ReportWaits(ctx, r, window); err != nil || !waits {
 			return err
 		}
 		return store.Escalate(ctx, r.IncidentID, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
-	}
+	})
+}
+
+// persist tries until it succeeds or the time is over, and returns the last error.
+func persist(ctx context.Context, within time.Duration, try func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
 	for {
-		err := try()
+		err := try(ctx)
 		if err == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(doorOpTimeout / 10):
+		case <-time.After(within / 10):
 		}
 	}
 }

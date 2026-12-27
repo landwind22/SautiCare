@@ -668,10 +668,11 @@ func TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber(t *testing.T) 
 		t.Fatalf("escalations: open %v unknown %v", e, unknown.escalations())
 	}
 
-	// With several reports, each rings: also one that a responder had accepted, who
-	// may be the helper that this caller asked for. The caller hears the same.
+	// With several reports, each rings, also one that a responder had accepted, who
+	// may be the helper that this caller asked for, and also if the store fails once.
+	// The caller hears the same.
 	second, third := uuid.NewV7(), uuid.NewV7()
-	several := &bridgeStore{open: open.open, more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}
+	several := &bridgeStore{open: open.open, failRaises: 1, more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}
 	if got := run(several); !reflect.DeepEqual(got, want) {
 		t.Errorf("several open reports are distinguishable: %+v", got)
 	}

@@ -724,8 +724,8 @@ const (
 )
 
 func (b *Bridge) escalateQuietly(ctx context.Context, id uuid.UUID) {
-	if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	if err := persist(ctx, b.c.OpTimeout, func(c context.Context) error {
+		return b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 	}); err != nil {
 		b.c.Log.Error("bridge escalation not recorded", "incident", id, "err", err)
 	}
