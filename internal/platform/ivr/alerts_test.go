@@ -187,6 +187,9 @@ func (a *alertARI) Hangup(ctx context.Context, ch string) error {
 	if err := ctx.Err(); err != nil {
 		return err // as an HTTP request on an expired context
 	}
+	if a.gone[ch] {
+		return ari.ErrNotInStasis // 404
+	}
 	a.hungUp = append(a.hungUp, ch)
 	return nil
 }

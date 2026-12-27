@@ -197,7 +197,10 @@ func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []s
 	st.current = pb // whatever Play says: its answer may be lost, and the prompt still plays
 	if err := m.ari.Play(op, ch, pb, sounds); err != nil {
 		if errors.Is(err, ari.ErrNotInStasis) {
-			m.release(ch) // the call is over, and its end was missed
+			// The call is over. A key pressed before may still wait in the lane,
+			// so its state stays until its end is handled or the timer finds it gone.
+			m.free(ch)
+			m.arm(ctx, ch, st, menuWait)
 			return
 		}
 		m.log.Error(m.kind+" call prompt not played", "incident", st.incident, "err", err)
@@ -228,8 +231,12 @@ func (m *menuCalls) arm(ctx context.Context, ch string, st *menuCall, d time.Dur
 // hangUp ends a call. The line is free once Asterisk has taken the hang-up
 // (reported), because the StasisEnd may never reach this process. A refused hang-up is tried again for
 // hangupGiveUp; then the line stays held until the call's end or the next
-// reconcile.
+// reconcile. Once the term has ended, the next leader may serve the call: then
+// only a call whose answer is stored is hung up.
 func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
+	if !st.done && termEnded(ctx) {
+		return false
+	}
 	err := hangupFresh(ctx, m.ari, ch)
 	if err == nil && !st.done {
 		// A key that was pressed before may still wait in the lane, ahead of the
