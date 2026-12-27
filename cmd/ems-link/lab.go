@@ -160,7 +160,11 @@ func start(ctx context.Context, c labConfig) (*lab, error) {
 		return nil, errors.New("ems-link: the gazetteer needs a ward, a landmark and a facility")
 	}
 	l := &lab{journal: c.journal, served: make(chan error, 1)}
-	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: c.places, Log: c.log, Metrics: emshttp.NewMetrics(c.metrics)}
+	api := &emshttp.Server{Feed: l.journal, Inbox: l.journal, Places: c.places, Log: c.log, Metrics: emshttp.NewMetrics(c.metrics), ReadTo: func(partner, cursor string) {
+		if partner == emslink.EMS912().ID {
+			l.journal.ReadBy912(cursor)
+		}
+	}}
 	l.api = api
 	api.SetPartners(map[string]emslink.Partner{emshttp.Pin(c.certs.desk.TLS.Leaf): emslink.EMS912(),
 		emshttp.Pin(c.certs.facility.TLS.Leaf): emslink.Facility("facility-module", c.facilities...)})

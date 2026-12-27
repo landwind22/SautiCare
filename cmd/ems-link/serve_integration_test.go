@@ -195,6 +195,23 @@ func TestServeSharesARealIncidentBothWays(t *testing.T) {
 	if a.LastContact == nil || time.Since(*a.LastContact) > 30*time.Second || time.Since(a.FeedReadAt) > 30*time.Second || a.KeptSince.After(*a.LastContact) || a.Withheld != 0 {
 		t.Errorf("console-api reads contact %v, feed %v, kept since %v, withheld %d", a.LastContact, a.FeedReadAt, a.KeptSince, a.Withheld)
 	}
+	// The responder asks for an ambulance. 912 has the request once its address
+	// took it: nobody here asks for a following page.
+	if _, err := store.FlagIncident(ctx, o.IncidentID, 0, incident.FlagAmbulanceNeeded, "ask"); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		threads, _, err := reader.Answers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x := threads.Incidents[0]; x.RequestID != nil && x.Received && !x.Answered {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("console-api reads %+v, want a request that 912 has", threads.Incidents)
+		}
+	}
 	// A new gazetteer version shows in the reference data without a restart.
 	next := []byte(strings.Replace(string(raw), `version: "`+places.Version+`"`, `version: "next"`, 1))
 	f, err := location.ParseFile(next)

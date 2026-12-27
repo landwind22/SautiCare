@@ -58,7 +58,7 @@ function DeskPanel({
       urgent={(counts?.deskUnanswered ?? 0) > 0 || calls.some(({ state }) => state !== "waiting")}
       description={
         callsOn
-          ? "Sauti rings the 912 desk about each red incident, three times at most. A person there confirms. Dispatch does not wait for it."
+          ? "Sauti is set to ring the 912 desk about each red incident, three times at most. A person there confirms. Dispatch does not wait for it."
           : undefined
       }
       aside={

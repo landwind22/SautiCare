@@ -83,15 +83,48 @@ describe("how far 912's answers can be trusted", () => {
 
 describe("whether 912 has the request", () => {
   const asked = record({ ambulanceAskedAt: ago(MIN) });
-  const has = (r: { requestId?: string; requestedAt?: ReturnType<typeof ago> }) =>
-    create(EMSIncidentSchema, { reference: "r", ...r });
+  const has = (r: {
+    requestId?: string;
+    requestedAt?: ReturnType<typeof ago>;
+    received?: boolean;
+  }) => create(EMSIncidentSchema, { reference: "r", received: true, ...r });
+  const justNow = ago(12_000);
   const thread = has({ requestId: "q", requestedAt: ago(MIN) });
   const earlier = has({ requestId: "p", requestedAt: ago(9 * MIN) });
   const bare = create(EMSIncidentSchema, { reference: "r" });
   const current = readLink(linkData(), false, 0);
   it.each([
     ["nobody asked", record({}), current, bare, "none"],
-    ["it is in the feed", asked, current, thread, "delivered"],
+    ["912 has it", asked, current, thread, "delivered"],
+    [
+      "it is published, and 912 has not got it",
+      asked,
+      current,
+      { ...thread, received: false },
+      "missing",
+    ],
+    [
+      "it was published a moment ago",
+      record({ ambulanceAskedAt: justNow }),
+      current,
+      has({ requestId: "q", requestedAt: justNow, received: false }),
+      "on_its_way",
+    ],
+    // The feed is faster than 912, so its absence there says more, and sooner.
+    [
+      "as long ago, but not published",
+      record({ ambulanceAskedAt: justNow }),
+      current,
+      bare,
+      "missing",
+    ],
+    [
+      "it was published, and the link is lost",
+      asked,
+      readLink(linkData(), true, 0),
+      { ...thread, received: false },
+      "unknown",
+    ],
     ["the feed was read since, without it", asked, current, bare, "missing"],
     ["912 still has the request that was taken back", asked, current, earlier, "missing"],
     ["and the link is lost", asked, readLink(linkData(), true, 0), earlier, "unknown"],

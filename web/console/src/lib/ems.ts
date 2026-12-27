@@ -13,6 +13,8 @@ const FEED_OLD_MS = 30_000;
 const SILENT_MS = 2 * 60_000;
 /** The feed reads the store once a second. */
 const FEED_LAG_MS = 5_000;
+/** 912 reads every few seconds, or takes what Sauti sends. */
+const RECEIPT_LAG_MS = 15_000;
 
 export type DeskState = "not_rung" | "waiting" | "confirmed" | "unanswered" | "no_number";
 
@@ -95,12 +97,14 @@ export function requestDelivery(
   thread: EMSIncident | undefined,
 ): "none" | "delivered" | "on_its_way" | "missing" | "unknown" {
   if (!ems?.ambulanceAskedAt) return "none";
-  if (standing(ems, thread)) return "delivered";
+  const published = standing(ems, thread) !== "";
+  if (published && thread?.received) return "delivered";
   if (link.state !== "current") return "unknown";
   // The link leaves out some incidents when there are very many. This may be one.
   if (!thread && (link.data?.moreIncidents ?? 0) > 0) return "unknown";
   const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
-  return link.feedStopped || readSince > FEED_LAG_MS ? "missing" : "on_its_way";
+  const lag = published ? RECEIPT_LAG_MS : FEED_LAG_MS;
+  return link.feedStopped || readSince > lag ? "missing" : "on_its_way";
 }
 
 export interface Answers {

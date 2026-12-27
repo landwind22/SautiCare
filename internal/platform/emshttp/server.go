@@ -46,6 +46,8 @@ type Server struct {
 	Places  func() location.File // the gazetteer in force
 	Log     *slog.Logger
 	Metrics *Metrics // optional
+	// ReadTo hears which partner asked for what follows a cursor. Optional.
+	ReadTo func(partner, cursor string)
 
 	partners atomic.Pointer[map[string]emslink.Partner] // by Pin
 	changing sync.Mutex
@@ -145,7 +147,8 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner)
 		}
 		limit = n
 	}
-	page, err := s.Feed.After(r.Context(), p.Reads, r.URL.Query().Get("after"), limit)
+	cursor := r.URL.Query().Get("after")
+	page, err := s.Feed.After(r.Context(), p.Reads, cursor, limit)
 	if errors.Is(err, emslink.ErrCursor) {
 		problem(w, http.StatusBadRequest, "invalid_cursor", "after is not a next value of this feed; read again from the beginning, without after")
 		return
@@ -153,6 +156,9 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, p emslink.Partner)
 	if err != nil {
 		s.fail(w, r, p, err)
 		return
+	}
+	if s.ReadTo != nil && cursor != "" {
+		s.ReadTo(p.ID, cursor)
 	}
 	write(w, http.StatusOK, "application/json", page)
 }

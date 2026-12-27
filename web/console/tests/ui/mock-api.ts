@@ -97,6 +97,7 @@ function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSche
         reference: "103-204-7713",
         requestId: REQUEST,
         requestedAt: ago(8 * MIN),
+        received: true,
         answered: true,
         answers: [
           { status: "seen", partnerIncidentId: "TEST-2026-000417", at: ago(20 * MIN) },
@@ -115,6 +116,7 @@ function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSche
         reference: "109-204-7719",
         requestId: `${REQUEST.slice(0, -1)}2`,
         requestedAt: ago(5 * MIN),
+        received: true,
       },
     ],
   };

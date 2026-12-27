@@ -198,20 +198,22 @@ func pushTo(to target, c *certs, j *emslink.Journal, taken *atomic.Int64, log *s
 	if err != nil {
 		return nil, err
 	}
-	return &emslink.Delivery{Feed: j, Scope: emslink.EMS912().Reads, To: noting{client, taken}, Refused: func(m emslink.Message, err error) {
+	return &emslink.Delivery{Feed: j, Scope: emslink.EMS912().Reads, To: noting{client, j, taken}, Refused: func(m emslink.Message, err error) {
 		log.Error("912 refused a message; a person must look at it", "type", m.Type, "message", m.ID, "err", err)
 	}}, nil
 }
 
-// noting remembers when the partner last took a message.
+// noting remembers what the partner took, and when it last took a message.
 type noting struct {
 	emslink.Sender
-	at *atomic.Int64
+	journal *emslink.Journal
+	at      *atomic.Int64
 }
 
 func (n noting) Send(ctx context.Context, m emslink.Message) error {
 	err := n.Sender.Send(ctx, m)
 	if err == nil {
+		n.journal.TakenBy912(m.ID)
 		n.at.Store(time.Now().UnixNano())
 	}
 	return err

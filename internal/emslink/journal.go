@@ -37,6 +37,8 @@ type Journal struct {
 	erased   map[incident.Reference]bool
 	received map[receivedKey][sha256.Size]byte
 	order    []Message
+	readTo   int                // 912 has all that is before this place in out
+	taken    map[uuid.UUID]bool // the messages that 912's own address took
 }
 
 // receivedKey keeps the message IDs of two partners apart.
@@ -77,6 +79,7 @@ func (j *Journal) ready() {
 	j.seal, _ = aes.NewCipher(key)
 	j.known, j.about = map[uuid.UUID][sha256.Size]byte{}, map[incident.Reference][]int{}
 	j.erased, j.received = map[incident.Reference]bool{}, map[receivedKey][sha256.Size]byte{}
+	j.taken = map[uuid.UUID]bool{}
 }
 
 // Publish adds messages to the feed. The same message again changes nothing.
@@ -259,6 +262,25 @@ func (j *Journal) answer(scope Scope, m Message) (Receipt, error) {
 	return Receipt{Request: RequestOpen}, nil
 }
 
+// ReadBy912 notes that 912 asked for what follows cursor. It got that cursor
+// with the messages before it, so it has them. Giving out a page proves nothing.
+func (j *Journal) ReadBy912(cursor string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	if pos, err := j.position(cursor); err == nil {
+		j.readTo = max(j.readTo, pos)
+	}
+}
+
+// TakenBy912 notes that 912's own address took a message.
+func (j *Journal) TakenBy912(id uuid.UUID) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ready()
+	j.taken[id] = true
+}
+
 // Received lists what partners sent, in the order of arrival.
 func (j *Journal) Received() []Message {
 	j.mu.RLock()
@@ -272,6 +294,9 @@ type Thread struct {
 	Reference   incident.Reference `json:"reference"`
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
 	RequestedAt *time.Time         `json:"requested_at,omitzero"`
+	// Received reports whether 912 has the request. Sauti may have published it
+	// and 912 not read it, not taken it, or refused it.
+	Received bool `json:"received,omitzero"`
 	// Answered reports whether 912 has said anything about RequestID. Answers may
 	// not show it: a unit can have newer news about something else.
 	Answered bool      `json:"answered,omitzero"`
@@ -345,7 +370,7 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		}
 	}
 	out, at := []Thread{}, map[incident.Reference]int{}
-	for _, m := range j.out {
+	for n, m := range j.out {
 		if j.erased[m.Reference] || over[m.Reference] {
 			continue
 		}
@@ -357,9 +382,9 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		switch {
 		case m.AmbulanceRequest != nil:
 			id, when := m.AmbulanceRequest.RequestID, m.OccurredAt
-			out[i].RequestID, out[i].RequestedAt = &id, &when
+			out[i].RequestID, out[i].RequestedAt, out[i].Received = &id, &when, n < j.readTo || j.taken[m.ID]
 		case m.Withdrawal != nil:
-			out[i].RequestID, out[i].RequestedAt = nil, nil
+			out[i].RequestID, out[i].RequestedAt, out[i].Received = nil, nil, false
 		}
 	}
 	more = max(0, len(out)-maxThreads)
@@ -379,7 +404,9 @@ func (j *Journal) Threads() (threads []Thread, more int) {
 		p := place{thread: i, kind: m.Type}
 		if a := m.Ambulance; a != nil {
 			p.unit, p.earlier = a.Unit, a.RequestID != nil && !out[i].stands(m)
-			out[i].Answered = out[i].Answered || out[i].stands(m)
+			if out[i].stands(m) { // who answers a request has it
+				out[i].Answered, out[i].Received = true, true
+			}
 		}
 		if n, ok := newest[p]; !ok {
 			newest[p] = len(out[i].Answers)

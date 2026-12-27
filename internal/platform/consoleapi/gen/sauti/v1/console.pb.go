@@ -2224,7 +2224,10 @@ type EMSIncident struct {
 	// Reports on units that are left out above. Those on this request stay longest.
 	MoreUnits int32 `protobuf:"varint,5,opt,name=more_units,json=moreUnits,proto3" json:"more_units,omitempty"`
 	// Whether 912 has said anything about this request, also if no answer above shows it.
-	Answered      bool `protobuf:"varint,6,opt,name=answered,proto3" json:"answered,omitempty"`
+	Answered bool `protobuf:"varint,6,opt,name=answered,proto3" json:"answered,omitempty"`
+	// Whether 912 has this request. False when Sauti has published it, and 912 has
+	// not read it, not taken it, or refused it.
+	Received      bool `protobuf:"varint,7,opt,name=received,proto3" json:"received,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2297,6 +2300,13 @@ func (x *EMSIncident) GetMoreUnits() int32 {
 func (x *EMSIncident) GetAnswered() bool {
 	if x != nil {
 		return x.Answered
+	}
+	return false
+}
+
+func (x *EMSIncident) GetReceived() bool {
+	if x != nil {
+		return x.Received
 	}
 	return false
 }
@@ -6911,7 +6921,7 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\x13expected_arrival_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x11expectedArrivalAt\x12\x1f\n" +
 	"\vfacility_id\x18\x06 \x01(\tR\n" +
 	"facilityId\x12.\n" +
-	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\xf3\x01\n" +
+	"\x13partner_incident_id\x18\a \x01(\tR\x11partnerIncidentId\"\x8f\x02\n" +
 	"\vEMSIncident\x12\x1c\n" +
 	"\treference\x18\x01 \x01(\tR\treference\x12\x1d\n" +
 	"\n" +
@@ -6920,7 +6930,8 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\aanswers\x18\x04 \x03(\v2\x13.sauti.v1.EMSAnswerR\aanswers\x12\x1d\n" +
 	"\n" +
 	"more_units\x18\x05 \x01(\x05R\tmoreUnits\x12\x1a\n" +
-	"\banswered\x18\x06 \x01(\bR\banswered\"\xe0\x03\n" +
+	"\banswered\x18\x06 \x01(\bR\banswered\x12\x1a\n" +
+	"\breceived\x18\a \x01(\bR\breceived\"\xe0\x03\n" +
 	"\x12GetEMSLinkResponse\x12\"\n" +
 	"\rdesk_calls_on\x18\x01 \x01(\bR\vdeskCallsOn\x12\x1e\n" +
 	"\n" +

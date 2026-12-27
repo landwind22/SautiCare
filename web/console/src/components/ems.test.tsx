@@ -123,11 +123,11 @@ it("says that calls are switched off, and never that all are confirmed", async (
   const text = await show({ incidents: [red(1)] });
   expect(text()).toContain("Sauti does not ring 912 about any incident.");
   expect(text()).not.toContain("No call is waiting");
-  expect(text()).not.toContain("Sauti rings the 912 desk about each red incident");
+  expect(text()).not.toContain("Sauti is set to ring the 912 desk");
   expect(text()).not.toContain("0 not confirmed");
 });
 
-const asking = { reference: "ref-1", requestId: "q" };
+const asking = { reference: "ref-1", requestId: "q", received: true };
 let shared: typeof asking & { requestedAt: ReturnType<typeof ago> };
 beforeEach(() => {
   shared = { ...asking, requestedAt: ago(5 * MIN) };
@@ -149,6 +149,15 @@ it("says no answer only when it can tell", async () => {
     await act(async () => root.unmount());
     root = createRoot(container);
   }
+});
+
+it("does not say that 912 has yet to answer a request that it does not have", async () => {
+  // It is published, and 912 has not read it, or has refused it.
+  const incidents = [{ ...shared, received: false }];
+  mocks.getEMSLink.mockResolvedValue(link({ incidents }));
+  const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
+  expect(text()).toContain("912 has not been given this request");
+  expect(text()).not.toContain("No answer");
 });
 
 it("says so when the link had to leave incidents out", async () => {
@@ -210,7 +219,7 @@ it("shows what 912 decided and where its unit is, with an open request first", a
           answered: true,
           moreUnits: 2,
         },
-        { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
+        { reference: "ref-2", requestId: "p", received: true, requestedAt: ago(5 * MIN) },
       ],
     }),
   );
@@ -259,7 +268,7 @@ it("does not take the answer to a request that was taken back for one to the new
       feedReadAt: ago(4 * MIN),
       incidents: [
         { ...shared, answers: [{ status: "declined", requestId: "q", at: ago(4 * MIN) }] },
-        { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
+        { reference: "ref-2", requestId: "p", received: true, requestedAt: ago(5 * MIN) },
       ],
     }),
   );
