@@ -88,3 +88,16 @@ func TestGuardKeepsAllowlistOnCustomTransport(t *testing.T) {
 		t.Fatal("custom transport reached an unlisted host")
 	}
 }
+
+// F-64, F-65: a key, a password or a number never crosses a network in clear.
+func TestBaseURLRefusesPlainHTTPOffThisMachine(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://api.example": true, "http://127.0.0.1:8088": true, "http://127.9.9.9": true, "http://[::1]:1": true, "http://localhost:1": true,
+		"http://api.example": false, "http://10.0.0.5:8088": false, "http://localhost.example": false, "http://127.0.0.1.example": false,
+		"ftp://127.0.0.1": false, "api.example": false, "https://": false, "": false, "http://%zz": false,
+	} {
+		if _, err := BaseURL(raw); (err == nil) != ok {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}

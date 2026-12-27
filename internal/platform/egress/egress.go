@@ -7,13 +7,35 @@ package egress
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 // ErrDenied reports a request to a host outside the allowlist.
 var ErrDenied = errors.New("egress: host not in allowlist")
+
+// BaseURL parses the base URL of a service that Sauti sends credentials or
+// numbers to. Plain http is refused except to this machine: the network
+// between would read them (F-64, F-65).
+func BaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("egress: the base URL must be https://host[:port]")
+	}
+	if u.Scheme == "http" && !Loopback(u) {
+		return nil, fmt.Errorf("egress: refusing plain http to %s: use https, or a loopback address", u.Hostname())
+	}
+	return u, nil
+}
+
+// Loopback reports whether u is on this machine.
+func Loopback(u *url.URL) bool {
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+}
 
 type guard struct {
 	allow map[string]bool

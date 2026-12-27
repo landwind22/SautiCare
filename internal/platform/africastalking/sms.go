@@ -13,6 +13,7 @@ import (
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/egress"
 )
 
 // SMS through Africa's Talking's messaging API (POST /version1/messaging,
@@ -50,10 +51,10 @@ var senderID = regexp.MustCompile(`^[A-Za-z0-9]{1,11}$`)
 
 // NewSMSClient validates the configuration.
 func NewSMSClient(c SMSConfig) (*SMSClient, error) {
-	u, err := url.Parse(c.BaseURL)
+	if _, err := egress.BaseURL(c.BaseURL); err != nil {
+		return nil, fmt.Errorf("africastalking: SMS: %w", err)
+	}
 	switch {
-	case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "":
-		return nil, errors.New("africastalking: SMS base URL must be an http(s) URL")
 	case c.Username == "" || c.APIKey == "":
 		return nil, errors.New("africastalking: SMS needs a username and an API key")
 	case c.HTTP == nil:
@@ -73,6 +74,26 @@ type smsResponse struct {
 		} `json:"Recipients"`
 	} `json:"SMSMessageData"`
 }
+
+// TestOnly refuses a client that would reach real phones. Outside production
+// the wording is a placeholder, and the numbers may be anybody's (F-63).
+// Africa's Talking's sandbox and a fake on this machine reach nobody.
+func (s *SMSClient) TestOnly() error {
+	u, err := url.Parse(s.c.BaseURL)
+	if err != nil {
+		return err
+	}
+	if egress.Loopback(u) || u.Hostname() == SandboxHost && s.c.Username == SandboxUser {
+		return nil
+	}
+	return fmt.Errorf("africastalking: outside production, SMS goes only to %s as user %q: this would text real people", SandboxHost, SandboxUser)
+}
+
+// Africa's Talking's sandbox delivers to its own simulator only.
+const (
+	SandboxHost = "api.sandbox.africastalking.com"
+	SandboxUser = "sandbox"
+)
 
 // Send sends text to one number and returns the provider's message ID,
 // which delivery reports carry. Errors never contain the number or key.

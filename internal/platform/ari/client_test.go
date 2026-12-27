@@ -147,12 +147,18 @@ func TestNewValidatesConfig(t *testing.T) {
 	for _, cfg := range []Config{
 		{BaseURL: "", User: "u", Password: p, App: "a"},
 		{BaseURL: "ftp://x", User: "u", Password: p, App: "a"},
-		{BaseURL: "http://x", User: "", Password: p, App: "a"},
-		{BaseURL: "http://x", User: "u", Password: "", App: "a"},
-		{BaseURL: "http://x", User: "u", Password: p, App: ""},
+		{BaseURL: "http://10.0.0.5:8088", User: "u", Password: p, App: "a"}, // the password would cross the network in clear
+		{BaseURL: "https://x", User: "", Password: p, App: "a"},
+		{BaseURL: "https://x", User: "u", Password: "", App: "a"},
+		{BaseURL: "https://x", User: "u", Password: p, App: ""},
 	} {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("accepted %+v", cfg)
+		}
+	}
+	for _, base := range []string{"http://127.0.0.1:8088", "http://[::1]:8088", "http://localhost:8088", "https://pbx.example:8089"} {
+		if _, err := New(Config{BaseURL: base, User: "u", Password: p, App: "a"}); err != nil {
+			t.Errorf("%s refused: %v", base, err)
 		}
 	}
 }

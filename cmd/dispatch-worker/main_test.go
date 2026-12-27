@@ -222,3 +222,52 @@ func TestAFailedOverdueReadIsVisible(t *testing.T) {
 		t.Fatalf("after a failed read:\n%s", body)
 	}
 }
+
+// F-62: production does not start with texts that reach nobody.
+func TestProductionNeedsARealSMSAccount(t *testing.T) {
+	live := map[string]string{"SAUTI_AT_API_KEY": "k", "SAUTI_AT_SENDER_ID": "SAUTI", "SAUTI_AT_SMS_URL": "https://api.africastalking.com", "SAUTI_AT_USERNAME": "sauti"}
+	try := func(key, value string) error {
+		for k, v := range live {
+			t.Setenv(k, v)
+		}
+		if key != "" {
+			t.Setenv(key, value)
+		}
+		return checkProductionSMS()
+	}
+	if err := try("", ""); err != nil {
+		t.Fatalf("a live account: %v", err)
+	}
+	for key := range live {
+		if err := try(key, " "); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("without %s: %v", key, err)
+		}
+	}
+	for key, value := range map[string]string{"SAUTI_AT_USERNAME": "sandbox", "SAUTI_AT_SMS_URL": "https://api.sandbox.africastalking.com"} {
+		if err := try(key, value); err == nil {
+			t.Errorf("%s=%s accepted", key, value)
+		}
+	}
+}
+
+// F-63: a test system with a live account would text real people the
+// placeholder wording.
+func TestATestSystemCannotTextRealPeople(t *testing.T) {
+	t.Setenv("SAUTI_AT_API_KEY", "k")
+	for _, c := range []struct {
+		url, user string
+		ok        bool
+	}{
+		{"https://api.africastalking.com", "sauti", false},
+		{"https://api.africastalking.com", "sandbox", false},
+		{"https://api.sandbox.africastalking.com", "sauti", false},
+		{"https://api.sandbox.africastalking.com", "sandbox", true},
+		{"http://127.0.0.1:8081", "sauti-demo", true},
+	} {
+		t.Setenv("SAUTI_AT_SMS_URL", c.url)
+		t.Setenv("SAUTI_AT_USERNAME", c.user)
+		if _, err := smsClient("dev"); (err == nil) != c.ok {
+			t.Errorf("%s as %s: %v", c.url, c.user, err)
+		}
+	}
+}
