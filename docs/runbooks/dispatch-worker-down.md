@@ -95,6 +95,7 @@ The technical operator lead, by voice, within 15 minutes for SEV-1. The Medical 
 - The backlog query (Diagnosis step 2) returns `overdue = 0` within a minute and stays at 0.
 - No unfinished claim is left (Diagnosis step 7), or the coordinators have covered each one.
 - **Simulated delivery proves nothing about phones.** Outside production the worker only logs `simulated delivery`, and production refuses to start until the M2 Part B channel exists. A dev or test incident (`TestEngineYellowCascadeDepthThree` describes the expected sequence) shows that the planner and the store work, not that a responder received an alert. Keep manual dispatch in place until a real alert is confirmed: on a live incident or a drill, the responder's acceptance (T4) is recorded.
+- **Drill (P0, R-13):** pull the power of the host that leads, not only its process. Within about 16 seconds the other instance must show `sauti_dispatch_leader 1`. If it does not, the session of the lost host is still open: check HAProxy's client and server timeouts (30 seconds or less).
 
 ## References
 [ADR-0024](../adr/ADR-0024-dispatch-planners-and-postgresql-scheduler.md), [ADR-0025](../adr/ADR-0025-dispatch-store-and-first-accept-wins.md), [no-eligible-responders.md](no-eligible-responders.md), Build Prompt §3 rule 14, ISP §5.6.
