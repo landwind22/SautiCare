@@ -38,7 +38,7 @@ If every intake-gw is down, USSD intake is down as well ([intake-gateway-errors.
 1. **Tell the coordinator on duty by voice** that unacknowledged escalations will not page. Until this alert clears, the coordinator runs `sautictl escalations` every minute and acts on each line as [no-eligible-responders.md](no-eligible-responders.md) says.
 2. If `/readyz` reports `operational_db: fail`, restore the database first (database runbooks). intake-gw cannot read or lead without it.
 3. Restart intake-gw one instance at a time with `systemctl restart sauti-intake-gw@<n>`. Wait for `/readyz` to return `ok` before you restart the next. The first instance to take lock 7347003 leads; the other stands by.
-4. If an instance holds the lock but its leader gauge stays at 0, or if it accepts the connection on its own address and `/metrics` does not answer, restart that instance. The lock passes to the other.
+4. If an instance holds the lock but its leader gauge stays at 0, or if it accepts the connection on its own address and `/metrics` does not answer, restart that instance. "Operation timed out" does not say which of the two failed: `curl -v --max-time 5` shows a line such as `Connected to 127.0.0.1` only if the instance accepted the connection. The lock passes to the other.
 5. Never edit escalation or event rows by hand.
 
 ## Escalation
