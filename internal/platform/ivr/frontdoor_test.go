@@ -311,7 +311,8 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0, 0},
 		"the reports are found late":         {0, &bridgeStore{complete: true, slowOpen: slow}, "", true, 0, 0},
 		"found late, a connection waits":     {0, &bridgeStore{complete: true, slowOpen: slow, byCaller: helper}, "", true, 0, 0},
-		"found late, an alert waits":         {0, &bridgeStore{complete: true, slowOpen: slow, responders: alert, alertWaits: true}, "", true, 0, 0},
+		"finished in this call":              {time.Minute, &bridgeStore{slowOpen: offerWithin / 2}, "finished", false, 0, 0},
+		"the look for an alert is slow":      {0, &bridgeStore{complete: true, responders: alert, slowAlertWaits: true}, "", true, 0, 0},
 		"the reports are found at last":      {0, &bridgeStore{complete: true, failOpen: 2}, "", true, 0, 0},
 		"the reports cannot be found":        {0, &bridgeStore{complete: true, failOpen: 1000}, "", false, 1, 0},
 		"all of it is slow":                  {0, &bridgeStore{complete: true, slowOpen: slow, slowWaits: slow - time.Millisecond}, "", true, 0, 0},
@@ -336,10 +337,15 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 				want = OfferConnection
 			}
 			var beside sync.WaitGroup
-			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); (err != nil) != (st.failLookup || st.failAlertWaits) || got != want || time.Since(began) != 0 {
-				t.Fatalf("%s: offered %v %v after %v, want %v at once", name, got, err, time.Since(began), want)
+			failing, look := st.failLookup || st.failAlertWaits || st.slowAlertWaits, min(st.slowOpen, offerWithin)
+			if st.slowAlertWaits {
+				look = offerWithin
+			}
+			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); (err != nil) != failing || got != want || time.Since(began) != look {
+				t.Fatalf("%s: offered %v %v after %v, want %v after %v", name, got, err, time.Since(began), want, look)
 			}
 			cancel()
+			began = time.Now()
 			synctest.Wait()
 			st.mu.Lock()
 			switch tc.then {

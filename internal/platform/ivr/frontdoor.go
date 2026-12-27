@@ -87,13 +87,15 @@ type DoorStore interface {
 // the questions like anyone else, so the line does not say that they reported.
 // Each report of theirs that waits rings the coordinator line, also if they have a
 // helper for another one: Sauti cannot know which one they ring about. That is
-// worked out beside the call, so the wait does not say it either, and nothing that
-// is slow or fails in the call's own look-up costs them the coordinator. resume is
-// how long a caller can go on with an unfinished report, and failed counts the
-// reports that could not ring.
+// worked out beside the call, so the wait does not say it either, and a look that is
+// slow or fails does not cost them the coordinator. resume is how long a caller can
+// go on with an unfinished report, and failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
+		// The reports as they are before the questions, which can finish one at once.
+		// The look for an alert comes later: if it is slow, it hides no report.
+		open, openErr := r.openReports(ctx, store)
 		offer, about := OfferNothing, uuid.UUID{}
 		if targets := slices.Concat(r.asResp, r.asCaller); err == nil && len(targets) > 0 {
 			offer, about = OfferConnection, targets[0].IncidentID
@@ -118,10 +120,11 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync
 				count(failed)
 				log.Error("ivr repeat call not escalated", append(args, "err", err)...)
 			}
-			var open []dispatch.OpenReport
-			if err := persist(ctx, func() (err error) { open, err = r.openReports(ctx, store); return err }); err != nil {
-				lost(err)
-				return
+			if openErr != nil { // look again: this call may have finished one by then, and it rings
+				if err := persist(ctx, func() (err error) { open, err = r.openReports(ctx, store); return err }); err != nil {
+					lost(err)
+					return
+				}
 			}
 			var each sync.WaitGroup
 			defer each.Wait()

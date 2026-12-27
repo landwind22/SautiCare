@@ -322,6 +322,7 @@ type bridgeStore struct {
 	complete       bool                  // the report has all its answers
 	accepted       bool                  // a responder has accepted it, or none is looked for yet
 	failAlertWaits bool
+	slowAlertWaits bool          // the look for an alert takes all the time there is
 	failOpen       int           // how many looks for a report fail first
 	slowOpen       time.Duration // how long the look for a report takes
 	failMine       bool          // the look for a responder's own incidents fails
@@ -331,6 +332,9 @@ type bridgeStore struct {
 }
 
 func (s *bridgeStore) AlertWaits(ctx context.Context, _ uuid.UUID) (bool, error) {
+	if s.slowAlertWaits {
+		<-ctx.Done()
+	}
 	if s.failAlertWaits {
 		return true, errors.New("db down")
 	}
