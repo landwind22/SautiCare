@@ -48,7 +48,7 @@ Chosen option: **the logs refuse to be changed, and a command compares the store
 ## Confirmation
 
 - `internal/platform/pg/schemas_integration_test.go::TestAStrayEventDoesNotStopTheUpgrade`.
-- `cmd/demo/board_test.go::TestASlowWriteIsNoGap`.
+- `cmd/demo/board_test.go::TestASlowWriteIsNoGap`; `cmd/demo/board_integration_test.go::TestThePageAsksAgainAboutALateEntry`.
 - `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`, `::TestAuditGapsFindsARewrittenRecord`, `::TestTheRunbookMovesStrayEvents`, `::TestTheRunbookCorrectsAPoisonRow`.
 - `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap`, `::TestAGapShowsOnlySautisOwnTypes`, `::TestCoverageFailsWhenAStoreCannotBeRead`.
 - `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`, `::TestVerifyCoverageNeedsBothStores`.

@@ -1,31 +1,22 @@
 package main
 
 import (
-	"errors"
+	"slices"
 	"testing"
+	"uuid"
 
 	"sautihealth.com/sauti/internal/audit"
 )
 
-// An entry that a slow write commits while the stores are compared is not a gap.
+// An entry that a slow write commits while the stores are compared is not a gap,
+// and it hides none.
 func TestASlowWriteIsNoGap(t *testing.T) {
-	late, other := audit.Gap{Problem: audit.GapNotInLog}, audit.Gap{Problem: audit.GapChanged}
-	for name, tc := range map[string]struct {
-		looks [][]audit.Gap
-		gaps  int
-	}{
-		"nothing is wrong":              {[][]audit.Gap{nil}, 0},
-		"it came meanwhile":             {[][]audit.Gap{{late}, nil}, 0},
-		"it is still not there":         {[][]audit.Gap{{late}, {late}}, 1},
-		"a gap that no write can cause": {[][]audit.Gap{{late, other}}, 2},
-	} {
-		n := 0
-		gaps, err := settled(func() ([]audit.Gap, error) { n++; return tc.looks[min(n, len(tc.looks))-1], nil })
-		if err != nil || len(gaps) != tc.gaps || n != len(tc.looks) {
-			t.Errorf("%s: %d gaps after %d looks, %v; want %d after %d", name, len(gaps), n, err, tc.gaps, len(tc.looks))
-		}
-	}
-	if _, err := settled(func() ([]audit.Gap, error) { return []audit.Gap{late}, errors.New("no store") }); err == nil {
-		t.Error("a store that cannot be read is not reported")
+	queued, came, lost := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	gap := func(problem string, id uuid.UUID) audit.Gap { return audit.Gap{Problem: problem, ID: id} }
+	all := []audit.Gap{gap(audit.GapNotInLog, queued), gap(audit.GapNotInLog, came), gap(audit.GapNotInLog, lost),
+		gap(audit.GapTimes, came), gap(audit.GapUnread, queued)}
+	left, waiting := arrived(all, map[uuid.UUID]bool{queued: true}, map[uuid.UUID]bool{came: true})
+	if !slices.Equal(left, []audit.Gap{all[2], all[3], all[4]}) || waiting != 1 {
+		t.Errorf("%d waiting, left %v; want 1, and the lost entry and the two other gaps", waiting, left)
 	}
 }
