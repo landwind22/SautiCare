@@ -30,6 +30,10 @@ $$;
 -- MostReportsFromOneNumber reads the last hour's sessions every sweep.
 CREATE INDEX sessions_started_at ON op.sessions (started_at) WHERE phone_mac IS NOT NULL;
 
+-- A caller's number and the sessions of a report are read by incident, on every
+-- text to a caller; without this each read went through the whole table.
+CREATE INDEX sessions_incident ON op.sessions (incident_id);
+
 -- 2. The coordinator hears the most dangerous case first. An incident with no
 --    severity yet (the caller stopped answering) counted as red, so a queue of
 --    dropped calls stood in front of a red case nobody had accepted. The order
@@ -119,3 +123,7 @@ BEGIN
     RETURN NOT v_ev.duplicate;
 END
 $$;
+
+-- 4. A new outbound leader escalates the incident of a bridge call that the
+--    last one left behind.
+GRANT SELECT (id, incident_id) ON op.bridge_calls TO op_ivr;

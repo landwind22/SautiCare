@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,3 +89,39 @@ func TestGuardKeepsAllowlistOnCustomTransport(t *testing.T) {
 		t.Fatal("custom transport reached an unlisted host")
 	}
 }
+
+// F-64, F-65: a key, a password or a number never crosses a network in clear.
+func TestBaseURLRefusesPlainHTTPOffThisMachine(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://api.example": true, "http://127.0.0.1:8088": true, "http://127.9.9.9": true, "http://[::1]:1": true, "http://localhost:1": true,
+		"http://api.example": false, "http://10.0.0.5:8088": false, "http://localhost.example": false, "http://127.0.0.1.example": false,
+		"ftp://127.0.0.1": false, "api.example": false, "https://": false, "": false, "http://%zz": false,
+	} {
+		if _, err := BaseURL(raw); (err == nil) != ok {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}
+
+// A server that answers with a redirect to plain http gets no second request:
+// it would carry the key and the number again, in clear.
+func TestARedirectToPlainHTTPIsRefused(t *testing.T) {
+	var sent []string
+	next := roundTripper(func(req *http.Request) (*http.Response, error) {
+		sent = append(sent, req.URL.String())
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Request: req, Body: http.NoBody,
+			Header: http.Header{"Location": {"http://api.example/again"}}}, nil
+	})
+	c := NewClientWithTransport([]string{"api.example"}, time.Second, next)
+	resp, err := c.Post("https://api.example/send", "text/plain", strings.NewReader("number"))
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrInClear) || len(sent) != 1 {
+		t.Fatalf("sent %v, error %v", sent, err)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

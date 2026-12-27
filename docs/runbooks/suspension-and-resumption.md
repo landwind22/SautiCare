@@ -4,8 +4,8 @@
 |---|---|
 | Owner | coordinator lead, with the Medical Director and PI |
 | Severity | SEV-1 when the stopping rule fires; SEV-2 for a planned suspension |
-| Alert / trigger | log line `DISPATCH SUSPENDED by the stopping rule`; a `stopping_rule_breached` row in the register; `sautictl dispatch status` shows `SUSPENDED` |
-| Last reviewed: | 2026-11-14 |
+| Alert / trigger | the page `SautiDispatchSuspended`; log line `DISPATCH SUSPENDED by the stopping rule`; a `stopping_rule_breached` row in the register; `sautictl dispatch status` shows `SUSPENDED` |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -13,17 +13,18 @@
 While dispatch is suspended, intake continues and records are kept, but no responder is alerted and every incident is escalated to a coordinator (O6, [ADR-0026](../adr/ADR-0026-dispatch-suspension-and-stopping-rule.md)). Dispatch is suspended either by the stopping rule (red dispatch failure above 15% across 30 consecutive red incidents, Guide §14) or by a coordinator's decision. Only a person resumes it, and that decision is logged.
 
 ## Triggers and detection
+- `SautiDispatchSuspended`: `max(sauti_dispatch_suspended) >= 1` for 1 minute. It fires for a planned suspension too, and stays until dispatch is resumed: it is the reminder that no responder is being alerted.
 - Automatic suspension: dispatch-worker logs `DISPATCH SUSPENDED by the stopping rule`, and the register gains a `stopping_rule_breached` row with its numbers, followed by `suspended stopping_rule`.
 - Manual suspension: a coordinator ran `sautictl dispatch suspend` (later, the console).
 - Check with `sautictl dispatch status --dsn <op_readonly DSN>`. It shows the state and the last ten register rows, each dated, with the staff identity or "automatic".
 
 ## Impact
-**The dispatch path is deliberately stopped.** Callers hear the suspended message with their incident number (pending the Medical Director's and PI's approval of its wording) instead of "help is coming". Every incident is escalated (`dispatch_suspended`). Coordinators must handle each one: call a responder or a health centre (calling the caller back is not possible before M5, which gives the audited reveal). Alerts sent before the suspension may still be accepted. Nothing new is forwarded to a health centre (the database refuses it); a forward already made still times out, and a centre's acknowledgement still reaches the caller.
+**The dispatch path is deliberately stopped.** Callers hear the suspended message with their incident number (pending the Medical Director's and PI's approval of its wording) instead of "help is coming". Every incident is escalated (`dispatch_suspended`), and again at each later suspension while it is open ([ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)). Coordinators must handle each one: call a responder or a health centre (calling the caller back is not possible before M5, which gives the audited reveal). Alerts sent before the suspension may still be accepted. Nothing new is forwarded to a health centre (the database refuses it); a forward already made still times out, and a centre's acknowledgement still reaches the caller.
 
 A caller whose call ended while the suspension was being committed may have heard "help is coming": their closing screen was decided before the suspension. Their incident is in dispatch, so it is escalated like every other incident in flight, and the coordinator line rings about it. If ivr-controller is down and the line does not ring, list the open escalations with `sautictl escalations` ([no-eligible-responders.md](no-eligible-responders.md)).
 
 ## Diagnosis
-1. `sautictl dispatch status --dsn <op_readonly DSN>`: who suspended dispatch, when, and why.
+1. `sautictl dispatch status --dsn <op_readonly DSN>` (keep passwords off the command line: [cli-sautictl.md](../reference/cli-sautictl.md)): who suspended dispatch, when, and why.
 2. For a stopping-rule breach, list the red incidents behind it as `op_readonly`. The register row carries the failure count. For each recent red incident, check its T2 and T4 and whether it was escalated for lack of acceptance (`no_eligible_responder`, `red_no_acceptance`, `forwarded_to_facility` or `no_facility_acknowledged`).
 3. Look for a common cause: responders unavailable in an area or at certain hours, an SMS outage (Part B), wrong gazetteer zones, or a dispatch-worker fault ([dispatch-worker-down.md](dispatch-worker-down.md)).
 
@@ -37,6 +38,8 @@ A caller whose call ended while the suspension was being committed may have hear
    sautictl dispatch suspend --dsn <op_console DSN> --reason coordinator_decision --staff <your staff subject UUID>
    ```
 
+   It asks you to type `suspend`. If dispatch is already suspended, it says so and records nothing: note your own decision in the study's record.
+
    In production this is refused while `messages.dispatch_suspended` carries `PENDING-MD-PI` or `PENDING-TRANSLATION`.
 5. To resume, after review with the Medical Director and PI:
 
@@ -44,7 +47,7 @@ A caller whose call ended while the suspension was being committed may have hear
    sautictl dispatch resume --dsn <op_console DSN> --reason <code, e.g. reviewed_with_md_pi> --staff <your staff subject UUID>
    ```
 
-   A resumption always carries the staff identity. Incidents still open are re-planned at once.
+   It asks you to type `resume`. A resumption always carries the staff identity. Incidents still open are re-planned at once.
 6. Never update `op.dispatch_control` or the register by hand: the register is append-only and the database refuses edits.
 
 ## Escalation

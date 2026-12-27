@@ -265,7 +265,7 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	_, _ = rand.Read(tok)
 	token := hex.EncodeToString(tok)
 	handler, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{
-		Provider: "at", PathToken: token, ServiceCodes: []string{"*384*1#"}, ErrorText: cfg.Screens.InternalError["en"],
+		Provider: "at", PathToken: token, ServiceCodes: []string{cfg.FrontDoor.USSDCode}, ErrorText: cfg.Screens.InternalError["en"],
 	}, built.Service, quiet)
 	if err != nil {
 		return rep, err
@@ -275,7 +275,7 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 
 	// Step 1: dial and complete Tool 1 (placeholder wording): English, danger
 	// yes, trauma, 18-59, no, Test Ward 1, its second landmark, this number.
-	session := sim.NewUSSD(srv.URL, token, "*384*1#", "64110").Dial(demoPhone)
+	session := sim.NewUSSD(srv.URL, token, cfg.FrontDoor.USSDCode, "64110").Dial(demoPhone)
 	var last sim.Screen
 	for _, in := range []string{"", "1", "1", "1", "3", "2", "1", "2", "1"} {
 		if last, err = session.Send(in); err != nil {

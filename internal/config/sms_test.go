@@ -13,10 +13,10 @@ import (
 const approvedSMS = `status: approved
 languages: [en, lg]
 templates:
-  alert: {en: "Sauti {ref}: {colour} {category}. Dial *384*1# to answer.", lg: "Sauti {ref}: {colour} {category}. Kuba *384*1#."}
-  alert_amended: {en: "Sauti {ref}: {colour} {category} at {landmark}, {ward}. Dial *384*1#.", lg: "Sauti {ref}: {colour} {category}, {landmark}, {ward}."}
+  alert: {en: "Sauti {ref}: {colour} {category}. Dial {code} to answer.", lg: "Sauti {ref}: {colour} {category}. Kuba {code}."}
+  alert_amended: {en: "Sauti {ref}: {colour} {category} at {landmark}, {ward}. Dial {code}.", lg: "Sauti {ref}: {colour} {category}, {landmark}, {ward}."}
   stand_down: {en: "Sauti {ref}: no longer needed. Thank you.", lg: "Sauti {ref}: tekyetaagisa. Webale."}
-  availability_expiring: {en: "Sauti: available until {time}. Dial *384*1# to renew.", lg: "Sauti: okutuusa {time}. Kuba *384*1#."}
+  availability_expiring: {en: "Sauti: available until {time}. Dial {code} to renew.", lg: "Sauti: okutuusa {time}. Kuba {code}."}
   helper_on_the_way: {en: "Sauti {ref}: help is on the way.", lg: "Sauti {ref}: obuyambi bujja."}
   forwarded_to_facility: {en: "Sauti {ref}: {facility_name} has your request. Call {facility_phone}.", lg: "Sauti {ref}: {facility_name}. Kuba {facility_phone}."}
   facility_forward: {en: "Sauti {ref}: {colour} {category}, {ward}, {landmark}.", lg: "Sauti {ref}: {colour} {category}, {ward}, {landmark}."}
@@ -52,7 +52,7 @@ func TestSMSTemplatesLoadAndRender(t *testing.T) {
 // refused. Every template, rendered with long values, fits one GSM-7 SMS.
 func TestSMSTemplatesAreCompliant(t *testing.T) {
 	for name, doc := range map[string]string{
-		"location before the amendment": strings.Replace(approvedSMS, `"Sauti {ref}: {colour} {category}. Dial *384*1# to answer."`, `"Sauti {ref}: {colour} {category} at {landmark}."`, 1),
+		"location before the amendment": strings.Replace(approvedSMS, `"Sauti {ref}: {colour} {category}. Dial {code} to answer."`, `"Sauti {ref}: {colour} {category} at {landmark}."`, 1),
 		"caller number":                 strings.Replace(approvedSMS, `"Sauti {ref}: help is on the way."`, `"Sauti {ref}: help is on the way to {caller}."`, 1),
 		"patient name":                  strings.Replace(approvedSMS, `"Sauti {ref}: no longer needed. Thank you."`, `"Sauti {ref}: {patient} no longer needs you."`, 1),
 		"clinical answer":               strings.Replace(approvedSMS, `{colour} {category}. Kuba`, `{colour} {category} {danger}. Kuba`, 1),
@@ -106,7 +106,8 @@ func repoFS(t *testing.T) fs.FS {
 	return os.DirFS("../../config")
 }
 
-// Everyone dials one code (ADR-0067): the texts name no other.
+// The texts name one code (ADR-0067), because front-door.yaml alone holds it:
+// no gated file types one, also where the loader does not look for {code}.
 func TestTextsNameOneCode(t *testing.T) {
 	codes := map[string]bool{}
 	files, err := fs.Glob(os.DirFS("../../config"), "gated/*.yaml")
@@ -122,7 +123,7 @@ func TestTextsNameOneCode(t *testing.T) {
 			codes[code] = true
 		}
 	}
-	if len(codes) != 1 {
-		t.Fatalf("the texts name %v", codes)
+	if len(codes) != 0 {
+		t.Fatalf("typed into the texts: %v", codes)
 	}
 }

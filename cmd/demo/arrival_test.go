@@ -123,7 +123,7 @@ func TestTheAskingFollowsTheIncidentAndThePace(t *testing.T) {
 func TestANoPressesTheSearchWithinTheProtocol(t *testing.T) {
 	_, _, phones := shareRig(t)
 	inc := both("assigned").Incidents[0]
-	p := pressFor(inc, phones)
+	p := pressFor(inc, phones, "*384*1#")
 	if len(p.sms) != 2 || p.wake || len(p.escalate) != 0 || !p.told || p.harder {
 		t.Fatalf("both on the way: %+v", p)
 	}
@@ -134,7 +134,7 @@ func TestANoPressesTheSearchWithinTheProtocol(t *testing.T) {
 	inc.State = "dispatching"
 	inc.Alerts = []boardAlert{{Responder: "VHT 2", Role: "vht", Outcome: "pending"}, {Responder: "VHT 3", Role: "vht", Outcome: "declined"},
 		{Responder: "Transporter 2", Role: "transporter", Outcome: "no_response"}}
-	p = pressFor(inc, phones)
+	p = pressFor(inc, phones, "*384*1#")
 	if !p.wake || !p.harder || p.told || len(p.escalate) != 0 || len(p.sms) != 2 {
 		t.Fatalf("alerts still out: %+v", p)
 	}
@@ -146,12 +146,12 @@ func TestANoPressesTheSearchWithinTheProtocol(t *testing.T) {
 	}
 
 	inc.Alerts = []boardAlert{{Responder: "VHT 1", Role: "vht", Outcome: "accepted"}}
-	p = pressFor(inc, phones)
+	p = pressFor(inc, phones, "*384*1#")
 	if len(p.escalate) != 1 || p.escalate[0] != "transporter" || !p.coord || !p.told || !p.wake {
 		t.Fatalf("nobody asked for the transporter: %+v", p)
 	}
 	inc.Escalations = []boardEscalation{{Reason: "red_no_acceptance", Role: "transporter"}}
-	if p = pressFor(inc, phones); len(p.escalate) != 0 || !p.coord {
+	if p = pressFor(inc, phones, "*384*1#"); len(p.escalate) != 0 || !p.coord {
 		t.Fatalf("a coordinator already has the transporter: %+v", p)
 	}
 	for _, every := range arrivalPaces {

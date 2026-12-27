@@ -215,8 +215,8 @@ func (a *termARI) hungUp() int {
 
 type termStore struct{ ivr.AlertStore }
 
-func (termStore) AlertForAttempt(context.Context, uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error) {
-	return dispatch.ResponderAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, uuid.NewV7(), nil
+func (termStore) VoiceAttemptAnswered(context.Context, uuid.UUID) (dispatch.AnsweredAlert, error) {
+	return dispatch.AnsweredAlert{AlertID: uuid.NewV7(), Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: "red"}}, nil
 }
 
 type nopOpener struct{}
@@ -289,6 +289,101 @@ func TestATimerFiringWhileTheTermWaitsForItsLoopsDoesNothing(t *testing.T) {
 			t.Fatalf("plays %d hangups %d: a timer acted after leadership was lost", n, hangups)
 		}
 	})
+}
+
+// lostCallARI is an Asterisk that holds one bridge call nobody serves.
+type lostCallARI struct {
+	ivr.BridgeARI
+	moved chan string
+}
+
+func (lostCallARI) StopPlayback(context.Context, string) error { return nil }
+func (a lostCallARI) ListChannels(context.Context) ([]ari.Channel, error) {
+	return []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge"}}, nil
+}
+func (a lostCallARI) ListBridges(context.Context) (map[string][]string, error) { return nil, nil }
+func (a lostCallARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
+	a.moved <- ch + "→" + dialContext
+	return nil
+}
+
+type nopKeys struct{ ivr.BridgeKeys }
+type nopBridgeStore struct{ ivr.BridgeStore }
+
+// ADR-0068: a new leader looks for the bridge calls that the last one left
+// behind.
+func TestANewTermFindsTheBridgeCallsLeftBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := lostCallARI{moved: make(chan string, 1)}
+		b, err := ivr.NewBridge(ivr.BridgeConfig{ARI: a, Store: nopBridgeStore{}, Keys: nopKeys{}, Opener: nopOpener{},
+			Dial: "PJSIP/{number}@trunk", CallerID: "+256000000099", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+			&outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b})
+		// The end of a term forgets its calls: a later term of the same process
+		// looks as a stranger does.
+		for range 2 {
+			lctx, end := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- term(lctx) }()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			end()
+			<-done
+			if len(a.moved) != 1 || <-a.moved != "in-1→sauti-ivr-fallback" {
+				t.Fatal("the caller nobody serves was not handed to a coordinator")
+			}
+		}
+	})
+}
+
+// The loops of a term may take seconds to stop after it has ended, and the next
+// leader serves the calls meanwhile: no old timer acts on them.
+func TestATermThatEndsSlowlyLeavesTheBridgeCallsAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &deafARI{}
+		b, err := ivr.NewBridge(ivr.BridgeConfig{ARI: a, Store: nopBridgeStore{}, Keys: nopKeys{}, Opener: nopOpener{},
+			Dial: "PJSIP/{number}@trunk", CallerID: "+256000000099", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slow := func(c context.Context) error { <-c.Done(); time.Sleep(time.Minute); return nil }
+		term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+			&outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b}, slow)
+		lctx, end := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- term(lctx) }()
+		time.Sleep(3 * time.Second) // the first of three tries has failed
+		synctest.Wait()
+		if a.asked.Load() == 0 {
+			t.Fatal("the caller nobody serves was not found")
+		}
+		end()
+		synctest.Wait()
+		before := a.asked.Load()
+		<-done
+		if after := a.asked.Load(); after != before {
+			t.Fatalf("%d more requests about a call after the term had ended", after-before)
+		}
+	})
+}
+
+// deafARI holds one bridge call nobody serves, and answers no hand-over.
+type deafARI struct {
+	lostCallARI
+	asked atomic.Int64
+}
+
+func (a *deafARI) Continue(context.Context, string, string, string, int) error {
+	a.asked.Add(1)
+	return context.DeadlineExceeded
+}
+
+func (a *deafARI) Hangup(context.Context, string) error {
+	a.asked.Add(1)
+	return nil
 }
 
 // The front door (ADR-0067) is switched on by the settings that let this
@@ -378,7 +473,7 @@ func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
 		var logs syncBuffer
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
-		v := &versions{answers: []string{"", "22.9.0", "22.10.1"}}
+		v := &versions{answers: []string{"", "22.9.0", "22.10.1", "", "", "", "", ""}}
 		go func() {
 			defer close(done)
 			watchVersion(ctx, v, reg.Gauge("old", "x"), slog.New(slog.NewTextHandler(&logs, nil)))
@@ -393,6 +488,17 @@ func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
 			if got, _ := reg.Value("old"); got != step.want || strings.Count(logs.String(), "22.9.0") != step.lines {
 				t.Fatalf("after %v: gauge %v, log %s", step.after, got, logs.String())
 			}
+		}
+		// It stops telling its version: a person hears of that too, once.
+		time.Sleep(versionEvery + (versionTries-2)*versionRetry)
+		synctest.Wait()
+		if got, _ := reg.Value("old"); got != 0 {
+			t.Fatalf("reported after %d failures", versionTries-1)
+		}
+		time.Sleep(versionRetry)
+		synctest.Wait()
+		if got, _ := reg.Value("old"); got != 1 || strings.Count(logs.String(), "does not tell its version") != 1 {
+			t.Fatalf("not reported after %d failures: gauge %v, log %s", versionTries, got, logs.String())
 		}
 		cancel()
 		<-done

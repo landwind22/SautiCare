@@ -216,3 +216,35 @@ func TestScenario5FinishOnIVR(t *testing.T) {
 	}
 	r.noDrift(t)
 }
+
+// F-74 (UX audit): a caller who presses 2 hears the whole call in Luganda, a
+// wrong key and the closing message with the reference included, and the
+// incident carries the language on to every later call.
+func TestALugandaCallIsLugandaToTheEnd(t *testing.T) {
+	r := newIntakeRig(t)
+	fake := startIVR(t, r)
+	fake.StartCall("chan-lg", "+256772123456")
+	waitFor(t, "the language prompt", func() bool { return len(fake.Plays("chan-lg")) == 1 })
+	for i, step := range []struct{ key, hears string }{
+		{"2", "danger"}, {"2", "category"},
+		{"9", "invalid"}, // not offered: the question comes again
+		{"4", "age_band"}, {"3", "specific_danger-poisoning"}, {"2", "ward"}, {"1", "landmark"}, {"2", "callback"}, {"1", "complete"},
+	} {
+		fake.Press("chan-lg", step.key)
+		waitFor(t, "the prompt after "+step.key, func() bool { return len(fake.Plays("chan-lg")) == i+2 })
+		played := fake.Plays("chan-lg")[i+1]
+		if played[0] != "sauti/lg/"+step.hears {
+			t.Fatalf("after key %d (%s) hears %v, want %s first", i+1, step.key, played, step.hears)
+		}
+		for _, sound := range played {
+			if !strings.HasPrefix(sound, "sauti/lg/") && !strings.HasPrefix(sound, "sauti/digits/") && sound != "silence/1" {
+				t.Errorf("after key %d (%s) hears %s in a Luganda call", i+1, step.key, sound)
+			}
+		}
+	}
+	waitFor(t, "hang-up after the closing message", func() bool { return fake.HungUp("chan-lg") })
+	if p := r.only(t); p.Language != "lg" || p.State != incident.StateDispatching {
+		t.Fatalf("language %q state %s, want lg and dispatching", p.Language, p.State)
+	}
+	r.noDrift(t)
+}

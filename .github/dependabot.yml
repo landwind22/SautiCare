@@ -1,0 +1,35 @@
+# Dependency updates (F-66; ADR-0070). A security advisory opens a pull
+# request at once. Other updates come monthly, one request for each kind of
+# package, and only after a release has been public for a week: a poisoned
+# release is usually found and withdrawn by then. Every update passes the same
+# checks as any other change, and nothing here merges one.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      go: {update-types: [minor, patch]}
+  - package-ecosystem: npm
+    directory: /web/console
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      web: {update-types: [minor, patch]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directories: ["/", "/deploy/console-api"]
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      images: {update-types: [minor, patch]}
+  - package-ecosystem: pip
+    directory: /governance
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}

@@ -29,11 +29,8 @@ import (
 )
 
 const (
-	// sautiCode is the one code everyone dials (ADR-0067); the alert SMS
-	// names it too (config/gated/sms.yaml).
-	sautiCode = "*384*1#"
-	network   = "64110" // MTN Uganda
-	origin    = "sauti-demo"
+	network = "64110" // MTN Uganda
+	origin  = "sauti-demo"
 )
 
 // Synthetic phones, with numbers from the ranges the repository's tests use
@@ -77,6 +74,7 @@ type phone struct {
 // three services. Reset replaces it; stop erases it.
 type stack struct {
 	dir      string
+	code     string // what everyone dials
 	pg       *proc
 	services []*proc
 	sink     *smsSink
@@ -121,7 +119,7 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 		return nil, err
 	}
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	st = &stack{dir: dir, ctx: sctx, cancel: cancel, coord: newCoordination(), arrivals: newArrivals(), witnessDir: filepath.Join(dir, "witness"),
+	st = &stack{dir: dir, code: o.code, ctx: sctx, cancel: cancel, coord: newCoordination(), arrivals: newArrivals(), witnessDir: filepath.Join(dir, "witness"),
 		labels: map[string]string{}, ids: map[string]string{}, routes: map[string]ussdDialer{}, sessions: map[string]*session{}}
 	defer func() {
 		if err != nil {
@@ -221,7 +219,7 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 		"intake-gw": {"SAUTI_OP_DSN": stores.DSN(pg.StoreOperational, "op_intake"),
 			"SAUTI_HTTP_ADDR": "127.0.0.1:" + ports["intake"], "SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["intake-admin"],
 			"SAUTI_AT_PATH_TOKEN": pathToken, "SAUTI_AT_DELIVERY_TOKEN": deliveryToken,
-			"SAUTI_USSD_SERVICE_CODES": sautiCode, "SAUTI_RULES_ROOT": o.rulesRoot},
+			"SAUTI_USSD_SERVICE_CODES": o.code, "SAUTI_RULES_ROOT": o.rulesRoot},
 		"dispatch-worker": {"SAUTI_OP_DSN": stores.DSN(pg.StoreOperational, "op_dispatch"),
 			"SAUTI_ADMIN_ADDR": "127.0.0.1:" + ports["dispatch-admin"],
 			"SAUTI_AT_API_KEY": apiKey, "SAUTI_AT_USERNAME": "sauti-demo", "SAUTI_AT_SMS_URL": smsURL},
@@ -252,7 +250,7 @@ func startStack(ctx context.Context, o options, log io.Writer) (st *stack, err e
 			return st, err
 		}
 	}
-	st.routes[sautiCode] = intakeRoute{sim.NewUSSD(intakeURL, pathToken, sautiCode, network)}
+	st.routes[o.code] = intakeRoute{sim.NewUSSD(intakeURL, pathToken, o.code, network)}
 	return st, nil
 }
 

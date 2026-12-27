@@ -251,7 +251,7 @@ func TestSMSErrorsCarryNoNumberOrKey(t *testing.T) {
 
 func TestNewSMSClientValidates(t *testing.T) {
 	for _, c := range []SMSConfig{
-		{BaseURL: "http://x", Username: "u", HTTP: http.DefaultClient},             // no key
+		{BaseURL: "https://x", Username: "u", HTTP: http.DefaultClient},            // no key
 		{BaseURL: "ftp://x", Username: "u", APIKey: "k", HTTP: http.DefaultClient}, // bad scheme
 		{BaseURL: "https://x", APIKey: "k", HTTP: http.DefaultClient},              // no username
 		{BaseURL: "https://x", Username: "u", APIKey: "k"},                         // no egress client

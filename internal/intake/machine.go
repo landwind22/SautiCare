@@ -319,8 +319,9 @@ func (m *Machine) Answer(p incident.Projection, shown Kind, input string, hasPho
 		}
 		out.Answer = &incident.ScreenAnswer{Screen: pr.Screen, Field: fieldOf(shown), Value: chosen.Value}
 	case KindLandmarkText:
-		text := strings.TrimSpace(input)
-		if text == "" || utf8.RuneCountInString(text) > MaxLandmarkText || !config.IsGSM7(text) {
+		typed := strings.TrimSpace(input)
+		text := config.ToGSM7(typed)
+		if text == "" || utf8.RuneCountInString(typed) > MaxLandmarkText || !config.IsGSM7(text) {
 			return invalid, nil
 		}
 		out.Answer = &incident.ScreenAnswer{Screen: 7, Field: incident.FieldLandmark, Value: incident.LandmarkOther}

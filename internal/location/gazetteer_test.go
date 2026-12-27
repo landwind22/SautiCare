@@ -93,6 +93,8 @@ func TestParseFileRejectsInvalidGazetteers(t *testing.T) {
 		"unknown ward":        strings.Replace(sample, "ward: w01\n    name: {en: \"Clinic\"", "ward: w09\n    name: {en: \"Clinic\"", 1),
 		"menu position reuse": strings.Replace(sample, "menu: 2", "menu: 1", 1),
 		"menu position 6":     strings.Replace(sample, "menu: 2", "menu: 6", 1),
+		"menu position gap":   strings.Replace(sample, "menu: 2", "menu: 3", 1),
+		"menu without a 1":    strings.Replace(sample, "menu: 1", "menu: 3", 1),
 		"id not a code":       strings.Replace(sample, "id: w01_l2", "id: \"0772123456\"", 1),
 		"swapped coordinates": strings.Replace(sample, "{lat: 0.3790, lon: 32.5612}", "{lat: 32.5612, lon: 0.3790}", 1),
 		"missing lg name":     strings.Replace(sample, `{en: "Clinic", lg: "Ddwaliro"}`, `{en: "Clinic"}`, 1),
@@ -111,6 +113,9 @@ func TestNormalise(t *testing.T) {
 		" Mulago-Hospital ": "mulago hospital",
 		"Ssebaggala's shop": "ssebaggala s shop",
 		"ÉGLISE  St. Peter": "eglise st peter",
+		"Eŋŋanda":           "engnganda",
+		"Eng'ng’anda":       "engnganda", // how intake keeps it (F-41)
+		"Ng'oma ring":       "ngoma ring",
 		"":                  "",
 		"***":               "",
 		"Kawempe*Mkt":       "kawempe mkt",

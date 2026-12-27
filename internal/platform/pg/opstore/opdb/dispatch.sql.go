@@ -64,46 +64,6 @@ func (q *Queries) AcknowledgeForward(ctx context.Context, arg AcknowledgeForward
 	return changed, err
 }
 
-const alertForAttempt = `-- name: AlertForAttempt :one
-SELECT a.id, a.incident_id, a.responder_id, a.role, a.outcome, i.reference, i.severity, i.category, i.ward, i.landmark, i.language
-FROM op.alert_attempts x JOIN op.alerts a ON a.id = x.alert_id JOIN op.incidents i ON i.id = a.incident_id
-WHERE x.id = $1::uuid AND x.channel = 'voice'
-`
-
-type AlertForAttemptRow struct {
-	ID          pgtype.UUID
-	IncidentID  pgtype.UUID
-	ResponderID pgtype.UUID
-	Role        string
-	Outcome     string
-	Reference   string
-	Severity    *string
-	Category    *string
-	Ward        *string
-	Landmark    *string
-	Language    *string
-}
-
-// The alert an answered voice call is about (by its attempt).
-func (q *Queries) AlertForAttempt(ctx context.Context, attemptID pgtype.UUID) (AlertForAttemptRow, error) {
-	row := q.db.QueryRow(ctx, alertForAttempt, attemptID)
-	var i AlertForAttemptRow
-	err := row.Scan(
-		&i.ID,
-		&i.IncidentID,
-		&i.ResponderID,
-		&i.Role,
-		&i.Outcome,
-		&i.Reference,
-		&i.Severity,
-		&i.Category,
-		&i.Ward,
-		&i.Landmark,
-		&i.Language,
-	)
-	return i, err
-}
-
 const alertWaits = `-- name: AlertWaits :one
 SELECT op.responder_alert_waits($1::uuid)::boolean AS waits
 `
@@ -130,31 +90,6 @@ func (q *Queries) AutoSuspendDispatch(ctx context.Context, arg AutoSuspendDispat
 	var changed bool
 	err := row.Scan(&changed)
 	return changed, err
-}
-
-const availableUntil = `-- name: AvailableUntil :many
-SELECT upper(period)::timestamptz AS until FROM op.availability
-WHERE responder_id = $1::uuid AND period @> clock_timestamp()
-`
-
-func (q *Queries) AvailableUntil(ctx context.Context, responderID pgtype.UUID) ([]pgtype.Timestamptz, error) {
-	rows, err := q.db.Query(ctx, availableUntil, responderID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []pgtype.Timestamptz
-	for rows.Next() {
-		var until pgtype.Timestamptz
-		if err := rows.Scan(&until); err != nil {
-			return nil, err
-		}
-		items = append(items, until)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const beginAttempt = `-- name: BeginAttempt :one
@@ -252,8 +187,9 @@ func (q *Queries) BridgeCallAnswered(ctx context.Context, id pgtype.UUID) error 
 }
 
 const bridgeTargetsForCaller = `-- name: BridgeTargetsForCaller :many
-SELECT t.incident_id::uuid AS incident_id, t.reference::text AS reference, t.role::text AS role, t.responder_id::uuid AS responder_id
-FROM op.bridge_targets_for_caller($1::bytea[]) AS t(incident_id, reference, role, responder_id)
+SELECT t.incident_id::uuid AS incident_id, t.reference::text AS reference, t.role::text AS role, t.responder_id::uuid AS responder_id,
+       coalesce(t.language, '')::text AS language
+FROM op.bridge_targets_for_caller($1::bytea[]) AS t(incident_id, reference, role, responder_id, language)
 `
 
 type BridgeTargetsForCallerRow struct {
@@ -261,6 +197,7 @@ type BridgeTargetsForCallerRow struct {
 	Reference   string
 	Role        string
 	ResponderID pgtype.UUID
+	Language    string
 }
 
 func (q *Queries) BridgeTargetsForCaller(ctx context.Context, macs [][]byte) ([]BridgeTargetsForCallerRow, error) {
@@ -277,6 +214,7 @@ func (q *Queries) BridgeTargetsForCaller(ctx context.Context, macs [][]byte) ([]
 			&i.Reference,
 			&i.Role,
 			&i.ResponderID,
+			&i.Language,
 		); err != nil {
 			return nil, err
 		}
@@ -939,6 +877,38 @@ func (q *Queries) DueVoiceAlerts(ctx context.Context, arg DueVoiceAlertsParams) 
 	return items, nil
 }
 
+const duty = `-- name: Duty :many
+SELECT upper(period)::timestamptz AS until, (NOT op.responder_eligible_now(responder_id))::boolean AS paused FROM op.availability
+WHERE responder_id = $1::uuid AND period @> clock_timestamp()
+`
+
+type DutyRow struct {
+	Until  pgtype.Timestamptz
+	Paused bool
+}
+
+// Until when a responder is on duty, and whether their alerts are paused all
+// the same, because their certificate, insurance or kit check has lapsed.
+func (q *Queries) Duty(ctx context.Context, responderID pgtype.UUID) ([]DutyRow, error) {
+	rows, err := q.db.Query(ctx, duty, responderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DutyRow
+	for rows.Next() {
+		var i DutyRow
+		if err := rows.Scan(&i.Until, &i.Paused); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const finishAttempt = `-- name: FinishAttempt :one
 SELECT op.finish_attempt($1::uuid, $2::text, $3::text)::boolean AS changed
 `
@@ -1536,6 +1506,50 @@ func (q *Queries) TimeOutForward(ctx context.Context, arg TimeOutForwardParams) 
 	var changed bool
 	err := row.Scan(&changed)
 	return changed, err
+}
+
+const voiceAttemptAnswered = `-- name: VoiceAttemptAnswered :one
+SELECT a.alert_id::uuid AS alert_id, a.incident_id::uuid AS incident_id, a.responder_id::uuid AS responder_id, a.role::text AS role,
+       coalesce(a.settled, '')::text AS settled, a.reference::text AS reference, coalesce(a.severity, '')::text AS severity,
+       coalesce(a.category, '')::text AS category, coalesce(a.ward, '')::text AS ward, coalesce(a.landmark, '')::text AS landmark,
+       coalesce(a.language, '')::text AS language
+FROM op.voice_attempt_answered($1::uuid)
+     AS a(alert_id, incident_id, responder_id, role, settled, reference, severity, category, ward, landmark, language)
+`
+
+type VoiceAttemptAnsweredRow struct {
+	AlertID     pgtype.UUID
+	IncidentID  pgtype.UUID
+	ResponderID pgtype.UUID
+	Role        string
+	Settled     string
+	Reference   string
+	Severity    string
+	Category    string
+	Ward        string
+	Landmark    string
+	Language    string
+}
+
+// Records that a voice call was answered and returns the alert it is about.
+// settled: the answer the alert already has (” while an acceptance counts).
+func (q *Queries) VoiceAttemptAnswered(ctx context.Context, attemptID pgtype.UUID) (VoiceAttemptAnsweredRow, error) {
+	row := q.db.QueryRow(ctx, voiceAttemptAnswered, attemptID)
+	var i VoiceAttemptAnsweredRow
+	err := row.Scan(
+		&i.AlertID,
+		&i.IncidentID,
+		&i.ResponderID,
+		&i.Role,
+		&i.Settled,
+		&i.Reference,
+		&i.Severity,
+		&i.Category,
+		&i.Ward,
+		&i.Landmark,
+		&i.Language,
+	)
+	return i, err
 }
 
 const wakeOpenDispatch = `-- name: WakeOpenDispatch :one

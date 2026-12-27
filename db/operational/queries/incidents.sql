@@ -88,6 +88,10 @@ WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
 ORDER BY i.updated_at DESC
 LIMIT 1;
 
+-- name: SessionCount :one
+-- How many sessions, on either channel, have worked on the incident.
+SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(incident_id)::uuid;
+
 -- name: OpenIncidentForCaller :many
 -- The masked bridge (op_ivr): the newest open incident reported from these
 -- numbers (its own, or the incident it was merged into), assigned or not. A
@@ -157,10 +161,14 @@ ORDER BY op.coordinator_rank(i.severity, i.danger), i.t1;
 -- name: MostReportsFromOneNumber :one
 -- The most emergencies that one phone number has opened within the window. A
 -- count only: intake-gw exports it, so that a person hears of a number that
--- keeps reporting. It is never blocked (nobody is turned away).
+-- keeps reporting. It is never blocked (nobody is turned away). now(), not
+-- clock_timestamp(): only a stable time can use the index. A report opened
+-- earlier and taken up again does not count.
 SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
     SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
-     WHERE s.started_at >= clock_timestamp() - sqlc.arg(within)::interval AND s.phone_mac IS NOT NULL
+      JOIN op.incidents i ON i.id = s.incident_id
+     WHERE s.started_at >= now() - sqlc.arg(within)::interval AND s.phone_mac IS NOT NULL
+       AND i.created_at >= now() - sqlc.arg(within)::interval
      GROUP BY s.phone_mac) n;
 
 -- name: ClockWindow :one
@@ -177,6 +185,13 @@ SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.sessions s
 JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = sqlc.arg(call_id)::text
 LIMIT 1;
+
+-- name: BridgeCallIncident :many
+-- The incident of a bridge call, or its survivor: ivr-controller escalates a
+-- call that an earlier leader left behind (op_ivr). None once it has closed.
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.bridge_calls b
+JOIN op.incidents i ON i.id = b.incident_id
+WHERE b.id = sqlc.arg(id)::uuid AND i.state <> 'closed';
 
 -- name: ListIdle :many
 -- An idle incident is listed until the sweeper flags it abandoned, and again

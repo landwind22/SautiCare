@@ -165,6 +165,7 @@ stores:
                     - delivery_failure
                     - delivery_final
                     - delivery_at
+                    - answered_at
             alerts:
                 category: PENDING-DPO
                 dpo_status: pending

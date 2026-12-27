@@ -15,7 +15,6 @@ type IVRCall struct {
 	IncidentID uuid.UUID
 	Reference  incident.Reference // shown to the coordinator on a hand-over
 	HasPhone   bool
-	Resumed    bool // the call continues a report that another session began
 	Shown      Kind // the prompt being played; the next input answers it
 }
 
@@ -25,9 +24,7 @@ type IVRTurn struct {
 	Prompt Prompt
 }
 
-func ivrSession(c IVRCall) session {
-	return session{idem: "ivr:" + c.CallID, hasPhone: c.HasPhone, resumed: c.Resumed}
-}
+func ivrSession(c IVRCall) session { return session{idem: "ivr:" + c.CallID, hasPhone: c.HasPhone} }
 
 // StartIVR opens the incident for a voice call, or resumes the caller's
 // unfinished incident from either channel (Guide §4), and returns the first
@@ -35,11 +32,11 @@ func ivrSession(c IVRCall) session {
 // screen asks for a number (Build Prompt §10.2).
 func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) (IVRTurn, error) {
 	call := IVRCall{CallID: callID, HasPhone: !phone.IsZero()}
-	opened, resumed, err := s.open(ctx, incident.ChannelIVR, callID, "", "", phone, ivrSession(call).idem+":start")
+	opened, err := s.open(ctx, incident.ChannelIVR, callID, "", "", phone, ivrSession(call).idem+":start")
 	if err != nil {
 		return IVRTurn{}, err
 	}
-	call.IncidentID, call.Resumed = opened.IncidentID, resumed
+	call.IncidentID = opened.IncidentID
 	// A resumed incident may lack what an earlier, failed request on either
 	// channel was to record (its classification, T2): record it first.
 	p, err := s.catchUp(ctx, call.IncidentID, "")
@@ -54,15 +51,20 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 	return s.play(ctx, call, pr)
 }
 
-// play is the turn that shows pr. A resumed call is not asked where to call
-// back: the report keeps the number it came from, which is the number this
-// call shows.
+// play is the turn that shows pr. A call that shares its report is not asked
+// where to call back: the report keeps the number it came from, which is the
+// number this call shows.
 func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, error) {
-	if call.Resumed && pr.Kind == KindCallback {
-		sess := ivrSession(call)
-		var err error
-		if pr, err = s.answer(ctx, call.IncidentID, &sess, KindCallback, "1", true); err != nil {
+	if pr.Kind == KindCallback {
+		shared, err := s.shared(ctx, call.IncidentID)
+		if err != nil {
 			return IVRTurn{}, err
+		}
+		if shared {
+			sess := ivrSession(call)
+			if pr, err = s.answer(ctx, call.IncidentID, &sess, KindCallback, "1", true); err != nil {
+				return IVRTurn{}, err
+			}
 		}
 	}
 	call.Shown = pr.Kind

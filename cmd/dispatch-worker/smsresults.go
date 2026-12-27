@@ -25,7 +25,7 @@ func newSMSResults(m messenger, reg *metrics.Registry, log *slog.Logger) smsResu
 	return smsResults{messenger: m, log: log,
 		sent:    reg.Counter("sauti_sms_sent_total", "SMS messages the provider took."),
 		refused: reg.Counter("sauti_sms_refused_total", "SMS messages the provider refused: nothing was sent."),
-		unknown: reg.Counter("sauti_sms_unknown_total", "SMS messages whose result is unknown: the provider did not answer or was too busy, or Sauti could not prepare the message."),
+		unknown: reg.Counter("sauti_sms_unknown_total", "SMS messages whose result is unknown: the provider did not answer or was too busy, or Sauti could not read what the message needs."),
 	}
 }
 
@@ -35,7 +35,7 @@ func (s smsResults) count(err error) {
 		s.sent.Add(1)
 	case errors.Is(err, africastalking.ErrSMSRejected):
 		s.refused.Add(1)
-	case errors.Is(err, dispatch.ErrRejected): // no usable number: says nothing about the provider
+	case errors.Is(err, dispatch.ErrRejected): // no usable number or text: says nothing about the provider
 	default:
 		s.unknown.Add(1)
 	}

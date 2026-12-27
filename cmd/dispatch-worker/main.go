@@ -16,18 +16,20 @@
 //	SAUTI_AT_API_KEY   Africa's Talking API key (secret); unset: simulated delivery (dev/test only)
 //	SAUTI_AT_USERNAME  Africa's Talking application username (default sandbox)
 //	SAUTI_AT_SMS_URL   messaging base URL (default https://api.sandbox.africastalking.com)
-//	SAUTI_AT_SENDER_ID optional alphanumeric sender ID
+//	SAUTI_AT_SENDER_ID alphanumeric sender ID (required in production)
 package main
 
 import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -82,6 +84,9 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if senv == "production" {
+		if err := checkProductionSMS(); err != nil {
+			return err
+		}
 		if err := cfg.ProductionReady(); err != nil {
 			return err
 		}
@@ -96,15 +101,14 @@ func run(log *slog.Logger) error {
 	}
 	defer lifecycle.Close(pool.Close)
 	store := opstore.New(pool)
-	channel, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
+	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, pool)
+	msg, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
 		return smsChannel(ctx, cfg, store, senv)
-	}, log)
+	}, reg, log)
 	if err != nil {
 		return err
 	}
-	reg := metrics.NewRegistry()
-	pg.ExportPool(reg, pool)
-	msg := newSMSResults(channel, reg, log)
 	built, err := wiring.BuildDispatch(ctx, wiring.DispatchOptions{Config: cfg, Store: store, Deliverer: msg, Notifier: msg,
 		Suspension: store, Production: senv == "production"})
 	if err != nil {
@@ -277,19 +281,43 @@ type messenger interface {
 // key provider exists (P0: the worker opens responders' and callers'
 // numbers). With Africa's Talking credentials the worker sends real SMS
 // (the sandbox by default); without them it simulates delivery, logging
-// identifiers only (development and tests).
-func pickMessenger(senv, apiKey string, real func() (messenger, error), log *slog.Logger) (messenger, error) {
+// identifiers only (development and tests). Either way the results are counted.
+func pickMessenger(senv, apiKey string, real func() (messenger, error), reg *metrics.Registry, log *slog.Logger) (smsResults, error) {
 	if senv == "production" {
-		return nil, errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")
+		return smsResults{}, errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")
 	}
+	var m messenger = simMessenger{log: log}
 	if apiKey != "" {
-		return real()
+		var err error
+		if m, err = real(); err != nil {
+			return smsResults{}, err
+		}
 	}
-	return simMessenger{log: log}, nil
+	return newSMSResults(m, reg, log), nil
+}
+
+// checkProductionSMS refuses a production worker whose texts reach nobody:
+// no key simulates them, the sandbox swallows them, and without Sauti's
+// sender ID a responder cannot tell who is texting (F-62).
+func checkProductionSMS() error {
+	for _, key := range []string{"SAUTI_AT_API_KEY", "SAUTI_AT_SENDER_ID", "SAUTI_AT_SMS_URL", "SAUTI_AT_USERNAME"} {
+		if _, err := env.Required(key); err != nil {
+			return fmt.Errorf("dispatch-worker: production SMS: %w", err)
+		}
+	}
+	if u, err := url.Parse(os.Getenv("SAUTI_AT_SMS_URL")); err != nil || egress.Loopback(u) || u.Hostname() == africastalking.SandboxHost ||
+		strings.TrimSpace(os.Getenv("SAUTI_AT_USERNAME")) == africastalking.SandboxUser {
+		return errors.New("dispatch-worker: production SMS: SAUTI_AT_SMS_URL and SAUTI_AT_USERNAME name a test service that delivers to nobody")
+	}
+	return nil
 }
 
 // smsChannel is the Africa's Talking SMS channel over the egress client.
 func smsChannel(ctx context.Context, cfg config.Bundle, store *opstore.Store, senv string) (messenger, error) {
+	client, err := smsClient(senv)
+	if err != nil {
+		return nil, err
+	}
 	keys, err := devkeys.Open(env.Default("SAUTI_DEVKEYS_DIR", ".devkeys"), senv)
 	if err != nil {
 		return nil, err
@@ -298,21 +326,31 @@ func smsChannel(ctx context.Context, cfg config.Bundle, store *opstore.Store, se
 	if err != nil {
 		return nil, err
 	}
-	base := env.Default("SAUTI_AT_SMS_URL", "https://api.sandbox.africastalking.com")
+	// Decisions 1, 2 and 6 sit behind one amendment: location in SMS follows
+	// the dispatch mode.
+	return channels.NewSMS(channels.SMSConfig{Directory: store, Opener: crypto.NewEnvelope(keys, rand.Reader), Sender: client,
+		Templates: cfg.SMS, Tool1: cfg.Tool1, Gazetteer: gaz, Amended: cfg.Dispatch.Mode == dispatch.ModeAmended})
+}
+
+// smsClient is the Africa's Talking client that the environment describes.
+func smsClient(senv string) (*africastalking.SMSClient, error) {
+	base := env.Default("SAUTI_AT_SMS_URL", "https://"+africastalking.SandboxHost)
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, err
 	}
-	client, err := africastalking.NewSMSClient(africastalking.SMSConfig{BaseURL: base, Username: env.Default("SAUTI_AT_USERNAME", "sandbox"),
+	client, err := africastalking.NewSMSClient(africastalking.SMSConfig{BaseURL: base, Username: env.Default("SAUTI_AT_USERNAME", africastalking.SandboxUser),
 		APIKey: os.Getenv("SAUTI_AT_API_KEY"), SenderID: os.Getenv("SAUTI_AT_SENDER_ID"),
 		HTTP: egress.NewClient([]string{u.Hostname()}, 10*time.Second)})
 	if err != nil {
 		return nil, err
 	}
-	// Decisions 1, 2 and 6 sit behind one amendment: location in SMS follows
-	// the dispatch mode.
-	return channels.NewSMS(channels.SMSConfig{Directory: store, Opener: crypto.NewEnvelope(keys, rand.Reader), Sender: client,
-		Templates: cfg.SMS, Tool1: cfg.Tool1, Gazetteer: gaz, Amended: cfg.Dispatch.Mode == dispatch.ModeAmended})
+	if senv != "production" {
+		if err := client.TestOnly(); err != nil {
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 // snapshotTimeout bounds the startup read of the gazetteer in force (as

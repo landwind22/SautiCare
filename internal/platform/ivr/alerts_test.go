@@ -1,6 +1,7 @@
 package ivr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type alertARI struct {
 	hungUp     []string
 	stopped    []string
 	failPlay   bool
+	failAnswer bool
 	// onOriginate runs before Originate returns the new channel (an answer
 	// event handled before the caller stores it).
 	onOriginate func(channelID string)
@@ -43,6 +45,8 @@ type alertARI struct {
 }
 
 func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.stopped = append(a.stopped, pb)
 	return nil
 }
@@ -71,6 +75,9 @@ func (a *alertARI) Answer(_ context.Context, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answered = append(a.answered, ch)
+	if a.failAnswer {
+		return errors.New("asterisk: answer failed")
+	}
 	return nil
 }
 func (a *alertARI) Play(ctx context.Context, _, pb string, sounds []string) error {
@@ -142,15 +149,16 @@ func (a *alertARI) hangups(ch string) int {
 
 type alertStore struct {
 	due      []dispatch.VoiceAlert
-	alert    dispatch.ResponderAlert
-	who      uuid.UUID
+	alert    dispatch.AnsweredAlert
+	answered []uuid.UUID             // the attempts whose calls were answered
 	claimed  map[uuid.UUID]uuid.UUID // alert → attempt
 	settled  map[uuid.UUID]string
 	accept   dispatch.AcceptResult
 	accepted int
 	declined map[uuid.UUID]string
-	failSave error // AcceptAlert and DeclineAlert fail (the store is down)
-	hangSave bool  // AcceptAlert waits until its context ends (the store hangs)
+	outcome  string // DeclineAlert's answer (default declined)
+	failSave error  // AcceptAlert and DeclineAlert fail (the store is down)
+	hangSave bool   // AcceptAlert waits until its context ends (the store hangs)
 }
 
 func (s *alertStore) DueVoiceAlerts(context.Context, time.Duration, int) ([]dispatch.VoiceAlert, error) {
@@ -181,8 +189,9 @@ func (s *alertStore) ResponderPhone(_ context.Context, id uuid.UUID) (incident.S
 	return incident.SealedContact{Sealed: crypto.Sealed{KeyID: "k", Ciphertext: []byte("+256772000301")},
 		AAD: crypto.AAD{Store: "operational", Table: "responders", Column: "phone", RowID: id.String()}}, nil
 }
-func (s *alertStore) AlertForAttempt(context.Context, uuid.UUID) (dispatch.ResponderAlert, uuid.UUID, error) {
-	return s.alert, s.who, nil
+func (s *alertStore) VoiceAttemptAnswered(_ context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error) {
+	s.answered = append(s.answered, attempt)
+	return s.alert, nil
 }
 func (s *alertStore) AcceptAlert(ctx context.Context, _, _ uuid.UUID) (dispatch.AcceptOutcome, error) {
 	if s.failSave != nil {
@@ -200,7 +209,7 @@ func (s *alertStore) DeclineAlert(_ context.Context, a, _ uuid.UUID, reason stri
 		return "", s.failSave
 	}
 	s.declined[a] = reason
-	return dispatch.OutcomeDeclined, nil
+	return cmp.Or(s.outcome, dispatch.OutcomeDeclined), nil
 }
 
 type plainOpener struct{}
@@ -213,9 +222,9 @@ func alertRig(t *testing.T, askReasons bool) (*AlertCalls, *alertARI, *alertStor
 	t.Helper()
 	b, _ := repoForAlerts(t)
 	g := gazetteer(t)
-	alert := dispatch.ResponderAlert{AlertID: uuid.NewV7(), IncidentID: uuid.NewV7(), Role: responder.RoleTransporter, Outcome: dispatch.OutcomePending,
+	alert := dispatch.AnsweredAlert{AlertID: uuid.NewV7(), IncidentID: uuid.NewV7(), ResponderID: uuid.NewV7(), Role: responder.RoleTransporter,
 		Facts: dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: "w01", Landmark: "w01_market"}}
-	st := &alertStore{due: []dispatch.VoiceAlert{{AlertID: alert.AlertID, ResponderID: uuid.NewV7()}}, alert: alert, who: uuid.NewV7(),
+	st := &alertStore{due: []dispatch.VoiceAlert{{AlertID: alert.AlertID, ResponderID: alert.ResponderID}}, alert: alert,
 		claimed: map[uuid.UUID]uuid.UUID{}, settled: map[uuid.UUID]string{}, declined: map[uuid.UUID]string{}, accept: dispatch.Accepted}
 	a := &alertARI{}
 	c, err := NewAlertCalls(AlertCallsConfig{ARI: a, Store: st, Opener: plainOpener{}, Dial: "PJSIP/{number}@sauti-trunk",
@@ -657,4 +666,74 @@ func TestLeadershipLostDuringTheClosingPromptHangsUpNothing(t *testing.T) {
 			t.Fatalf("requests after the loss %d, hang-ups %d: want none", a.requested()-before, a.hangups(ch))
 		}
 	})
+}
+
+// F-24: a call answered after the alert has its answer says that answer and
+// ends. It never plays the alert as if it were live, and no key changes it.
+func TestAnAlertThatHasItsAnswerIsNotSaidAsLive(t *testing.T) {
+	b := "sauti/en/"
+	where := slices.Concat([]string{b + "alert-accepted"}, spokenRef, []string{b + "ward-w01", b + "landmark-w01_market", b + "alert-bridge-instructions"})
+	for settled, want := range map[dispatch.AcceptResult][]string{
+		dispatch.Accepted:        where, // by USSD, before the call was answered
+		dispatch.AlreadyDeclined: {b + "alert-declined"},
+		dispatch.AlreadyTaken:    {b + "alert-already-taken"},
+		dispatch.NoLongerNeeded:  {b + "alert-no-longer-needed"},
+	} {
+		c, a, st := alertRig(t, false)
+		st.alert.Settled = settled
+		ch := answer(t, c, a, st)
+		for _, digit := range []string{"1", "2", "3"} {
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: digit})
+		}
+		if p := a.played(); len(p) != 1 || !slices.Equal(p[0], want) || st.accepted != 0 || len(st.declined) != 0 {
+			t.Fatalf("%s: plays %v, accepted %d, declined %v; want only %v", settled, p, st.accepted, st.declined, want)
+		}
+		a.finish(t, c, ch)
+		if a.hangups(ch) != 1 {
+			t.Fatalf("%s: the call stayed open", settled)
+		}
+	}
+}
+
+// F-24: a decline recorded while the alert was being heard stands: 1 says so.
+func TestAcceptingAfterADeclineSaysItIsDeclined(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	ch := answer(t, c, a, st)
+	st.accept = dispatch.AlreadyDeclined
+	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+	if p := a.played(); !slices.Equal(p[len(p)-1], []string{"sauti/en/alert-declined"}) {
+		t.Fatalf("plays %v", p)
+	}
+}
+
+// A lapsed alert whose role is still open is live. A late 2 hears its own
+// answer, as on USSD: "no longer needed" would not be true.
+func TestDecliningALapsedAlertHearsTheDecline(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	st.outcome = dispatch.OutcomeNoResponse
+	ch := answer(t, c, a, st)
+	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+	if p := a.played(); !slices.Equal(p[len(p)-1], []string{"sauti/en/alert-declined"}) {
+		t.Fatalf("plays %v", p)
+	}
+}
+
+// F-30: an answered call is recorded on its attempt.
+func TestAnAnsweredAlertCallIsRecorded(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	ch := answer(t, c, a, st)
+	a.finish(t, c, ch)
+	if want := st.claimed[st.alert.AlertID]; !slices.Equal(st.answered, []uuid.UUID{want}) {
+		t.Fatalf("answered %v, want the attempt %v once", st.answered, want)
+	}
+}
+
+// An alert call that Asterisk would not answer is not left open in silence.
+func TestAnAlertCallThatCannotBeAnsweredStillSaysTheAlert(t *testing.T) {
+	c, a, st := alertRig(t, false)
+	a.failAnswer = true
+	answer(t, c, a, st)
+	if p := a.played(); len(p) != 1 || !slices.Contains(p[0], "sauti/en/alert-options") {
+		t.Fatalf("plays %v", p)
+	}
 }

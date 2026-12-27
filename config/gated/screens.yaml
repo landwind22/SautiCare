@@ -1,6 +1,6 @@
 # Adapter-level caller copy (the Tool 1 screens are in tool1.yaml).
 # internal_error is the END screen when a request cannot be processed: it
-# names the free voice line. "XXX" and "PENDING-TRANSLATION" block production.
+# names the free voice line ({number}, front-door.yaml). "XXX" and "PENDING-TRANSLATION" block production.
 internal_error:
-  en: "Sorry, Sauti cannot take this request now. Call 0800-XXX-XXX free."
+  en: "Sorry, Sauti cannot take this request now. Call {number} free."
   lg: "PENDING-TRANSLATION"

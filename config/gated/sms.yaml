@@ -4,25 +4,26 @@
 # approved — ward and landmark. Never a patient name, a clinical answer or
 # the caller's number: the loader refuses any other placeholder, a number
 # written into the text, a non-GSM character, or more than one 160-character
-# segment with long values. All copy is a placeholder: "PENDING-SMS" and
+# segment with long values. {code} and {number} are what people dial
+# (front-door.yaml). All copy is a placeholder: "PENDING-SMS" and
 # status "placeholder" block production until the PI approves the wording.
 status: placeholder
 languages: [en, lg]
 templates:
   alert:
-    en: "PENDING-SMS Sauti {ref}: {colour} {category}. Dial *384*1# to accept or decline."
+    en: "PENDING-SMS Sauti {ref}: {colour} {category}. Dial {code} to accept or decline."
     lg: "PENDING-TRANSLATION Sauti {ref}: {colour} {category}."
   alert_amended:
-    en: "PENDING-SMS Sauti {ref}: {colour} {category}, {landmark}, {ward}. Dial *384*1#."
+    en: "PENDING-SMS Sauti {ref}: {colour} {category}, {landmark}, {ward}. Dial {code}."
     lg: "PENDING-TRANSLATION Sauti {ref}: {colour} {category}, {landmark}, {ward}."
   stand_down:
     en: "PENDING-SMS Sauti {ref}: no longer needed. Thank you."
     lg: "PENDING-TRANSLATION Sauti {ref}."
   availability_expiring:
-    en: "PENDING-SMS Sauti: you are available until {time}. Dial *384*1# to stay available."
+    en: "PENDING-SMS Sauti: you are available until {time}. Dial {code} to stay available."
     lg: "PENDING-TRANSLATION Sauti {time}."
   helper_on_the_way:
-    en: "PENDING-SMS Sauti {ref}: help is on the way."
+    en: "PENDING-SMS Sauti {ref}: help is on the way. They may ring you from {number}."
     lg: "PENDING-TRANSLATION Sauti {ref}."
   forwarded_to_facility:
     en: "PENDING-SMS Sauti {ref}: {facility_name} has your request. Call {facility_phone}."

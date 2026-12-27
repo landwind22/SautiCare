@@ -21,7 +21,21 @@ type forwardStore struct {
 	claimed  map[string]bool
 	settled  []string
 	acked    []string
-	slowRead bool // MessageFacts answers only when its deadline has passed
+	facts    *dispatch.MessageFacts // nil: a red trauma with no place
+	slowRead bool                   // MessageFacts answers only when its deadline has passed
+	failAck  error
+}
+
+// errStoreHangs makes a store fake answer only when its deadline has passed.
+var errStoreHangs = errors.New("store hangs")
+
+// ackResult is how a store fake answers an acknowledgement.
+func ackResult(ctx context.Context, err error) error {
+	if errors.Is(err, errStoreHangs) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return err
 }
 
 func (s *forwardStore) DueForwardCalls(context.Context, int) ([]dispatch.ForwardCall, error) {
@@ -49,9 +63,15 @@ func (s *forwardStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.
 		<-ctx.Done()
 		return dispatch.MessageFacts{}, ctx.Err()
 	}
+	if s.facts != nil {
+		return *s.facts, nil
+	}
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma"}, nil
 }
-func (s *forwardStore) AcknowledgeForward(_ context.Context, _ uuid.UUID, facility string) (bool, error) {
+func (s *forwardStore) AcknowledgeForward(ctx context.Context, _ uuid.UUID, facility string) (bool, error) {
+	if err := ackResult(ctx, s.failAck); err != nil {
+		return false, err
+	}
 	s.acked = append(s.acked, facility)
 	return true, nil
 }
@@ -103,9 +123,20 @@ func TestForwardCalls(t *testing.T) {
 }
 
 type coordStore struct {
-	calls  []dispatch.CoordinatorCall
-	acked  map[uuid.UUID]int64
-	limits []int
+	calls   []dispatch.CoordinatorCall
+	acked   map[uuid.UUID]int64
+	limits  []int
+	failAck error
+	facts   dispatch.MessageFacts
+	hang    bool // MessageFacts answers only when its deadline has passed
+}
+
+func (s *coordStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.MessageFacts, error) {
+	if s.hang {
+		<-ctx.Done()
+		return dispatch.MessageFacts{}, ctx.Err()
+	}
+	return s.facts, nil
 }
 
 func (s *coordStore) ClaimCoordinatorCalls(_ context.Context, _ time.Duration, limit int) ([]dispatch.CoordinatorCall, error) {
@@ -115,7 +146,10 @@ func (s *coordStore) ClaimCoordinatorCalls(_ context.Context, _ time.Duration, l
 	s.calls = s.calls[n:]
 	return out, nil
 }
-func (s *coordStore) AcknowledgeCoordinatorCall(_ context.Context, id uuid.UUID, seq int64) error {
+func (s *coordStore) AcknowledgeCoordinatorCall(ctx context.Context, id uuid.UUID, seq int64) error {
+	if err := ackResult(ctx, s.failAck); err != nil {
+		return err
+	}
 	s.acked[id] = seq
 	return nil
 }
@@ -631,8 +665,8 @@ func TestASiblingThatCannotBeHungUpKeepsItsLine(t *testing.T) {
 	cc.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: "out-2", Digit: "1"})
 	cc.mu.Lock()
 	_, busy := cc.busy["out-1"]
-	_, tracked := cc.calls["out-1"]
 	cc.mu.Unlock()
+	tracked := cc.live.call("out-1") != nil
 	if !busy || !tracked {
 		t.Fatalf("the sibling that is still live was released: busy %v tracked %v", busy, tracked)
 	}
@@ -680,6 +714,94 @@ func TestAForwardCallWhoseFactsTimeOutIsHungUp(t *testing.T) {
 		fc.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "fwd-1", Args: []string{"forward", uuid.NewV7().String(), "hc_test_1"}})
 		if a.hangups("fwd-1") != 1 {
 			t.Fatal("the call stayed open: its hang-up used the expired deadline")
+		}
+	})
+}
+
+// spokenRef is "123 456 7894" said digit by digit, with a pause at each group
+// (F-39).
+var spokenRef = []string{"sauti/digits/1", "sauti/digits/2", "sauti/digits/3", "silence/1", "sauti/digits/4", "sauti/digits/5", "sauti/digits/6",
+	"silence/1", "sauti/digits/7", "sauti/digits/8", "sauti/digits/9", "sauti/digits/4"}
+
+// wherePatient is a yellow obstetric case at a landmark of the gazetteer.
+var wherePatient = dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevYellow, Category: "obstetric", Ward: "w02", Landmark: "w02_market"}
+
+// F-32: the health centre hears the severity, the category and where the
+// patient is. A landmark that the caller typed is never spoken.
+func TestAForwardingCallSaysWhereThePatientIs(t *testing.T) {
+	hear := func(facts dispatch.MessageFacts) []string {
+		a := &alertARI{}
+		fc, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: &forwardStore{claimed: map[string]bool{}, facts: &facts},
+			Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fc.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "fwd-1", Args: []string{"forward", uuid.NewV7().String(), "hc_test_1"}})
+		return a.plays[0]
+	}
+	b := "sauti/en/"
+	want := slices.Concat([]string{b + "forward-intro"}, spokenRef,
+		[]string{b + "alert-colour-yellow", b + "alert-category-obstetric", b + "ward-w02", b + "landmark-w02_market", b + "forward-options"})
+	if got := hear(wherePatient); !slices.Equal(got, want) {
+		t.Fatalf("says %v\nwant %v", got, want)
+	}
+	typed := wherePatient
+	typed.Landmark = "behind the big tree"
+	want = slices.Delete(want, len(want)-2, len(want)-1)
+	if got := hear(typed); !slices.Equal(got, want) {
+		t.Fatalf("says %v\nwant %v", got, want)
+	}
+}
+
+func coordinatorHears(t *testing.T, st *coordStore) (*CoordinatorCalls, *alertARI) {
+	t.Helper()
+	a := &alertARI{}
+	cc, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: st, Endpoint: "PJSIP/coordinators", Gazetteer: gazetteer(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "esc-1", Args: []string{"escalation", uuid.NewV7().String(), "9",
+		reasonPairs([]string{"no_eligible_responder"}, []string{"vht"}), "1234567894"}})
+	return cc, a
+}
+
+// F-25: the coordinator hears how severe the incident is, what it is and where
+// the patient is, before the reasons. What is not known is left out.
+func TestACoordinatorCallSaysTheColourTheCategoryAndThePlace(t *testing.T) {
+	b := "sauti/en/"
+	end := []string{b + "escalation-reason-no_eligible_responder", b + "role-vht", b + "escalation-options"}
+	for name, tc := range map[string]struct {
+		facts dispatch.MessageFacts
+		want  []string
+	}{
+		"all known":       {wherePatient, []string{b + "alert-colour-yellow", b + "alert-category-obstetric", b + "ward-w02", b + "landmark-w02_market"}},
+		"no severity yet": {dispatch.MessageFacts{Ward: "w02"}, []string{b + "ward-w02"}},
+		"a typed place":   {dispatch.MessageFacts{Severity: incident.SevRed, Ward: "w02", Landmark: "behind the big tree"}, []string{b + "alert-colour-red", b + "ward-w02"}},
+	} {
+		_, a := coordinatorHears(t, &coordStore{facts: tc.facts})
+		if want := slices.Concat([]string{b + "escalation-intro"}, spokenRef, tc.want, end); !slices.Equal(a.plays[0], want) {
+			t.Errorf("%s: says %v\nwant %v", name, a.plays[0], want)
+		}
+	}
+}
+
+// A database that does not answer never keeps a coordinator waiting in
+// silence: the call says what it knows, and the next hearing says the rest.
+func TestACoordinatorCallDoesNotWaitForItsFacts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &coordStore{facts: wherePatient, hang: true}
+		began := time.Now()
+		cc, a := coordinatorHears(t, st)
+		if d := time.Since(began); d > 2*time.Second {
+			t.Fatalf("%s of silence before the first word", d)
+		}
+		if p := a.plays[0]; !slices.Contains(p, "sauti/en/escalation-reason-no_eligible_responder") || slices.Contains(p, "sauti/en/alert-colour-yellow") {
+			t.Fatalf("says %v", p)
+		}
+		st.hang = false
+		cc.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "esc-1", Digit: "3"})
+		if p := a.plays[1]; !slices.Contains(p, "sauti/en/alert-colour-yellow") || !slices.Contains(p, "sauti/en/landmark-w02_market") {
+			t.Fatalf("the next hearing says %v", p)
 		}
 	})
 }

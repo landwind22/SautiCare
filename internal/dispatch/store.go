@@ -34,6 +34,7 @@ const (
 	AlreadyAssigned AcceptResult = "already_assigned" // the responder is on another incident
 	NoLongerNeeded  AcceptResult = "closed"           // the incident is closed, merged or past dispatch
 	Ineligible      AcceptResult = "ineligible"       // responder certification expired before acceptance
+	AlreadyDeclined AcceptResult = "declined"         // the responder declined this alert before; the decline stands
 )
 
 // AcceptOutcome is the result of op.accept_alert.
@@ -142,6 +143,16 @@ type ResponderAlert struct {
 	Actionable bool
 }
 
+// AnsweredAlert is the alert that an answered voice call is about.
+type AnsweredAlert struct {
+	AlertID, IncidentID, ResponderID uuid.UUID
+	Role                             responder.Role
+	Facts                            MessageFacts
+	// Settled is the answer the alert already has ("" while an acceptance
+	// still counts): the call says that answer, not a live alert (F-24).
+	Settled AcceptResult
+}
+
 // AlertHistory is one line of a responder's history (scenario 10).
 type AlertHistory struct {
 	AlertID, IncidentID uuid.UUID
@@ -187,6 +198,7 @@ type BridgeTarget struct {
 	Reference   incident.Reference
 	Role        responder.Role
 	ResponderID uuid.UUID
+	Language    string // the language the caller reported in ("" for a responder's own targets, or none chosen)
 }
 
 // Who began a bridge call, and how it ended (op.bridge_calls).

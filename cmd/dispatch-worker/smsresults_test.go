@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,13 +45,14 @@ func TestEveryMessageIsCountedByItsResult(t *testing.T) {
 			var logs bytes.Buffer
 			reg := metrics.NewRegistry()
 			m := newSMSResults(answers{c.err}, reg, slog.New(slog.NewTextHandler(&logs, nil)))
-			_, e1 := m.Deliver(t.Context(), dispatch.Delivery{})
-			_, e2 := m.Notify(t.Context(), dispatch.Notice{})
-			_, e3 := m.NotifyFacility(t.Context(), uuid.NewV7(), "hc")
-			ref, e4 := m.Remind(t.Context(), dispatch.Reminder{})
-			for _, err := range []error{e1, e2, e3, e4} {
-				if !errors.Is(err, c.err) || ref != "ref" {
-					t.Fatalf("the result changed on its way: %q %v", ref, err)
+			for method, send := range map[string]func() (string, error){
+				"Deliver":        func() (string, error) { return m.Deliver(t.Context(), dispatch.Delivery{}) },
+				"Notify":         func() (string, error) { return m.Notify(t.Context(), dispatch.Notice{}) },
+				"NotifyFacility": func() (string, error) { return m.NotifyFacility(t.Context(), uuid.NewV7(), "hc") },
+				"Remind":         func() (string, error) { return m.Remind(t.Context(), dispatch.Reminder{}) },
+			} {
+				if ref, err := send(); !errors.Is(err, c.err) || ref != "ref" {
+					t.Fatalf("%s: the result changed on its way: %q %v", method, ref, err)
 				}
 			}
 			for metric, want := range map[string]float64{"sauti_sms_sent_total": c.sent, "sauti_sms_refused_total": c.refused, "sauti_sms_unknown_total": c.unknown} {
@@ -58,8 +60,13 @@ func TestEveryMessageIsCountedByItsResult(t *testing.T) {
 					t.Errorf("%s = %v, want %v", metric, got, want)
 				}
 			}
-			if n := strings.Count(logs.String(), "level=ERROR"); c.logged != "" && (n != 3 || !strings.Contains(logs.String(), c.logged)) || c.logged == "" && n != 0 {
-				t.Errorf("logged:\n%s", logs.String())
+			want := 3 // the reminder loop logs the fourth
+			if c.logged == "" {
+				want = 0
+			}
+			lines, reasons := strings.Count(logs.String(), "level=ERROR"), strings.Count(logs.String(), cmp.Or(c.logged, "level="))
+			if lines != want || reasons != want {
+				t.Errorf("%d errors and %d reasons logged, want %d:\n%s", lines, reasons, want, logs.String())
 			}
 		})
 	}

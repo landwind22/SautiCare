@@ -46,6 +46,7 @@ type Bundle struct {
 	Field           Field
 	Tool2           Tool2
 	Platform        Platform
+	FrontDoor       FrontDoor
 	// Fingerprint is "sha256:<hex>" over every gated file (path and content).
 	Fingerprint string
 }

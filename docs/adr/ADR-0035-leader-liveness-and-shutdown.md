@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-12-27
 decision-makers: Sauti engineering (repository owner)
-consulted: the November 2026 UX audit (F-15 to F-23); ADR-0004; ADR-0010; ADR-0023; ADR-0024; ADR-0027; the PostgreSQL 18 documentation
+consulted: the November 2026 UX audit (F-15 to F-22); ADR-0004; ADR-0010; ADR-0023; ADR-0024; ADR-0027; the PostgreSQL 18 documentation
 informed: PI, Medical Director, Data Protection Officer, technical operator
 ---
 # ADR-0035: A leader that is gone, stuck or stopping frees its place
@@ -11,7 +11,7 @@ informed: PI, Medical Director, Data Protection Officer, technical operator
 
 Four Sauti processes do work that only one instance may do at a time: outbox-relay, the sweeper and watchdog in intake-gw, dispatch-worker, and the outbound calls of ivr-controller. The instance that holds a PostgreSQL session advisory lock is the leader ([ADR-0004](ADR-0004-outbox-and-relay.md)). A standby takes over when PostgreSQL frees the lock.
 
-The November 2026 audit ([ux-audit-2026-11.md](../explanation/ux-audit-2026-11.md)) found cases in which the lock stays taken while nobody does the work, and other faults that show only when a machine or a provider is in trouble (F-15 to F-23):
+The November 2026 audit ([ux-audit-2026-11.md](../explanation/ux-audit-2026-11.md)) found cases in which the lock stays taken while nobody does the work, and other faults that show only when a machine or a provider is in trouble (F-15 to F-22):
 - A host loses power. PostgreSQL waits about two hours before it closes the session.
 - A process ends while its leader still runs. It closes the pool first, and then waits for ever with the lock held.
 - A dispatch loop hangs. The lock has a connection of its own, which stays healthy.
@@ -56,7 +56,6 @@ For a loop that hangs:
   - `sauti_dispatch_stalls_total` counts each stall and `SautiDispatchStalled` pages. The next leader looks healthy, so nothing else would tell.
 - **`config.Load` refuses values that no relay can run with (F-21):** `checkpoint_interval` outside 1 minute to 1 hour, `outbox_batch_size` outside 1 to 10,000, and `relay_poll_interval` of 0 or above 1 minute.
 - **A throttled SMS is sent once more (F-22).** After an HTTP 408 or 429, Sauti waits for the time in `Retry-After` (at most 2 seconds; half a second without it) and sends the message once more, if the 5 seconds for the send allow it. If it is still not taken, the attempt settles `unknown`. An `unknown` attempt is never sent again: the next rung of the ladder covers it ([ADR-0027](ADR-0027-channels-and-the-alert-ladder.md)). Nothing else is retried.
-- **The deduplication lock is one for each category (F-23).** This was already done. The 800 ms limit of a USSD answer stays: it is the PI's to change (R-10).
 
 This record supersedes in part [ADR-0024](ADR-0024-dispatch-planners-and-postgresql-scheduler.md): a stalled leader does not only report itself not ready, it also steps down, and the wait for a leader at shutdown has a limit.
 
@@ -83,4 +82,3 @@ This record supersedes in part [ADR-0024](ADR-0024-dispatch-planners-and-postgre
 - F-20: `internal/platform/lifecycle/stall_test.go::TestABlockedLoopLosesLeadership`, `::TestAStalledLoopThatCannotBeStoppedIsAbandoned`, `::TestASlowLoopKeepsLeadership`, `::TestShutdownIsNotAStall`; `internal/dispatch/engine_test.go::TestASlowPassMakesProgress`, `::TestAHungPlanMakesNoProgress`; `internal/platform/pg/relay_integration_test.go::TestAStalledLeaderGivesWayAndCampaignsAgain`; `cmd/dispatch-worker/main_test.go::TestAStalledLoopEndsTheTerm`; `build/prometheus/sauti-rules.test.yml`.
 - F-21: `internal/config/config_test.go::TestPlatformValuesAreValidated`.
 - F-22: `internal/platform/africastalking/sms_test.go::TestThrottledSendRetriesOnce`, `::TestAThrottledSendIsNotARejection`, `::TestOnlyAThrottledSendIsRetried`; `cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult`.
-- F-23: `internal/platform/pg/opstore/dedup.go`.

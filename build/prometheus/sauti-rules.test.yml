@@ -806,7 +806,28 @@ tests:
         exp_alerts:
           - exp_labels: { severity: page }
             exp_annotations:
-              summary: intake-gw refused USSD callbacks before intake; if they are the network's, callers get no answer at all.
+              summary: intake-gw refused USSD callbacks that carried its token; callers get no answer at all.
+              runbook: docs/runbooks/intake-gateway-errors.md
+
+  - name: requests without the token warn, and page nobody
+    input_series:
+      - series: 'sauti_ussd_wrong_token_total{instance="a"}'
+        values: '0 1 2 2 4 4 4'
+      - series: 'sauti_ussd_rejected_total{instance="a"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiUSSDWrongToken
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDCallbacksRefused
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDWrongToken
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Requests reach the USSD route without its token; if the network holds an old callback URL, callers get no answer at all.
               runbook: docs/runbooks/intake-gateway-errors.md
 
   - name: many reports from one number warn
@@ -825,6 +846,24 @@ tests:
           - exp_labels: { severity: warn }
             exp_annotations:
               summary: One phone number has opened five or more emergencies within an hour; every one is still served.
+              runbook: docs/runbooks/surge.md
+
+  - name: a count that cannot be read for ten minutes warns
+    input_series:
+      - series: 'sauti_reports_from_one_number_unread{instance="a"}'
+        values: '0 1 0 1x20'
+      - series: 'sauti_reports_from_one_number_unread{instance="b"}'
+        values: '0x23'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SautiReportsPerNumberUnread
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: SautiReportsPerNumberUnread
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: intake-gw cannot count the reports of each phone number, so nobody would hear of a number that opens many.
               runbook: docs/runbooks/surge.md
 
   - name: one process short of database connections warns
@@ -934,7 +973,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: page }
             exp_annotations:
-              summary: Sauti is putting most voice calls through to the coordinators because it cannot serve them.
+              summary: Most voice calls go to the coordinators; Sauti may be unable to serve them.
               runbook: docs/runbooks/ivr-controller-down.md
 
   - name: some hand-overs among many calls are quiet
@@ -979,5 +1018,5 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warn }
             exp_annotations:
-              summary: Asterisk is not a release that Sauti supports; it may have known security flaws.
+              summary: Asterisk is not a release that Sauti supports, or does not tell its version; it may have known security flaws.
               runbook: docs/runbooks/ivr-controller-down.md

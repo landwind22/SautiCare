@@ -66,6 +66,7 @@ func requiredSounds(t *testing.T) []string {
 	for d := '0'; d <= '9'; d++ {
 		set["sauti/digits/"+string(d)] = true
 	}
+	delete(set, groupPause) // Asterisk's own, not one of Sauti's recordings
 	out := make([]string, 0, len(set))
 	for s := range set {
 		out = append(out, s)
@@ -84,7 +85,9 @@ func TestPromptCatalogueIsComplete(t *testing.T) {
 			"# `go test ./internal/platform/ivr -run TestPromptCatalogueIsComplete -update`\n" +
 			"# from the Tool 1 catalogue and the gazetteer. Each ID is one recording under\n" +
 			"# Asterisk's sounds directory, spoken by a human in that language after forward\n" +
-			"# and back translation and clinical sign-off. PLACEHOLDER: not yet recorded.\n"
+			"# and back translation and clinical sign-off. PLACEHOLDER: not yet recorded.\n" +
+			"# The calls also play " + groupPause + ", which Asterisk's core sounds bring: the host\n" +
+			"# needs them installed.\n"
 		body, err := yaml.Marshal(catalogue{Status: "placeholder", Sounds: want})
 		if err != nil {
 			t.Fatal(err)

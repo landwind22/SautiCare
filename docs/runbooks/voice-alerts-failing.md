@@ -4,8 +4,8 @@
 |---|---|
 | Owner | technical operator on call |
 | Severity | SEV-1 when coordinator calls fail (escalations do not reach a person by voice); SEV-2 otherwise |
-| Alert / trigger | `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
-| Last reviewed: | 2026-11-14 |
+| Alert / trigger | the page `SautiOutboundCallsDown`; `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -15,12 +15,14 @@ ivr-controller places three kinds of outbound call on the `sauti-alerts` Stasis 
 - **Forwarding calls:** to a health centre.
 - **Coordinator calls:** every escalation, retried every 2 minutes until a coordinator presses 1. One call announces every reason not yet acknowledged, most urgent first. The line is never rung twice at once (`SAUTI_COORDINATOR_LINES`, default 1); the most severe escalation goes first, and a closed incident is not rung about. After `escalation.backup_after_calls` unanswered rings (3), the backup line (`SAUTI_COORDINATOR_BACKUP_DIAL`) rings as well; the first 1 on either acknowledges and the other call is hung up. Without a backup line, ivr-controller warns at start-up.
 - A prompt Asterisk reports as `failed` (a missing recording) ends the outbound call as unanswered: nobody heard what to do.
-- An answered forwarding or coordinator call with no key pressed for `SAUTI_OUTBOUND_NO_INPUT` (default 2 minutes) is hung up ("coordinator call hung up after no input", "forwarding call hung up after no input"), so an unattended answer cannot hold the line; the escalation rings again at its interval.
+- An answered forwarding or coordinator call says its message again after 10 s without a key, at most twice, and is then hung up ("coordinator call hung up after no input", "forwarding call hung up after no input"), so an unattended answer cannot hold the line; the escalation rings again at its interval ([ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md)). `SAUTI_OUTBOUND_NO_INPUT` (default 2 minutes) is the longest such a call may last without a key.
+- A responder who answers an alert that is already declined, accepted, taken or cancelled hears that, and the call ends. This is not a fault.
 
 One leader (advisory lock 7347005) places the calls and alone holds the `sauti-alerts` application's websocket. Asterisk gives an application one websocket, and a newer connection takes it over. A failover therefore moves both; a call answered on the old leader during the switch loses its keys and is rung again by its next rung. Once the old leader loses the lock, its alert-call timers do nothing and their requests in flight are aborted; a request Asterisk had already received cannot be withdrawn. An alert call's final hang-up that Asterisk refuses is tried again every 5 s for up to 2 minutes (`alert call hang-up refused; retrying`), then given up (`alert call hang-up refused; giving up`, with the alert ID): the call then ends when the responder hangs up.
 
 ## Triggers and detection
-- As `op_readonly`: `SELECT channel, status, count(*) FROM op.alert_attempts WHERE channel = 'voice' AND claimed_at > now() - interval '30 minutes' GROUP BY 1, 2;` (also `op.forward_attempts`).
+- `SautiOutboundCallsDown`: for 2 minutes no ivr-controller could place calls: `sauti_ivr_outbound_ready` was 0 everywhere, or missing. (It is 1 on the leader whose event stream is connected.) Nobody is rung: no coordinator, no responder, no health centre. A normal change of leader takes seconds. It also fires where neither `SAUTI_ARI_DIAL` nor `SAUTI_COORDINATOR_DIAL` is set.
+- As `op_readonly`: `SELECT status, count(*), count(answered_at) AS answered FROM op.alert_attempts WHERE channel = 'voice' AND claimed_at > now() - interval '30 minutes' GROUP BY 1;`. `sent` says only that the call was placed; `answered` counts the calls that somebody picked up. Many `sent` and none answered: check with a test call that a phone really rings. For health centres: `SELECT status, count(*) FROM op.forward_attempts WHERE channel = 'voice' AND claimed_at > now() - interval '30 minutes' GROUP BY 1;`.
 - Unacknowledged escalations: `SELECT incident_id, calls, last_call_at FROM op.coordinator_calls WHERE calls > 3 ORDER BY last_call_at;`.
 - Startup warnings "SAUTI_ARI_DIAL is not set" (no voice alerts or forwarding calls) or "SAUTI_COORDINATOR_DIAL is not set" (no coordinator calls). Each works without the other.
 - No coordinator call for a long time while escalations wait, with `SAUTI_COORDINATOR_LINES=1`: a line held by a call that ended unheard. Each new leadership term and each reconnection of the event stream asks Asterisk about every line held and frees those whose channel is gone; the log "coordinator line not checked against Asterisk; kept" means ARI could not answer, and the line stays held until it can.
@@ -36,7 +38,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 1. Does a leader hold lock 7347005? As `op_readonly`: `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347005;`
 2. Can ARI originate? Check the Asterisk logs for the trunk in `SAUTI_ARI_DIAL` (registration, credit, the operator rejecting the caller ID).
 3. Is the coordinator line reachable? Dial the `SAUTI_COORDINATOR_DIAL` endpoint from the Asterisk CLI with a test call.
-4. Do the prompts play? A missing recording plays silence. `telephony/prompts/catalogue.yaml` lists every sound the calls need.
+4. Do the prompts play? A missing recording plays silence. `telephony/prompts/catalogue.yaml` lists every recording the calls need. A spoken reference also needs `silence/1`, from Asterisk's own core sounds: check that the file is on the Asterisk host.
 
 ## Mitigation
 1. **Coordinator calls failing:** tell the coordinator lead by voice. Assign someone to watch the escalation list until calls are restored.
@@ -51,4 +53,4 @@ Technical operator lead by voice within 15 minutes for coordinator calls, 30 min
 - A test escalation rings the coordinator line, and pressing 1 stops the retries (`op.coordinator_calls.calls` back to 0).
 
 ## References
-[ADR-0027](../adr/ADR-0027-channels-and-the-alert-ladder.md), [ADR-0023](../adr/ADR-0023-ivr-through-in-house-ari-client.md), [ivr-controller-down.md](ivr-controller-down.md), [no-eligible-responders.md](no-eligible-responders.md), Build Prompt §10.4, rule 3.14.
+[ADR-0027](../adr/ADR-0027-channels-and-the-alert-ladder.md), [ADR-0023](../adr/ADR-0023-ivr-through-in-house-ari-client.md), [ivr-controller-down.md](ivr-controller-down.md), [no-eligible-responders.md](no-eligible-responders.md), [ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md), Build Prompt §10.4, rule 3.14.

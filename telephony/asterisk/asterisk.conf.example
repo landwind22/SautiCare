@@ -1,0 +1,8 @@
+; Asterisk's main settings for Sauti (ADR-0068). Run release 22.10.1 or a later
+; 22 release: earlier ones let an ARI user run dialplan functions that write
+; files or start programs. ivr-controller reports any other release
+; (SautiAsteriskUnsupported).
+[options]
+; Keep this "no". "yes" would let ARI and the other outside interfaces run
+; functions such as SHELL() and FILE(). Sauti needs none of them.
+live_dangerously = no

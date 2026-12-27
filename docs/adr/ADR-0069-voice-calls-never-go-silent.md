@@ -1,0 +1,100 @@
+---
+status: accepted
+date: 2026-12-27
+decision-makers: Sauti engineering (repository owner)
+consulted: ADR-0027; ADR-0028; ADR-0029; ADR-0034; ADR-0067; the November 2026 UX audit
+informed: Principal Investigator, Medical Director, Data Protection Officer, coordinators, technical operator, translators
+---
+# ADR-0069: A voice call never goes silent, and says what the listener needs
+
+## Context and Problem Statement
+
+[ADR-0029](ADR-0029-interaction-standards-for-voice-ussd-sms.md) settled how Sauti's voice calls behave. The [November 2026 audit](../explanation/ux-audit-2026-11.md) had found these faults, and the code still had them:
+
+- A coordinator or a health centre heard their call once, then nothing for 2 minutes. The only coordinator line stayed busy (F-29). A database error on key 1 also left silence (F-28).
+- A coordinator heard ten digits and a reason: no colour, no category and no place (F-25). A health centre did not hear where the patient is (F-32).
+- A responder who picked up late heard a live alert, also after a stand-down. Key 1 overturned their own decline (F-24).
+- Nobody could see whether a voice alert was answered (F-30).
+- A caller with a hidden number lost the digits she had typed if she did not press `#` (F-33).
+- The bridge began with silence and spoke only one language (F-35).
+
+How much of ADR-0029 can be built with the recordings that are already listed?
+
+## Decision Drivers
+
+* An answered call never leaves a person in silence, and never holds a line for nothing.
+* Nobody acts on a call that is out of date.
+* No new clinical wording. No change to triage or to the protocol's times.
+* The bridge never tells who has reported (T-030).
+
+## Decision Outcome
+
+Chosen: **build all that the listed recordings can say, and name what waits for a recording or a person.**
+
+**Coordinator and health-centre calls** (`internal/platform/ivr/menu.go`, one type for both):
+
+- After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried.
+- `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is.
+- If the database refuses key 1, the message is said again at once, and the key can be pressed again.
+- The coordinator hears the reference, the colour, the category, the ward and the landmark, and then the reasons. If the database does not give the place within 1 second, the call goes on without it and asks again before the next hearing.
+- The health centre also hears the ward and the landmark. All calls take these words from the same functions in `sounds.go`.
+- A landmark that a caller typed is never spoken: there is no recording of it.
+
+**Alert calls** (`alerts.go`, migration 0053):
+
+- When a responder answers, Sauti first reads what became of the alert. A call about a declined, accepted, taken or cancelled alert says that, and ends.
+- `op.accept_alert` leaves a decline as it is, with its reason. This is true on the code too.
+- An alert that only lapsed can still be accepted while its role is open (F-26, migration 0041).
+- `op.alert_attempts.answered_at` holds the time of the first answer. Sauti does not ring again because of it.
+
+**The toll-free line** (`controller.go`):
+
+- After 15 seconds of silence, digits that form a phone number are submitted. Other digits are cleared, and the question is asked again.
+- `*` clears the digits and says the question again.
+- A report that several sessions share keeps the number it came from. The caller is not asked.
+
+**The masked bridge** (`bridge.go`):
+
+- The caller hears a ringing tone from the answer on, while the number is looked up. The tone stops before the caller joins the bridge, because Asterisk does one thing at a time on a channel, and the tone has no end. If Asterisk does not stop the tone, a coordinator takes the call, and the tone is stopped then.
+- A caller hears the language of their own report. A responder hears the configured language.
+- A number with nothing to connect hears every language, one after the other. This is the same for all such numbers, so the bridge does not tell who has reported, or in which language.
+
+**Two smaller faults:** a spoken reference has a pause of one second between its groups (F-39), with Asterisk's own `silence/1`. A gazetteer whose landmark menu skips a number is refused (F-40).
+
+### What still waits
+
+| What | Waits for |
+|---|---|
+| A responder whose certificate has expired hears "no longer needed" when they press 1 on an alert call. That is false (F-31) | a recording, and the words approved |
+| "Not saved, press 1 again" after a database error (F-28). The message is only said again | a recording |
+| Telling a caller to press `#` after a number (F-38) | the voice script |
+| The reference said twice in the closing message to a caller (F-39) | the voice script, with words between the two |
+| Alert, coordinator and health-centre calls in the listener's own language (ADR-0029 rule 5) | the language of each responder, coordinator and health centre: Sauti does not hold it |
+| A second ring of an alert that nobody answered (F-30) | the Principal Investigator |
+| `*` as a second key for "say it again" on an alert call (ADR-0029 rule 1) | a later change: no recording says it |
+
+## Considered Options
+
+* **Build what the listed recordings can say** (chosen).
+* **Wait for all recordings, and change the calls once.** Rejected: a coordinator who hears silence, or cannot tell red from green, costs time in every emergency until then.
+* **Shorten `SAUTI_OUTBOUND_NO_INPUT` to 10 seconds, and hang up without saying the message again.** Rejected: a person woken at night misses the first words.
+* **Tell the responder nothing about a late call, and only refuse key 1.** Rejected: they hear an emergency that is over, and learn to ignore Sauti's calls.
+* **Choose the bridge's language for a number with nothing to connect from its last report.** Rejected: a different language would show that this number has reported.
+
+## Consequences
+
+* Good: a silent call gives the coordinator line back after about three hearings and 30 seconds of waiting, not after 2 minutes of silence.
+* Good: people can see how often a voice alert reaches a person (the query is in [voice-alerts-failing.md](../runbooks/voice-alerts-failing.md)).
+* Bad: a coordinator call is longer: at most four more recordings and two pauses. Key 1 cuts it at any time.
+* Bad: a number with nothing to connect hears a longer message, in two languages.
+* Neutral: `silence/1` comes with Asterisk's core sounds, not with Sauti's recordings. The Asterisk host must have them, or a call that says a reference may end there.
+
+Not tested here: a call on a real telephone line, and the recordings themselves.
+
+## Confirmation
+
+- Coordinator and health-centre calls: `internal/platform/ivr/menu_test.go::TestAMenuIsHeardAgainThenTheCallEnds`, `::TestASilentCallFreesTheCoordinatorLine`, `::TestARefusedAcknowledgementBringsTheMenuBack`, `::TestALostEndOfAMenuStillEndsTheCall`; `internal/platform/ivr/outbound_test.go::TestACoordinatorCallSaysTheColourTheCategoryAndThePlace`, `::TestACoordinatorCallDoesNotWaitForItsFacts`, `::TestAForwardingCallSaysWhereThePatientIs`.
+- Alert calls: `internal/platform/ivr/alerts_test.go::TestAnAlertThatHasItsAnswerIsNotSaidAsLive`, `::TestAcceptingAfterADeclineSaysItIsDeclined`, `::TestAnAnsweredAlertCallIsRecorded`; `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas`, `::TestADeclinedAlertCannotBeAccepted`, `::TestAnAnsweredVoiceAlertIsRecordedOnce`; `internal/respond/ussd_test.go::TestAcceptFromTheMenu`.
+- The toll-free line: `internal/platform/ivr/controller_test.go::TestACallbackNumberIsKeptOnSilence`, `::TestAnUnfinishedCallbackNumberIsAskedAgain`, `::TestStarClearsTheCallbackNumber`, `::TestTooManyCallbackDigitsStillReachTheNextStep`, `::TestTheClosingMessageSaysTheReferenceInGroups`; `tests/e2e/m1_ivr_test.go::TestALugandaCallIsLugandaToTheEnd`.
+- The bridge: `internal/platform/ivr/lost_calls_test.go::TestATonePlayingOnStillEndsAtACoordinator`, `::TestACallerLeftDuringTheLookUpIsReallyHandedOver`; `internal/platform/ivr/bridge_test.go::TestABridgeCallRingsWhileTheNumberIsLookedUp`, `::TestTheBridgeSpeaksTheCallersLanguage`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeCallerOfAMergedReport`.
+- The gazetteer: `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers`.

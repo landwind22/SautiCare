@@ -33,7 +33,7 @@ menu:
   # "XXX" is a placeholder too: the longer marker overflows one USSD screen.
   report: {en: "New emergency", lg: "XXX"}
   no_alert: {en: "PENDING-RESPONDER Sauti: no active alert.", lg: "PENDING-TRANSLATION"}
-  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. To reach the caller, ring 0800-XXX-XXX and press 1.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
+  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. To reach the caller, ring {number} and press 1.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
   # Once the marker goes, there is room to repeat how to reach the caller here.
   assigned: {en: "PENDING-RESPONDER {ref}: {landmark}, {ward}.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
   already_taken: {en: "PENDING-RESPONDER Already taken, thank you.", lg: "PENDING-TRANSLATION"}
@@ -45,6 +45,8 @@ menu:
   switch_off: {en: "Off duty", lg: "PENDING-TRANSLATION"}
   available_until: {en: "PENDING-RESPONDER You are available until {until}.", lg: "PENDING-TRANSLATION {until}"}
   switched_off: {en: "PENDING-RESPONDER You are off duty.", lg: "PENDING-TRANSLATION"}
+  # A check has lapsed (certificate, insurance or kit): nobody alerts them.
+  alerts_paused: {en: "PENDING-RESPONDER No alerts reach you now. Call your coordinator.", lg: "PENDING-TRANSLATION"}
   invalid: {en: "Choose a number from the list.", lg: "PENDING-TRANSLATION"}
   field: {en: "PENDING-FIELD Field status", lg: "PENDING-TRANSLATION"}
   field_arrived: {en: "Arrived", lg: "PENDING-TRANSLATION"}

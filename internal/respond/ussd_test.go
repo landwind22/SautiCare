@@ -27,8 +27,8 @@ type fakeStore struct {
 	alert     dispatch.ResponderAlert
 	hasAlert  bool
 	alertErr  error
-	until     time.Time
-	on        bool
+	duty      responder.Duty
+	dutyErr   error
 	accept    dispatch.AcceptResult
 	accepted  []uuid.UUID
 	declined  map[uuid.UUID]string
@@ -83,11 +83,12 @@ func (f *fakeStore) MenuAlert(_ context.Context, session []byte, _ uuid.UUID) (d
 	f.sessions = append(f.sessions, session)
 	return f.alert, f.hasAlert, f.alertErr
 }
-func (f *fakeStore) AvailableUntil(context.Context, uuid.UUID) (time.Time, bool, error) {
-	return f.until, f.on, nil
+func (f *fakeStore) Duty(context.Context, uuid.UUID) (responder.Duty, error) {
+	return f.duty, f.dutyErr
 }
 func (f *fakeStore) SetAvailability(_ context.Context, _ uuid.UUID, on bool, _ string) (responder.Period, error) {
 	f.available = append(f.available, on)
+	f.duty.On = on
 	return responder.Period{From: time.Now(), Until: time.Date(2026, 11, 13, 18, 30, 0, 0, time.UTC)}, nil
 }
 func (f *fakeStore) AcceptAlert(_ context.Context, a, _ uuid.UUID) (dispatch.AcceptOutcome, error) {
@@ -115,7 +116,7 @@ func (fakeKeys) PhoneLookupMACs(context.Context, pii.Phone) ([]crypto.MAC, error
 	return []crypto.MAC{{KeyID: "k", Sum: make([]byte, 32)}}, nil
 }
 
-func repoConfig(t *testing.T) (config.Bundle, location.File) {
+func repoConfig(t testing.TB) (config.Bundle, location.File) {
 	t.Helper()
 	b, err := config.Load(os.DirFS("../../config"))
 	if err != nil {
@@ -129,7 +130,7 @@ func repoConfig(t *testing.T) (config.Bundle, location.File) {
 	return b, g
 }
 
-func service(t *testing.T, f *fakeStore, askReasons bool) *Service {
+func service(t testing.TB, f *fakeStore, askReasons bool) *Service {
 	t.Helper()
 	b, g := repoConfig(t)
 	s, err := New(Config{Store: f, Keys: fakeKeys{}, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, AskReasons: askReasons, ScreenLimit: 160,
@@ -235,6 +236,10 @@ func TestAcceptFromTheMenu(t *testing.T) {
 	if sc := dial(t, s, "1"); !sc.End || !strings.Contains(sc.Text, "Already taken") {
 		t.Fatalf("late accept %q", sc.Text)
 	}
+	f.accept = dispatch.AlreadyDeclined // declined on a voice call while this menu was open (F-24)
+	if sc := dial(t, s, "1"); !sc.End || !strings.Contains(sc.Text, "Declined") {
+		t.Fatalf("accept after a decline %q", sc.Text)
+	}
 }
 
 // Decision 6: before the amendment a decline asks no reason; after it, the
@@ -278,9 +283,55 @@ func TestAvailabilityFromTheMenu(t *testing.T) {
 	if sc := dial(t, s, "7*3*2"); !sc.End || !strings.Contains(sc.Text, "off duty") || len(f.available) != 2 || f.available[1] {
 		t.Fatalf("invalid then off %q %v", sc.Text, f.available)
 	}
+	f.duty = responder.Duty{}
 	// "1" with no alert at all is invalid, not an accept.
 	if sc := dial(t, s, "1"); sc.End || len(f.accepted) != 0 {
 		t.Fatalf("accept with no alert %q", sc.Text)
+	}
+}
+
+// F-43, F-31 (ADR-0070): the first screen says whether alerts reach the
+// responder, and switching on does not promise alerts that a lapsed check
+// keeps from them.
+func TestTheMenuSaysWhetherAlertsReachTheResponder(t *testing.T) {
+	until := time.Date(2026, 11, 13, 15, 0, 0, 0, time.UTC) // 18:00 in Uganda
+	for name, c := range map[string]struct {
+		duty responder.Duty
+		err  error
+		want string
+	}{
+		"on duty":        {responder.Duty{On: true, Until: until}, nil, "available until 18:00"},
+		"off duty":       {responder.Duty{}, nil, "You are off duty"},
+		"a check lapsed": {responder.Duty{On: true, Until: until, Paused: true}, nil, "No alerts reach you now"},
+		"not readable":   {responder.Duty{}, errors.New("db down"), "no active alert"},
+	} {
+		s := service(t, &fakeStore{id: uuid.NewV7(), known: true, duty: c.duty, dutyErr: c.err}, false)
+		if top := dial(t, s, ""); top.End || !strings.Contains(top.Text, c.want) || !strings.Contains(top.Text, "3 Availability") {
+			t.Errorf("%s: %q", name, top.Text)
+		}
+	}
+	on := dial(t, service(t, &fakeStore{id: uuid.NewV7(), known: true, duty: responder.Duty{Paused: true}}, false), "3*1")
+	if !on.End || !strings.Contains(on.Text, "available until 21:30") || !strings.Contains(on.Text, "No alerts reach you now") {
+		t.Errorf("switched on with a lapsed check: %q", on.Text)
+	}
+	// Refused for a lapsed certificate: the patient still needs someone, so
+	// "no longer needed" would be false.
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: pending(responder.RoleVHT), hasAlert: true, accept: dispatch.Ineligible}
+	if sc := dial(t, service(t, f, false), "1"); strings.Contains(sc.Text, "No longer needed") || !strings.Contains(sc.Text, "No alerts reach you now") {
+		t.Errorf("refused for a lapsed check: %q", sc.Text)
+	}
+}
+
+// F-42: a place that the caller described in their own words has no name on
+// the menu, and leaves no empty place in the sentence.
+func TestAnUnnamedPlaceLeavesNoGap(t *testing.T) {
+	a := pending(responder.RoleVHT)
+	a.Facts.Landmark = "other"
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true, accept: dispatch.Accepted}
+	_, g := repoConfig(t)
+	w, _ := g.Ward(a.Facts.Ward)
+	if sc := dial(t, service(t, f, false), "1"); !strings.Contains(sc.Text, "Go to "+w.Name.EN+".") {
+		t.Fatalf("accepted: %q", sc.Text)
 	}
 }
 

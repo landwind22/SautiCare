@@ -62,6 +62,34 @@ func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) (Appen
 	return i, err
 }
 
+const bridgeCallIncident = `-- name: BridgeCallIncident :many
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.bridge_calls b
+JOIN op.incidents i ON i.id = b.incident_id
+WHERE b.id = $1::uuid AND i.state <> 'closed'
+`
+
+// The incident of a bridge call, or its survivor: ivr-controller escalates a
+// call that an earlier leader left behind (op_ivr). None once it has closed.
+func (q *Queries) BridgeCallIncident(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, bridgeCallIncident, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var incident_id pgtype.UUID
+		if err := rows.Scan(&incident_id); err != nil {
+			return nil, err
+		}
+		items = append(items, incident_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimOutbox = `-- name: ClaimOutbox :many
 SELECT id, payload FROM op.claim_outbox($1::text, $2::int)
 `
@@ -849,13 +877,17 @@ func (q *Queries) MarkOutboxDelivered(ctx context.Context, ids []pgtype.UUID) (i
 const mostReportsFromOneNumber = `-- name: MostReportsFromOneNumber :one
 SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
     SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
-     WHERE s.started_at >= clock_timestamp() - $1::interval AND s.phone_mac IS NOT NULL
+      JOIN op.incidents i ON i.id = s.incident_id
+     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL
+       AND i.created_at >= now() - $1::interval
      GROUP BY s.phone_mac) n
 `
 
 // The most emergencies that one phone number has opened within the window. A
 // count only: intake-gw exports it, so that a person hears of a number that
-// keeps reporting. It is never blocked (nobody is turned away).
+// keeps reporting. It is never blocked (nobody is turned away). now(), not
+// clock_timestamp(): only a stable time can use the index. A report opened
+// earlier and taken up again does not count.
 func (q *Queries) MostReportsFromOneNumber(ctx context.Context, within pgtype.Interval) (int32, error) {
 	row := q.db.QueryRow(ctx, mostReportsFromOneNumber, within)
 	var reports int32
@@ -1179,6 +1211,18 @@ func (q *Queries) SaveUSSDStep(ctx context.Context, arg SaveUSSDStepParams) erro
 		arg.MatchedLandmark,
 	)
 	return err
+}
+
+const sessionCount = `-- name: SessionCount :one
+SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = $1::uuid
+`
+
+// How many sessions, on either channel, have worked on the incident.
+func (q *Queries) SessionCount(ctx context.Context, incidentID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, sessionCount, incidentID)
+	var sessions int32
+	err := row.Scan(&sessions)
+	return sessions, err
 }
 
 const setAvailability = `-- name: SetAvailability :one

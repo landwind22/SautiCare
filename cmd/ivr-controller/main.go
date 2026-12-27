@@ -107,10 +107,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if senv == "production" {
-		if err := cfg.ProductionReady(); err != nil {
+		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"),
+			env.Default("SAUTI_SOUNDS_DIR", "/var/lib/asterisk/sounds")); err != nil {
 			return err
 		}
-		if err := checkProductionVoice(env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml")); err != nil {
+		if err := cfg.ProductionReady(); err != nil {
 			return err
 		}
 		return errors.New("ivr-controller: production key provider (OpenBao) arrives in P0; refusing to start")
@@ -237,10 +238,9 @@ func run(log *slog.Logger) error {
 			// reach each other through Sauti's number; nothing is recorded.
 			if callerID != "" {
 				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store, Keys: ids,
-					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Log: log}); err != nil {
+					Opener: crypto.NewEnvelope(keys, rand.Reader), App: alertApp, Dial: dial, CallerID: callerID, Languages: cfg.Responder.Languages, Log: log}); err != nil {
 					return err
 				}
-				loops = append(loops, out.Bridge.AdoptLost)
 			} else {
 				log.Warn("SAUTI_ARI_CALLER_ID is not set: no masked bridge (the other party would see no Sauti number)")
 			}
@@ -276,7 +276,7 @@ func run(log *slog.Logger) error {
 				log.Warn("SAUTI_COORDINATOR_BACKUP_DIAL is not set: an unanswered escalation rings only the coordinator line")
 			}
 			if out.Coordinator, err = ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
-				CallerID: callerID, Lines: lines, Log: log, NoInput: noInput,
+				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: lines, Log: log, NoInput: noInput,
 				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}); err != nil {
 				return err
 			}
@@ -302,7 +302,7 @@ func run(log *slog.Logger) error {
 		go func() { leader <- pg.RunAsLeader(ctx, pool, alertCallsLeaderKey, 5*time.Second, placeCalls) }()
 		running = append(running, leader)
 	}
-	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports."), log)
+	go watchVersion(ctx, client, reg.Gauge("sauti_ivr_asterisk_unsupported", "1 when Asterisk is not a release that Sauti supports, or does not tell its version."), log)
 	log.Info("ivr-controller running", "env", senv, "config", cfg.Fingerprint, "protocol", cfg.ProtocolStatus,
 		"triage", built.Triage.LogicVersion(), "gazetteer", built.Gazetteer.Version)
 
@@ -331,7 +331,7 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 		OnEscalationLost: func() { lost.Add(1) },
 		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
 		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
-		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that reached the automatic questions."),
+		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
 		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
 		o.Offers = ivr.Offers(store, ids, log)
@@ -383,20 +383,28 @@ func exportVoice(reg *metrics.Registry, connected func() bool, out *outboundStat
 const (
 	versionEvery = time.Hour
 	versionRetry = time.Minute
+	versionTries = 5 // failed reads in a row before a person is told
 )
 
-// watchVersion warns while Asterisk is not a release that Sauti supports. It
-// never stops the voice line: an old Asterisk that answers calls is better
-// than none.
+// watchVersion warns while Asterisk is not a release that Sauti supports, or
+// does not tell its version. It never stops the voice line: an old Asterisk
+// that answers calls is better than none.
 func watchVersion(ctx context.Context, a interface {
 	Version(ctx context.Context) (string, error)
 }, unsupported *metrics.Gauge, log *slog.Logger) {
-	for {
+	for failed := 0; ; {
 		wait := versionEvery
 		v, err := a.Version(ctx)
+		if err == nil {
+			failed = 0
+		}
 		switch {
 		case err != nil:
 			wait = versionRetry
+			if failed++; failed == versionTries {
+				unsupported.Set(1)
+				log.Warn("Asterisk does not tell its version", "err", err)
+			}
 		case ari.Supported(v):
 			unsupported.Set(0)
 		default:
@@ -435,19 +443,39 @@ func outboundReady(st *outboundStatus) health.Check {
 // would be a one-shot attempt wasted — so the loops stop when it drops and
 // start again when it is back. The subscription ends with the term, and the
 // term returns only once it has (a later term in this process must not run
-// beside a websocket still closing).
+// beside a websocket still closing). Bridge calls that an earlier leader left
+// behind are found again each time the stream is connected (ADR-0068).
 func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outboundStatus, out ivr.Outbound,
 	loops ...func(context.Context) error) func(context.Context) error {
 	connected := st.connected
+	if out.Bridge != nil {
+		loops = append(loops, out.Bridge.AdoptLost)
+	}
 	return func(lctx context.Context) error {
 		st.leading.Store(true)
 		defer st.leading.Store(false)
+		// The next leader owns the bridge calls as soon as this term ends. The
+		// loops may take seconds more to stop, and no old timer may hang up on
+		// a caller meanwhile.
+		forgotten := make(chan struct{})
+		stopForget := context.AfterFunc(lctx, func() {
+			defer close(forgotten)
+			if out.Bridge != nil {
+				out.Bridge.Forget()
+			}
+		})
 		// On every exit from the term, once the subscription and the loops
 		// have stopped (defers run last-in first-out), the calls' timers
 		// stop: the next leader owns the calls' timing.
 		defer func() {
 			if out.Alerts != nil {
 				out.Alerts.DisarmAll()
+			}
+			if !stopForget() {
+				<-forgotten // or it could forget a call of this process's next term
+			}
+			if out.Bridge != nil {
+				out.Bridge.Forget()
 			}
 			if out.Desk != nil {
 				out.Desk.HangUpAll(context.WithoutCancel(lctx))
