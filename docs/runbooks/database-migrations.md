@@ -60,7 +60,7 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
    ```
 
    If the count is not 0, stop the release and treat those incidents as in item 6, by an approved correction under a deviation record.
-8. Lock timeout or deadlock: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits. Connect to the database that is being migrated, as a role with `pg_read_all_stats`. Do not use an explicit transaction for the two statements of this item: it would show the first answer again.
+8. Lock timeout or deadlock: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits. Connect to the database that is being migrated, as a role with `pg_read_all_stats`. In `psql`, set `\set AUTOCOMMIT on` and run the two statements of this item one at a time, outside a transaction: inside one, the second would see the sessions as they were at the first.
 
    ```sql
    SELECT m.pid AS waits, left(m.query, 80) AS for_this, a.pid, a.application_name, a.client_addr, a.state, a.xact_start
