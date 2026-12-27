@@ -222,7 +222,7 @@ func TestFreeTextLandmark(t *testing.T) {
 	if out.Answer != nil || out.Next == nil || out.Next.Kind != KindLandmarkText {
 		t.Fatalf("option 6: %+v", out)
 	}
-	for _, bad := range []string{"", "   ", strings.Repeat("a", 21), "Kawempe ŋ market"} {
+	for _, bad := range []string{"", "   ", strings.Repeat("a", 21), "Kawempe 市 market"} {
 		if o, _ := m.Answer(p, KindLandmarkText, bad, true); o.Answer != nil || !o.Invalid {
 			t.Errorf("free text %q accepted: %+v", bad, o)
 		}
@@ -230,6 +230,22 @@ func TestFreeTextLandmark(t *testing.T) {
 	out = answer(t, m, &p, KindLandmarkText, "Mkt*near taxi", true)
 	if out.Answer == nil || out.Answer.Value != incident.LandmarkOther || out.FreeText != "Mkt*near taxi" || !out.DispatchReady {
 		t.Fatalf("free text: %+v", out)
+	}
+}
+
+// F-41: Luganda's ŋ and a phone keyboard's curly apostrophe are not in the
+// basic SMS alphabet, so a place is kept in the spelling that is. The limit
+// counts what the caller typed.
+func TestLugandaEngIsAcceptedAsNgApostrophe(t *testing.T) {
+	m := newMachine(t)
+	p := fresh()
+	p.Language, p.Danger, p.Category, p.AgeBand, p.SpecificDanger, p.Ward, p.LastScreen = "lg", "no", "trauma", "age_18_59", "no", "w01", 6
+	for typed, kept := range map[string]string{"Eŋŋanda": "Eng'ng'anda", "Ŋŋoma’s": "Ng'ng'oma's",
+		strings.Repeat("ŋ", 20): strings.Repeat("ng'", 20)} {
+		if out := answer(t, m, &p, KindLandmarkText, typed, true); out.Answer == nil || out.FreeText != kept {
+			t.Errorf("%q: %+v", typed, out)
+		}
+		p.Landmark, p.LastScreen = "", 6
 	}
 }
 

@@ -319,18 +319,21 @@ func TestANewTermFindsTheBridgeCallsLeftBehind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lctx, end := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() {
-			done <- outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
-				&outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b})(lctx)
-		}()
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		end()
-		<-done
-		if len(a.moved) != 1 || <-a.moved != "in-1→sauti-ivr-fallback" {
-			t.Fatal("the caller nobody serves was not handed to a coordinator")
+		term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+			&outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b})
+		// The end of a term forgets its calls: a later term of the same process
+		// looks as a stranger does.
+		for range 2 {
+			lctx, end := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- term(lctx) }()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			end()
+			<-done
+			if len(a.moved) != 1 || <-a.moved != "in-1→sauti-ivr-fallback" {
+				t.Fatal("the caller nobody serves was not handed to a coordinator")
+			}
 		}
 	})
 }
@@ -422,7 +425,7 @@ func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
 		var logs syncBuffer
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
-		v := &versions{answers: []string{"", "22.9.0", "22.10.1"}}
+		v := &versions{answers: []string{"", "22.9.0", "22.10.1", "", "", "", "", ""}}
 		go func() {
 			defer close(done)
 			watchVersion(ctx, v, reg.Gauge("old", "x"), slog.New(slog.NewTextHandler(&logs, nil)))
@@ -437,6 +440,17 @@ func TestAnUnsupportedAsteriskIsReported(t *testing.T) {
 			if got, _ := reg.Value("old"); got != step.want || strings.Count(logs.String(), "22.9.0") != step.lines {
 				t.Fatalf("after %v: gauge %v, log %s", step.after, got, logs.String())
 			}
+		}
+		// It stops telling its version: a person hears of that too, once.
+		time.Sleep(versionEvery + (versionTries-2)*versionRetry)
+		synctest.Wait()
+		if got, _ := reg.Value("old"); got != 0 {
+			t.Fatalf("reported after %d failures", versionTries-1)
+		}
+		time.Sleep(versionRetry)
+		synctest.Wait()
+		if got, _ := reg.Value("old"); got != 1 || strings.Count(logs.String(), "does not tell its version") != 1 {
+			t.Fatalf("not reported after %d failures: gauge %v, log %s", versionTries, got, logs.String())
 		}
 		cancel()
 		<-done

@@ -62,11 +62,12 @@ func minimalFS() fstest.MapFS {
 	return fstest.MapFS{
 		"study.yaml":           {Data: []byte("study_window_active: false\n")},
 		"platform.yaml":        {Data: []byte("checkpoint_interval: 5m\noutbox_batch_size: 10\nrelay_poll_interval: 1s\n")},
+		"front-door.yaml":      {Data: []byte("ussd_code: \"*284*77#\"\nfree_number: 0800 100 200\n")},
 		"gated/protocol.yaml":  {Data: []byte("protocol_status: approved\nprotocol_version: \"2.0\"\n")},
 		"gated/intake.yaml":    {Data: []byte("resume_window: 10m\ndispatch_trigger_screen: 7\ndefault_screen_char_limit: 160\nscreen_char_limits: {}\nfuzzy_match_min_similarity: 0.45\nabandon_after: 120s\ndedup_window: 15m\ndedup_max_zone_distance: 1\n")},
 		"gated/dispatch.yaml":  {Data: []byte("mode: protocol\nring_step_metres: 500\nring_interval: 60s\nmax_radius_metres: 2500\ncascade_timeout: 90s\nred_parallel_count: 3\nforward_ack_timeout: 60s\nvoice_fallback_after: 20s\nranking_order: [zone_distance]\nranking_version: v1\nescalation: {backup_after_calls: 3}\n")},
 		"gated/flags.yaml":     {Data: []byte("android_app: false\ncaller_link: false\nspeech_assist: false\napp_api: false\n")},
-		"gated/screens.yaml":   {Data: []byte("internal_error: {en: \"Call 0800 100 200\", lg: \"Kuba 0800 100 200\"}\n")},
+		"gated/screens.yaml":   {Data: []byte("internal_error: {en: \"Call {number}\", lg: \"Kuba {number}\"}\n")},
 		"gated/triage.yaml":    {Data: []byte("rules_file: triage-rules/tool1.yaml\ntrusted_keys: {clinical-1: \"AAAA\"}\n")},
 		"gated/tool1.yaml":     {Data: []byte(approvedTool1)},
 		"gated/sms.yaml":       {Data: []byte(approvedSMS)},
@@ -135,7 +136,7 @@ func TestProductionReadyFailsWhilePending(t *testing.T) {
 		t.Fatalf("approved, fully translated bundle not ready: %v", err)
 	}
 	fs := minimalFS()
-	fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {en: \"Call 0800-XXX-XXX\", lg: \"PENDING-TRANSLATION\"}\n")}
+	fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {en: \"Call XXX\", lg: \"PENDING-TRANSLATION\"}\n")}
 	pending, _ := Load(fs)
 	if err := pending.ProductionReady(); !errors.Is(err, ErrNotProductionReady) {
 		t.Fatalf("placeholder copy accepted for production: %v", err)
@@ -146,7 +147,7 @@ func TestProductionReadyFailsWhilePending(t *testing.T) {
 // whose request fails would get an empty END screen and no voice line.
 func TestProductionReadyRequiresEnglishErrorScreen(t *testing.T) {
 	fs := minimalFS()
-	fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {lg: \"Kuba 0800 100 200\"}\n")}
+	fs["gated/screens.yaml"] = &fstest.MapFile{Data: []byte("internal_error: {lg: \"Kuba {number}\"}\n")}
 	b, err := Load(fs)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +294,8 @@ func TestLoadReadsDedupParameters(t *testing.T) {
 	if err != nil || b.Intake.DedupWindow.Duration != 15*time.Minute || b.Intake.DedupMaxZoneDistance != 1 {
 		t.Fatalf("dedup = %v / %d, %v", b.Intake.DedupWindow, b.Intake.DedupMaxZoneDistance, err)
 	}
-	for _, bad := range []string{"dedup_window: 0s\ndedup_max_zone_distance: 1\n", "dedup_window: 15m\ndedup_max_zone_distance: -1\n"} {
+	for _, bad := range []string{"dedup_window: 0s\ndedup_max_zone_distance: 1\n", "dedup_window: 15m\ndedup_max_zone_distance: -1\n",
+		"dedup_window: 15m\ndedup_max_zone_distance: 6\n"} {
 		fs := minimalFS()
 		fs["gated/intake.yaml"] = &fstest.MapFile{Data: []byte("resume_window: 10m\ndispatch_trigger_screen: 7\ndefault_screen_char_limit: 160\nscreen_char_limits: {}\nfuzzy_match_min_similarity: 0.45\nabandon_after: 120s\n" + bad)}
 		if _, err := Load(fs); err == nil {

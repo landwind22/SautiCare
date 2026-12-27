@@ -130,9 +130,21 @@ func TestResponderMenuReads(t *testing.T) {
 	if _, ok, _ := r.intake.MenuAlert(ctx, key(5), other2); ok {
 		t.Fatal("a pin read by another responder")
 	}
-	until, on, err := r.intake.AvailableUntil(ctx, vht)
-	if err != nil || !on || time.Until(until) < 7*time.Hour {
-		t.Fatalf("availability %v %v %v", until, on, err)
+	if d, err := r.intake.Duty(ctx, vht); err != nil || !d.On || d.Paused || time.Until(d.Until) < 7*time.Hour {
+		t.Fatalf("on duty: %+v %v", d, err)
+	}
+	// Insurance lapsed: still on duty, but no alert reaches them (F-31).
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.responders SET insured_until = now() - interval '1 day' WHERE id = $1", vht); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.intake.Duty(ctx, vht); err != nil || !d.On || !d.Paused {
+		t.Fatalf("on duty with lapsed insurance: %+v %v", d, err)
+	}
+	if _, err := r.intake.SetAvailability(ctx, vht, false, "ussd"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.intake.Duty(ctx, vht); err != nil || d.On {
+		t.Fatalf("off duty: %+v %v", d, err)
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -84,6 +85,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Everyone dials the same code (ADR-0067): a registered responder gets
+	// their menu, everyone else the emergency questions.
+	codes := env.List("SAUTI_USSD_SERVICE_CODES")
+	if err := servesNamedCode(codes, cfg.FrontDoor.USSDCode); err != nil {
+		return err
+	}
 	if senv == "production" {
 		if err := cfg.ProductionReady(); err != nil {
 			return err
@@ -128,8 +135,6 @@ func run(log *slog.Logger) error {
 	svc := built.Service
 	// The error screen comes before the caller's language is known.
 	errorText := cfg.Screens.InternalError["en"]
-	// Everyone dials the same code (ADR-0067): a registered responder gets
-	// their menu, everyone else the emergency questions.
 	menu, err := respond.New(respond.Config{Store: store, Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
 		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: built.Gazetteer, AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended,
 		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2,
@@ -140,12 +145,13 @@ func run(log *slog.Logger) error {
 	reg := metrics.NewRegistry()
 	pg.ExportPool(reg, pool)
 	ussd, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{
-		Provider: "at", PathToken: token, ServiceCodes: env.List("SAUTI_USSD_SERVICE_CODES"),
-		ErrorText: errorText,
-		Requests:  reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received, including transport rejections."),
-		Fallbacks: reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
-		Rejected:  reg.Counter("sauti_ussd_rejected_total", "USSD callbacks refused before intake (wrong token, service code, media type or size): the caller got no answer."),
-		Duration:  reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
+		Provider: "at", PathToken: token, ServiceCodes: codes,
+		ErrorText:  errorText,
+		Requests:   reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received with the right path token."),
+		Fallbacks:  reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
+		Rejected:   reg.Counter("sauti_ussd_rejected_total", "USSD callbacks refused before intake (wrong service code, media type or size): the caller got no answer."),
+		Duration:   reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
+		WrongToken: reg.Counter("sauti_ussd_wrong_token_total", "Requests to the USSD route without its token: a stranger's, or the network's with an old callback URL."),
 	}, wiring.FrontDoor{Report: svc, Responder: menu, Log: log,
 		Failures: reg.Counter("sauti_ussd_menu_failures_total", "USSD callbacks whose number could not be looked up, or whose responder got no menu.")}, log)
 	if err != nil {
@@ -192,7 +198,8 @@ func run(log *slog.Logger) error {
 		},
 		onErr: func(err error) { log.Error("escalation gauges not updated", "err", err) },
 		reports: reportGauge{store: store, log: log,
-			most: reg.Gauge("sauti_reports_from_one_number", "The most emergencies one phone number has opened in the last hour (0 on a standby).")},
+			most:   reg.Gauge("sauti_reports_from_one_number", "The most emergencies one phone number has opened in the last hour (0 on a standby, and while it cannot be read)."),
+			unread: reg.Gauge("sauti_reports_from_one_number_unread", "1 while the reports per phone number cannot be read.")},
 	}
 	go func() {
 		_ = pg.RunAsLeader(ctx, pool, sweeperLeaderKey, 5*time.Second, func(lctx context.Context) error { return leaderTerm(lctx, lt) })
@@ -233,23 +240,28 @@ type reportCounter interface {
 // reportGauge exports the most emergencies one number has opened in an hour.
 // Its read is apart from the dead-man signal's: neither makes the other stale.
 type reportGauge struct {
-	store reportCounter
-	most  *metrics.Gauge
-	log   *slog.Logger
+	store  reportCounter
+	most   *metrics.Gauge
+	unread *metrics.Gauge // 1 while the last read failed: 0 reports then says nothing
+	log    *slog.Logger
 }
 
 // run reads the count at once and then every interval until the term ends.
 func (g reportGauge) run(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	defer g.most.Set(0)
+	defer func() { g.most.Set(0); g.unread.Set(0) }()
 	for {
 		rctx, cancel := context.WithTimeout(ctx, gaugeReadTimeout)
 		n, err := g.store.MostReportsFromOneNumber(rctx, time.Hour)
 		cancel()
-		if err == nil {
+		switch {
+		case err == nil:
 			g.most.Set(float64(n))
-		} else if ctx.Err() == nil {
+			g.unread.Set(0)
+		case ctx.Err() == nil:
+			g.most.Set(0)
+			g.unread.Set(1)
 			g.log.Error("reports per number not read", "err", err)
 		}
 		select {
@@ -349,4 +361,13 @@ func (d deliveryReports) RecordDeliveryReport(ctx context.Context, r africastalk
 		return africastalking.ErrUnknownMessage
 	}
 	return err
+}
+
+// servesNamedCode refuses to start when the texts tell people to dial a code
+// that this process would turn away (F-34).
+func servesNamedCode(codes []string, named string) error {
+	if !slices.Contains(codes, named) {
+		return fmt.Errorf("intake-gw: config/front-door.yaml tells people to dial %s, and SAUTI_USSD_SERVICE_CODES does not serve it", named)
+	}
+	return nil
 }

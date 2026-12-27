@@ -4,7 +4,7 @@
 |---|---|
 | Owner | technical operator on call |
 | Severity | SEV-1 when coordinator calls fail (escalations do not reach a person by voice); SEV-2 otherwise |
-| Alert / trigger | `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
+| Alert / trigger | the page `SautiOutboundCallsDown`; `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
 | Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
@@ -21,6 +21,7 @@ ivr-controller places three kinds of outbound call on the `sauti-alerts` Stasis 
 One leader (advisory lock 7347005) places the calls and alone holds the `sauti-alerts` application's websocket. Asterisk gives an application one websocket, and a newer connection takes it over. A failover therefore moves both; a call answered on the old leader during the switch loses its keys and is rung again by its next rung. Once the old leader loses the lock, its alert-call timers do nothing and their requests in flight are aborted; a request Asterisk had already received cannot be withdrawn. An alert call's final hang-up that Asterisk refuses is tried again every 5 s for up to 2 minutes (`alert call hang-up refused; retrying`), then given up (`alert call hang-up refused; giving up`, with the alert ID): the call then ends when the responder hangs up.
 
 ## Triggers and detection
+- `SautiOutboundCallsDown`: for 2 minutes no ivr-controller could place calls: `sauti_ivr_outbound_ready` was 0 everywhere, or missing. (It is 1 on the leader whose event stream is connected.) Nobody is rung: no coordinator, no responder, no health centre. A normal change of leader takes seconds. It also fires where neither `SAUTI_ARI_DIAL` nor `SAUTI_COORDINATOR_DIAL` is set.
 - As `op_readonly`: `SELECT status, count(*), count(answered_at) AS answered FROM op.alert_attempts WHERE channel = 'voice' AND claimed_at > now() - interval '30 minutes' GROUP BY 1;`. `sent` says only that the call was placed; `answered` counts the calls that somebody picked up. Many `sent` and none answered: check with a test call that a phone really rings. For health centres: `SELECT status, count(*) FROM op.forward_attempts WHERE channel = 'voice' AND claimed_at > now() - interval '30 minutes' GROUP BY 1;`.
 - Unacknowledged escalations: `SELECT incident_id, calls, last_call_at FROM op.coordinator_calls WHERE calls > 3 ORDER BY last_call_at;`.
 - Startup warnings "SAUTI_ARI_DIAL is not set" (no voice alerts or forwarding calls) or "SAUTI_COORDINATOR_DIAL is not set" (no coordinator calls). Each works without the other.

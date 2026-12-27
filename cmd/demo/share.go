@@ -605,7 +605,7 @@ func (m *menuSession) root(ctx context.Context) (sim.Screen, error) {
 		return sim.Screen{}, err
 	}
 	if !ok {
-		return end("PENDING-RESPONDER Sauti: you have no open incident. Accept an alert on " + sautiCode + " first."), nil
+		return end("PENDING-RESPONDER Sauti: you have no open incident. Accept an alert on " + m.st.code + " first."), nil
 	}
 	m.inc = inc
 	head := fmt.Sprintf("PENDING-RESPONDER My incident %s\n%s", inc.Reference, placeOf(inc))

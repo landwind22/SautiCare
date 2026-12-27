@@ -37,7 +37,8 @@ type FakeARI struct {
 	emitMu     sync.Mutex // orders writes to the event streams
 	requests   []string
 	plays      map[string][][]string
-	hungUp     map[string]bool
+	hungUp     map[string]bool // by Sauti
+	ended      map[string]bool // by either end
 	continued  map[string]string
 	conns      []*websocket.Conn
 	connected  chan struct{}
@@ -57,7 +58,7 @@ type FakeARI struct {
 
 // NewFakeARI starts the fake.
 func NewFakeARI(user, pass string) *FakeARI {
-	f := &FakeARI{user: user, pass: pass, plays: map[string][][]string{}, hungUp: map[string]bool{}, continued: map[string]string{},
+	f := &FakeARI{user: user, pass: pass, plays: map[string][][]string{}, hungUp: map[string]bool{}, ended: map[string]bool{}, continued: map[string]string{},
 		connected: make(chan struct{}, 16), active: map[string]string{}, announced: map[string]bool{}, queued: map[string][]string{}, playbackCh: map[string]string{},
 		bridges: map[string][]string{}, bridgeQ: map[string]url.Values{}, destroyed: map[string]bool{}, callerIDs: map[string]string{}, refs: map[string]string{}, live: map[string]bool{}, apps: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -273,7 +274,7 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 		list := []bridge{}
 		for id, channels := range f.bridges {
 			if !f.destroyed[id] {
-				list = append(list, bridge{id, slices.DeleteFunc(slices.Clone(channels), func(ch string) bool { return f.hungUp[ch] })})
+				list = append(list, bridge{id, slices.DeleteFunc(slices.Clone(channels), func(ch string) bool { return f.ended[ch] })})
 			}
 		}
 		f.mu.Unlock()
@@ -308,7 +309,7 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete && len(parts) == 3 && parts[1] == "channels":
 		f.mu.Lock()
-		f.hungUp[parts[2]] = true
+		f.hungUp[parts[2]], f.ended[parts[2]] = true, true
 		delete(f.live, parts[2])
 		for pb, ch := range f.playbackCh {
 			if ch == parts[2] {
@@ -379,6 +380,9 @@ func (f *FakeARI) Press(channelID, digits string) {
 // StasisEnd goes to the streams connected now (none: the event is lost).
 func (f *FakeARI) Hangup(channelID string) {
 	f.setLive(channelID, false)
+	f.mu.Lock()
+	f.ended[channelID] = true
+	f.mu.Unlock()
 	f.Emit(event{"type": "StasisEnd", "channel": map[string]any{"id": channelID}})
 }
 

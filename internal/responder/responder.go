@@ -53,6 +53,13 @@ type Period struct{ From, Until time.Time }
 // Contains reports whether t is inside the period.
 func (p Period) Contains(t time.Time) bool { return !t.Before(p.From) && t.Before(p.Until) }
 
+// Duty is what a responder's menu says about their own availability.
+type Duty struct {
+	On     bool
+	Until  time.Time // zero when off
+	Paused bool      // on, but a lapsed check keeps every alert from them
+}
+
 // Cadre affiliations aligned with MoH EMS and Community Health programmes
 // (ADR-0047). Pilot dispatch still searches only RoleVHT and RoleTransporter.
 const (

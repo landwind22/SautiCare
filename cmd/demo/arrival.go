@@ -278,8 +278,9 @@ type pressed struct {
 	coord    bool // a coordinator has, or now gets, an unaccepted role
 }
 
-// pressFor decides what the caller's "no" calls for on an incident.
-func pressFor(inc boardIncident, phones []phone) pressed {
+// pressFor decides what the caller's "no" calls for on an incident. code is
+// what a responder dials.
+func pressFor(inc boardIncident, phones []phone, code string) pressed {
 	byLabel := map[string]phone{}
 	for _, p := range phones {
 		byLabel[p.Label] = p
@@ -309,7 +310,7 @@ func pressFor(inc boardIncident, phones []phone) pressed {
 			}
 			asked++
 			if p := byLabel[a.Responder]; p.e164 != "" {
-				out.sms = append(out.sms, outgoing{to: p.e164, text: fmt.Sprintf("PENDING-SMS Sauti %s: the caller is still waiting and nobody has taken this. Dial %s to accept.", inc.Reference, sautiCode)})
+				out.sms = append(out.sms, outgoing{to: p.e164, text: fmt.Sprintf("PENDING-SMS Sauti %s: the caller is still waiting and nobody has taken this. Dial %s to accept.", inc.Reference, code)})
 				out.did = append(out.did, "reminded "+a.Responder)
 			}
 		}
@@ -389,7 +390,7 @@ func (a *app) answerArrival(ctx context.Context, st *stack, incidentID, phone st
 			inc = x
 		}
 	}
-	p := pressFor(inc, st.phones)
+	p := pressFor(inc, st.phones, st.code)
 	for _, m := range p.sms {
 		st.sink.add(m.to, m.text)
 	}

@@ -207,8 +207,10 @@ FROM op.responder_menu_alert(sqlc.arg(session_key)::bytea, sqlc.arg(responder_id
 -- name: AlertWaits :one
 SELECT op.responder_alert_waits(sqlc.arg(responder_id)::uuid)::boolean AS waits;
 
--- name: AvailableUntil :many
-SELECT upper(period)::timestamptz AS until FROM op.availability
+-- Until when a responder is on duty, and whether their alerts are paused all
+-- the same, because their certificate, insurance or kit check has lapsed.
+-- name: Duty :many
+SELECT upper(period)::timestamptz AS until, (NOT op.responder_eligible_now(responder_id))::boolean AS paused FROM op.availability
 WHERE responder_id = sqlc.arg(responder_id)::uuid AND period @> clock_timestamp();
 
 -- A responder's alerts, newest first (scenario 10: decline reasons shown).

@@ -10,11 +10,12 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_CONFIG_DIR` | intake-gw, outbox-relay, dispatch-worker | path to `config/` | `config` |
 | `SAUTI_DEVKEYS_DIR` | intake-gw, outbox-relay, dispatch-worker | development key directory (`sautictl dev-keygen`) | `.devkeys` |
 | `SAUTI_OP_DSN` | intake-gw (`op_intake`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`) | operational store DSN, least-privileged role | — (required) |
-| `SAUTI_DSN` | sautictl escalations | the `op_readonly` DSN when `--dsn` is not given | — |
+| `SAUTI_DSN` | sautictl | the DSN of any command when `--dsn` is not given. Keep the password in the file that `PGPASSFILE` names ([cli-sautictl.md](cli-sautictl.md)) | — |
 | `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`) | audit store DSN | — (required) |
 | `SAUTI_HTTP_ADDR` | intake-gw / outbox-relay / console-api | callback listener / health and metrics listener / console API and optional SPA | `:8080` / `127.0.0.1:9101` / `127.0.0.1:8081` |
 | `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker | health and metrics listener | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` |
-| `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI; loopback only | `http://127.0.0.1:8088` |
+| `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI. Plain `http` only on loopback; another host needs `https` | `http://127.0.0.1:8088` |
+| `SAUTI_SOUNDS_DIR` | ivr-controller | Asterisk's sounds directory. Production does not start unless it holds a file for every prompt of the catalogue | `/var/lib/asterisk/sounds` |
 | `SAUTI_ARI_USER` | ivr-controller | ARI user | `sauti` |
 | `SAUTI_ARI_PASSWORD` | ivr-controller | ARI password (secret: OpenBao in production) | required |
 | `SAUTI_ARI_APP` | ivr-controller | Stasis application the dialplan hands calls to; after a restart or a reconnect, calls left in it with no worker are handed to a coordinator | `sauti-ivr` |
@@ -29,10 +30,10 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_AT_PATH_TOKEN` | intake-gw | secret callback path token, ≥ 24 characters | — (required) |
 | `SAUTI_AT_DELIVERY_TOKEN` | intake-gw | secret path token of the SMS delivery-report callback (`/v1/sms/delivery/at/<token>`), ≥ 24 characters; unset: not served | — |
 | `SAUTI_AT_API_KEY` | dispatch-worker | Africa's Talking API key (secret: OpenBao in production); unset: simulated delivery, development and tests only | — |
-| `SAUTI_AT_USERNAME` | dispatch-worker | Africa's Talking application username | `sandbox` |
-| `SAUTI_AT_SMS_URL` | dispatch-worker | messaging base URL (the egress allowlist holds exactly its host) | `https://api.sandbox.africastalking.com` |
-| `SAUTI_AT_SENDER_ID` | dispatch-worker | optional alphanumeric sender ID (≤ 11) | — |
-| `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes. Each serves callers and responders ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `SAUTI_USSD_RESPONDER_CODES` is gone: intake-gw refuses to start while it is set | — (required) |
+| `SAUTI_AT_USERNAME` | dispatch-worker | Africa's Talking application username. Outside production only `sandbox` is accepted, except with a loopback URL; production refuses it | `sandbox` |
+| `SAUTI_AT_SMS_URL` | dispatch-worker | messaging base URL (the egress allowlist holds exactly its host). `https`, or loopback. Outside production only the sandbox or loopback is accepted; production refuses both | `https://api.sandbox.africastalking.com` |
+| `SAUTI_AT_SENDER_ID` | dispatch-worker | alphanumeric sender ID (≤ 11); production requires it | — |
+| `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes. They must include the `ussd_code` of `config/front-door.yaml`, or intake-gw does not start. Each serves callers and responders ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `SAUTI_USSD_RESPONDER_CODES` is gone: intake-gw refuses to start while it is set | — (required) |
 | `SAUTI_RULES_ROOT` | intake-gw | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
 | `SAUTI_WITNESS_DIR` | outbox-relay | write-once checkpoint witness directory | `var/witness` |
 | `SAUTI_ORIGIN` | outbox-relay | ledger origin name in checkpoints | `sauti-dispatch` |
@@ -51,7 +52,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_TRUSTED_PROXY_CIDRS` | console-api | comma-separated CIDR/IP list of reverse proxies trusted to supply `X-Forwarded-For` and `X-Forwarded-Proto` | — |
 | `SAUTI_SESSION_IDLE_TIMEOUT` | console-api | sliding idle timeout for coordinator sessions (Go duration; passive `WatchBoard` checks and calls marked `Sauti-Unattended` do not extend it) | `30m` |
 | `SAUTI_STEP_UP_MAX_AGE` | console-api | RFC 9470 max `auth_time` age for `RevealCallerPhone` and `SuspendDispatch` (Go duration; `0` disables in dev/test) | `15m` |
-| `SAUTI_OIDC_ISSUER` | console-api | OIDC issuer URL (`https://` required in production; loopback and `.local` lab hosts refused) | — |
+| `SAUTI_OIDC_ISSUER` | console-api | OIDC issuer URL. Plain `http` is refused at start, except to the same machine outside production. Production also refuses loopback and `.local` hosts | — |
 | `SAUTI_OIDC_CLIENT_ID` | console-api | OIDC client identifier | — |
 | `SAUTI_OIDC_CLIENT_SECRET` | console-api | OIDC confidential client secret (required in production; OpenBao in production) | — |
 | `SAUTI_OIDC_REDIRECT_URI` | console-api | OIDC callback URL; production requires exact HTTPS `/auth/callback` on a non-lab host. Lab examples use `http://127.0.0.1:7861/auth/callback` (not 8081/8082) | — |

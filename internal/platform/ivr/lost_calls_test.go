@@ -11,6 +11,7 @@ import (
 
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/responder"
@@ -72,6 +73,202 @@ func TestAReconnectionLeavesTheCallsBeingServed(t *testing.T) {
 	if err := b.Adopt(context.Background()); err != nil || len(a.continued) != 0 {
 		t.Fatalf("a call being served was handed over: %v %v", a.continued, err)
 	}
+}
+
+// The database fails over while the other party's phone rings: another process
+// leads, and puts the caller through to a coordinator. The old leader's process
+// lives on, and its timers must not hang up on them.
+func TestAnOldLeaderNeverHangsUpACallTheNextOneServes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resp := uuid.NewV7()
+		st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+		old, a, _ := bridgeRig(t, st, 30*time.Second)
+		dialIn(old, "in-1", responderNum)
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		next, err := NewBridge(old.c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old.Forget()
+		if err := next.Adopt(t.Context()); err != nil || !slices.Equal(a.moved(), []string{"in-1→sauti-ivr-fallback"}) {
+			t.Fatalf("adopted %v, %v", a.moved(), err)
+		}
+		a.mu.Lock()
+		a.gone = map[string]bool{"in-1": true}
+		a.mu.Unlock()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if a.wasHungUp("in-1") {
+			t.Fatal("the old leader hung up a person who is with a coordinator")
+		}
+	})
+}
+
+// A closing prompt refused because the channel has left the application is no
+// reason to hang up: somebody else has the caller.
+func TestAClosingPromptNeverHangsUpACallThatHasLeft(t *testing.T) {
+	a := newBridgeARI()
+	a.gone = map[string]bool{"in-1": true}
+	if pb := endAfter(t.Context(), a, "in-1", "pb", []string{"x"}); pb != "" || len(a.hungUp) != 0 {
+		t.Fatalf("playback %q, hung up %v", pb, a.hungUp)
+	}
+}
+
+// Asterisk does not take the hand-over. It is tried again, because the answer
+// may have been lost and the caller be with a coordinator already. Then the
+// caller is hung up, to dial again, and their incident is escalated.
+func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		heal           func(a *bridgeARI)
+		handed, hungUp bool
+	}{
+		"Asterisk answers again":            {func(a *bridgeARI) { a.deaf = false }, true, false},
+		"the hand-over had worked":          {func(a *bridgeARI) { a.deaf, a.gone = false, map[string]bool{"in-1": true} }, false, false},
+		"it never works":                    {func(*bridgeARI) {}, false, true},
+		"nor does the hang-up, for a while": {func(a *bridgeARI) { a.down = true }, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				id, inc := uuid.NewV7(), uuid.NewV7()
+				st := &bridgeStore{placed: map[uuid.UUID]uuid.UUID{id: inc}}
+				b, a, _ := bridgeRig(t, st, 30*time.Second)
+				set := func(f func(a *bridgeARI)) {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					f(a)
+				}
+				a.deaf = true
+				a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+				a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1"}}
+				if err := b.Adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if a.wasHungUp("in-1") {
+					t.Fatal("hung up after one try")
+				}
+				set(c.heal)
+				time.Sleep(time.Minute)
+				set(func(a *bridgeARI) { a.down, a.deaf = false, false })
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if got := a.moved(); slices.Equal(got, []string{"in-1→sauti-ivr-fallback"}) != c.handed || len(got) > 1 || a.wasHungUp("in-1") != c.hungUp {
+					t.Fatalf("handed over %v, hung up %v", got, a.hungUp)
+				}
+				if want := inc.String() + " " + incident.ReasonBridgeUnanswered + " bridge:in-1"; !slices.Contains(st.escalated, want) {
+					t.Fatalf("escalated %v, want %s", st.escalated, want)
+				}
+			})
+		})
+	}
+}
+
+// A call of this process that Asterisk never hands over: its incident is known
+// from the start.
+func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inc := target("1234567894", responder.RoleVHT)
+		st := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {inc}}}
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		a.deaf, a.failDial = true, true
+		dialIn(b, "in-1", callerNum)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if want := inc.IncidentID.String() + " " + incident.ReasonBridgeUnanswered + " bridge:in-1"; !slices.Equal(st.escalated, []string{want}) || !a.wasHungUp("in-1") {
+			t.Fatalf("escalated %v, hung up %v", st.escalated, a.hungUp)
+		}
+	})
+}
+
+// A channel that ends while Asterisk is being asked what is there sends its
+// only event before the answer is used.
+func TestAChannelThatEndsDuringTheAdoptionIsNotThere(t *testing.T) {
+	b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+	id := uuid.NewV7()
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true},
+		{ID: "leg-1", App: "sauti-alerts", Arg: "bridge-leg", For: id.String(), Up: true}}
+	a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1", "leg-1"}}
+	a.onList = func() {
+		b.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "leg-1"})
+	}
+	if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.continued, []string{"in-1→sauti-ivr-fallback"}) || len(a.hungUp) != 0 {
+		t.Fatalf("handed over %v, hung up %v (%v)", a.continued, a.hungUp, err)
+	}
+}
+
+// The log takes no "connected" end without an answer, which the last leader may
+// not have recorded, or the database not have taken.
+func TestTheAnswerIsLoggedBeforeTheEnd(t *testing.T) {
+	for _, failures := range []int{0, 1} {
+		st := &bridgeStore{failAnswers: failures}
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		id := uuid.NewV7()
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1", "leg-1"}}
+		if err := b.Adopt(t.Context()); err != nil || st.answered != 1-failures {
+			t.Fatalf("%d answers logged at the adoption (%v)", st.answered, err)
+		}
+		b.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "leg-1"})
+		if st.answered != 1 || st.finished[id] != dispatch.BridgeConnected {
+			t.Fatalf("after %d failures: %d answers, ended %q", failures, st.answered, st.finished[id])
+		}
+	}
+}
+
+// The other party answers while nobody listens to the events. They hear
+// silence: they are joined to a caller whom this process still serves, and else
+// hung up, whether or not the caller is still there.
+func TestAnAnswerThatNobodyHeardIsFound(t *testing.T) {
+	leg := func(id uuid.UUID) ari.Channel {
+		return ari.Channel{ID: "leg-1", App: "sauti-alerts", Arg: "bridge-leg", For: id.String(), Up: true}
+	}
+	t.Run("the caller waits, and nobody serves the call", func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		id := uuid.NewV7()
+		a.channels = []ari.Channel{leg(id), {ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+		a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1"}}
+		if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.moved(), []string{"in-1→sauti-ivr-fallback"}) || !slices.Equal(a.hungUp, []string{"leg-1"}) {
+			t.Fatalf("handed over %v, hung up %v (%v)", a.moved(), a.hungUp, err)
+		}
+	})
+	t.Run("the caller has gone", func(t *testing.T) {
+		st := &bridgeStore{}
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		id := uuid.NewV7()
+		a.channels = []ari.Channel{leg(id)}
+		a.bridged = map[string][]string{bridgePrefix + id.String(): {"leg-1"}}
+		if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.hungUp, []string{"leg-1"}) ||
+			!slices.Equal(a.destroyed, []string{bridgePrefix + id.String()}) || st.finished[id] != dispatch.BridgeFailed {
+			t.Fatalf("hung up %v, destroyed %v, logged %v (%v)", a.hungUp, a.destroyed, st.finished, err)
+		}
+	})
+	t.Run("this process still serves the call", func(t *testing.T) {
+		resp := uuid.NewV7()
+		b, a, _ := bridgeRig(t, &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+			byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}, 30*time.Second)
+		dialIn(b, "in-1", responderNum)
+		id, err := uuid.Parse(a.args[0][1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ringing := leg(id)
+		ringing.Up = false
+		a.channels = []ari.Channel{ringing}
+		if err := b.Adopt(t.Context()); err != nil || len(a.bridged[bridgePrefix+id.String()]) != 1 || len(a.hungUp) != 0 {
+			t.Fatalf("while it rings: bridge %v, hung up %v (%v)", a.bridged, a.hungUp, err)
+		}
+		a.channels = []ari.Channel{leg(id)}
+		if err := b.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// Its event comes after all: the call goes on as it is.
+		b.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "leg-1", Args: []string{"bridge-leg", id.String()}})
+		if got := a.bridged[bridgePrefix+id.String()]; !slices.Equal(got, []string{"in-1", "leg-1"}) || len(a.hungUp) != 0 || len(a.moved()) != 0 {
+			t.Fatalf("bridge %v, hung up %v, handed over %v", got, a.hungUp, a.moved())
+		}
+	})
 }
 
 // While Asterisk cannot say who is talking, nobody is moved; the leader asks

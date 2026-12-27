@@ -7,13 +7,45 @@ package egress
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 // ErrDenied reports a request to a host outside the allowlist.
 var ErrDenied = errors.New("egress: host not in allowlist")
+
+// BaseURL parses the base URL of a service that Sauti sends credentials or
+// numbers to. Plain http is refused except to this machine: the network
+// between would read them (F-64, F-65).
+func BaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("egress: the base URL must be https://host[:port]")
+	}
+	if err := inClear(u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// ErrInClear reports a request that a network could read.
+var ErrInClear = errors.New("egress: refusing plain http to another machine")
+
+func inClear(u *url.URL) error {
+	if u.Scheme != "https" && !Loopback(u) {
+		return fmt.Errorf("%w: %s", ErrInClear, u.Hostname())
+	}
+	return nil
+}
+
+// Loopback reports whether u is on this machine.
+func Loopback(u *url.URL) bool {
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+}
 
 type guard struct {
 	allow map[string]bool
@@ -24,6 +56,11 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := strings.ToLower(req.URL.Hostname())
 	if !g.allow[host] {
 		return nil, fmt.Errorf("%w: %s", ErrDenied, host)
+	}
+	// On every hop: a redirect from https to http would send the key and the
+	// number again, in clear.
+	if err := inClear(req.URL); err != nil {
+		return nil, err
 	}
 	return g.next.RoundTrip(req)
 }

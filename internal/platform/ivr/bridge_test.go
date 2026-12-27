@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,8 +42,11 @@ type bridgeARI struct {
 	stopped   []string // playbacks stopped (a prompt cut by a key)
 	failPlay  string   // a sound whose playback Asterisk refuses
 	channels  []ari.Channel
-	failLists int // how many requests for the live bridges fail first
-	gone      map[string]bool
+	failLists int             // how many requests for the live bridges fail first
+	gone      map[string]bool // left the application: only a hang-up still works
+	down      bool            // Asterisk answers no hand-over and no hang-up
+	deaf      bool            // Asterisk answers no hand-over
+	onList    func()          // what happens once the live bridges have been read
 }
 
 // moved lists the calls handed to a dialplan context so far.
@@ -67,12 +69,22 @@ func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
 		a.failLists--
 		return nil, errors.New("ari: no answer")
 	}
-	return maps.Clone(a.bridged), nil
+	out := map[string][]string{}
+	for id, members := range a.bridged {
+		out[id] = slices.Clone(members)
+	}
+	if a.onList != nil {
+		a.onList()
+	}
+	return out, nil
 }
 
 func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.down || a.deaf {
+		return context.DeadlineExceeded
+	}
 	if a.gone[ch] {
 		return ari.ErrNotInStasis
 	}
@@ -112,6 +124,9 @@ func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) erro
 	if a.failPlay != "" && slices.Contains(sounds, a.failPlay) {
 		return errors.New("ari: playback refused")
 	}
+	if a.gone[ch] {
+		return ari.ErrNotInStasis
+	}
 	a.plays[ch] = append(a.plays[ch], sounds)
 	a.pbs[ch] = append(a.pbs[ch], pb)
 	return nil
@@ -126,6 +141,9 @@ func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 func (a *bridgeARI) Hangup(_ context.Context, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.down {
+		return context.DeadlineExceeded
+	}
 	a.hungUp = append(a.hungUp, ch)
 	return nil
 }
@@ -230,6 +248,8 @@ type bridgeStore struct {
 	phones      map[uuid.UUID]string               // responder → number (default responderNum)
 	begun       []string                           // initiated_by
 	answered    int
+	failAnswers int                     // how many records of an answer fail first
+	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
 	finished    map[uuid.UUID]string
 	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
 	alertWaits  bool                 // the responder's menu can answer an alert
@@ -298,8 +318,18 @@ func (s *bridgeStore) BeginBridgeCall(_ context.Context, _ uuid.UUID, by string)
 func (s *bridgeStore) BridgeCallAnswered(context.Context, uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failAnswers > 0 {
+		s.failAnswers--
+		return errors.New("db down")
+	}
 	s.answered++
 	return nil
+}
+func (s *bridgeStore) BridgeCallIncident(_ context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inc, ok := s.placed[id]
+	return inc, ok, nil
 }
 func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error {
 	if s.slowFinish {

@@ -147,12 +147,18 @@ func TestNewValidatesConfig(t *testing.T) {
 	for _, cfg := range []Config{
 		{BaseURL: "", User: "u", Password: p, App: "a"},
 		{BaseURL: "ftp://x", User: "u", Password: p, App: "a"},
-		{BaseURL: "http://x", User: "", Password: p, App: "a"},
-		{BaseURL: "http://x", User: "u", Password: "", App: "a"},
-		{BaseURL: "http://x", User: "u", Password: p, App: ""},
+		{BaseURL: "http://10.0.0.5:8088", User: "u", Password: p, App: "a"}, // the password would cross the network in clear
+		{BaseURL: "https://x", User: "", Password: p, App: "a"},
+		{BaseURL: "https://x", User: "u", Password: "", App: "a"},
+		{BaseURL: "https://x", User: "u", Password: p, App: ""},
 	} {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("accepted %+v", cfg)
+		}
+	}
+	for _, base := range []string{"http://127.0.0.1:8088", "http://[::1]:8088", "http://localhost:8088", "https://pbx.example:8089"} {
+		if _, err := New(Config{BaseURL: base, User: "u", Password: p, App: "a"}); err != nil {
+			t.Errorf("%s refused: %v", base, err)
 		}
 	}
 }
@@ -424,7 +430,7 @@ func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
 				if i > 0 {
 					_, _ = w.Write([]byte(","))
 				}
-				_, _ = fmt.Fprintf(w, `{"id":"c-%d","name":%q,"dialplan":{"app_name":"Stasis","app_data":"sauti-alerts,bridge"}}`, i, pad)
+				_, _ = fmt.Fprintf(w, `{"id":"c-%d","name":%q,"state":"Up","dialplan":{"app_name":"Stasis","app_data":"sauti-alerts,bridge-leg,the-call"}}`, i, pad)
 			}
 			_, _ = w.Write([]byte("]"))
 		default:
@@ -437,7 +443,7 @@ func TestAllChannelsOfABusyAsteriskAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.ListChannels(t.Context())
-	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge"}) {
+	if err != nil || len(got) != calls || got[calls-1] != (Channel{ID: "c-1999", App: "sauti-alerts", Arg: "bridge-leg", For: "the-call", Up: true}) {
 		t.Fatalf("%d channels, %v", len(got), err)
 	}
 	// An answer about one thing keeps its small bound, and says so.

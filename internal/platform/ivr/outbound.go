@@ -20,6 +20,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/ari"
 )
 
 // Forwarding calls and coordinator escalation calls (M2 Part B Task 11;
@@ -728,13 +729,18 @@ func bounded[T any](ctx context.Context, d time.Duration, f func(context.Context
 
 // endAfter plays a closing prompt and returns its playback ID, to hang up on
 // once it has been heard (ARI plays asynchronously: hanging up at once would
-// cut it off); a prompt that cannot be played ends the call at once.
+// cut it off); a prompt that cannot be played ends the call at once. A channel
+// that has left the application is somebody else's by now, perhaps a
+// coordinator's: it is left alone.
 func endAfter(ctx context.Context, a AlertARI, ch, pb string, sounds []string) string {
-	if err := a.Play(ctx, ch, pb, sounds); err != nil {
-		_ = hangupFresh(ctx, a, ch)
-		return ""
+	err := a.Play(ctx, ch, pb, sounds)
+	if err == nil {
+		return pb
 	}
-	return pb
+	if !errors.Is(err, ari.ErrNotInStasis) {
+		_ = hangupFresh(ctx, a, ch)
+	}
+	return ""
 }
 
 // hangupTimeout bounds a hang-up made on a deadline of its own.

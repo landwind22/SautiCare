@@ -138,6 +138,9 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 				t.Errorf("counted over %v, want an hour", within)
 			}
 			counted++
+			if counted == 5 {
+				return 0, errors.New("db down")
+			}
 			return counted, nil
 		})
 		watching := false
@@ -147,7 +150,7 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 			done <- leaderTerm(ctx, term{store: store, gauges: newEscalationGauges(reg), every: sweepEvery,
 				watchdog: func(ctx context.Context) error { watching = true; <-ctx.Done(); return ctx.Err() },
 				sweeper:  func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-				reports:  reportGauge{store: reports, most: reg.Gauge("sauti_reports_from_one_number", "x"), log: slog.New(slog.DiscardHandler)},
+				reports:  reportGauge{store: reports, most: reg.Gauge("sauti_reports_from_one_number", "x"), unread: reg.Gauge("sauti_reports_from_one_number_unread", "x"), log: slog.New(slog.DiscardHandler)},
 				onErr:    func(err error) { t.Errorf("gauge read reported %v", err) }})
 		}()
 		synctest.Wait()
@@ -165,6 +168,15 @@ func TestTheLeaderTermExportsTheGauges(t *testing.T) {
 		synctest.Wait()
 		if body := scrape(); !hasSample(body, "sauti_escalation_oldest_unacknowledged_seconds 715") || !hasSample(body, "sauti_reports_from_one_number 4") {
 			t.Fatalf("after one tick the values are not read again (a frozen signal):\n%s", body)
+		}
+		// A count that cannot be read is no count, and says so until it can.
+		for _, want := range [][]string{{"sauti_reports_from_one_number 0", "sauti_reports_from_one_number_unread 1"},
+			{"sauti_reports_from_one_number 6", "sauti_reports_from_one_number_unread 0"}} {
+			time.Sleep(sweepEvery)
+			synctest.Wait()
+			if body := scrape(); !hasSample(body, want[0]) || !hasSample(body, want[1]) {
+				t.Fatalf("%v missing:\n%s", want, body)
+			}
 		}
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
@@ -230,4 +242,20 @@ func TestAHungReadMarksTheGaugesStale(t *testing.T) {
 			t.Fatalf("an answer after the bound was taken as fresh: %v", err)
 		}
 	})
+}
+
+// F-34: the texts and the network agree on the code that people dial.
+func TestTheCodeInTheTextsIsServed(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "dev")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_USSD_SERVICE_CODES", "*284*77#")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "SAUTI_USSD_SERVICE_CODES") {
+		t.Fatalf("started without the code in the texts: %v", err)
+	}
+	if err := servesNamedCode([]string{"*384*1#", "*284*77#"}, "*284*77#"); err != nil {
+		t.Fatal(err)
+	}
+	if err := servesNamedCode([]string{"*384*1#"}, "*284*77#"); err == nil || !strings.Contains(err.Error(), "*284*77#") {
+		t.Fatalf("a code that nobody serves: %v", err)
+	}
 }

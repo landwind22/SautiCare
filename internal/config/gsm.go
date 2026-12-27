@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // gsm7Basic is the GSM 03.38 default alphabet (basic table only). Characters
 // from the extension table ({ } [ ] ~ \ | ^ €) take two septets and are not
 // rendered alike by every network, so caller-facing USSD text uses the basic
@@ -14,6 +16,14 @@ var gsm7Set = func() map[rune]bool {
 	}
 	return m
 }()
+
+// gsm7Spelling writes what a phone keyboard offers for Luganda, and the basic
+// table lacks, as people spell it without it.
+var gsm7Spelling = strings.NewReplacer("ŋ", "ng'", "Ŋ", "Ng'", "’", "'", "‘", "'")
+
+// ToGSM7 spells Luganda's ŋ and curly apostrophes with letters of the basic
+// table. Any other character stays as it is.
+func ToGSM7(s string) string { return gsm7Spelling.Replace(s) }
 
 // IsGSM7 reports whether every character of s is in the GSM 03.38 basic
 // table.

@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0067 one code and one number; ADR-0069 voice calls) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0069 voice calls) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -297,6 +297,20 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | Every text names the one code | `internal/config/sms_test.go::TestTextsNameOneCode` |
 | A call on a real telephone line, and a code on a real network | none: it needs the numbers, the trunk and the recordings (P0) |
 
+## No emergency, message or fault is lost unseen (ADR-0068)
+
+| Capability / invariant | Proof |
+|---|---|
+| A second emergency near a case whose patient has left gets its own responders | `internal/platform/pg/opstore/gaps_integration_test.go::TestACallNeverJoinsACaseAlreadyOnItsWayToCare` |
+| The watchdog covers a case until its patient leaves, and each suspension is told to a coordinator | `internal/platform/pg/opstore/gaps_integration_test.go::TestTheWatchdogStillWatchesAfterOneAcceptance`, `::TestEverySuspensionIsToldToACoordinator` |
+| The coordinator hears the most dangerous case first | `internal/platform/pg/opstore/gaps_integration_test.go::TestTheMostDangerousCaseIsRungFirst` |
+| A voice call cannot close a report that a second session has worked on, nor change its call-back number, whichever came first | `internal/intake/ivr_test.go::TestAVoiceCallCannotTakeASharedReportAway`, `::TestAForgedCallThatCameFirstCannotTakeTheReportAway`, `::TestASessionThatJoinsAtTheLastMomentKeepsItsReport`, `::TestAVoiceCallNeverReplacesTheNumberToCallBack`, `::TestACallAloneOnItsReportDecidesAsOnUSSD`, `::TestUSSDDecidesOnASharedReport` |
+| Bridge calls outlive the process that served them, and a slow one holds up no other kind of call | `internal/platform/ivr/lost_calls_test.go::TestTheNextLeaderFindsTheBridgeCallsLeftBehind`, `::TestAnOldLeaderNeverHangsUpACallTheNextOneServes`, `::TestACallThatCannotBeHandedOverIsTriedAgain`, `::TestACallThatIsNeverHandedOverIsEscalated`, `::TestAnAnswerThatNobodyHeardIsFound`, `::TestAChannelThatEndsDuringTheAdoptionIsNotThere`, `::TestTheAnswerIsLoggedBeforeTheEnd`, `::TestAdoptionIsTriedAgainUntilAsteriskAnswers`, `::TestASlowBridgeCallHoldsBackNoOtherKind`; `cmd/ivr-controller/main_test.go::TestANewTermFindsTheBridgeCallsLeftBehind` |
+| 200 callers at the same moment all finish, whether they report many emergencies or one accident; 95 percent of the answers come within 800 ms | `tests/e2e/load_test.go::TestTwoHundredCallersAtOnce`; `internal/platform/pg/opstore/gaps_integration_test.go::TestOnlyCallsNearEachOtherTakeTurns`, `::TestTwoCallsThatJoinOneCaseTakeTurns`; `internal/platform/pg/opstore/dedup_test.go::TestJoinLocksMeetExactlyWhenOneCaseCanConcernBoth` |
+| A deaf voice line, failing SMS, refused callbacks, a held audit relay and an unsupported Asterisk each reach a person | `cmd/ivr-controller/main_test.go::TestTheVoiceLineExportsWhetherItWorks`, `::TestAnUnsupportedAsteriskIsReported`; `cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult`; `cmd/outbox-relay/main_test.go::TestAPoisonRowHoldsTheRelayUntilItIsCorrected`; `governance/tests/test_runbooks.py::test_every_alert_is_tested_firing_and_quiet` |
+| The same on a real telephone line, network and Asterisk | none: it needs P0 |
+
+
 ## Voice calls that never go silent (ADR-0069)
 
 | Capability / invariant | Proof |
@@ -312,3 +326,18 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | A landmark menu has no gaps | `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers` |
 | A responder with an expired certificate hears on an alert call why they are refused (F-31) | none: it needs approved words and a recording |
 | `silence/1` plays on the real Asterisk host, and the calls work on a real telephone line | none: it needs the host, the trunk and the recordings (P0) |
+
+## A slip reaches nobody, and a text says only what is true (ADR-0070)
+
+| Capability / invariant | Proof |
+|---|---|
+| Every text names the code and the number of one file, and intake-gw serves that code | `internal/config/frontdoor_test.go::TestTextsNameWhatPeopleDial`, `::TestATypedCodeOrNumberIsRefused`; `cmd/intake-gw/main_test.go::TestTheCodeInTheTextsIsServed` |
+| A test system texts no real phone, and production does not start with an account that reaches nobody | `cmd/dispatch-worker/main_test.go::TestATestSystemCannotTextRealPeople`, `::TestProductionNeedsARealSMSAccount` |
+| No key, password or number crosses a network in clear, also after a redirect | `internal/platform/egress/egress_test.go::TestBaseURLRefusesPlainHTTPOffThisMachine`, `::TestARedirectToPlainHTTPIsRefused`; `cmd/console-api/main_test.go::TestRunRefusesAnIssuerInClearOnAnotherMachine` |
+| Production does not start with a recording missing, or with a caller ID that no text names | `cmd/ivr-controller/prod_test.go::TestCheckProductionVoice` |
+| Suspending, resuming and splitting are confirmed, and a repeat says that nothing changed | `cmd/sautictl/dispatch_integration_test.go::TestDispatchSuspendStatusResume`; `cmd/sautictl/main_test.go::TestIncidentSplitIsConfirmed`; `cmd/sautictl/operator_test.go::TestDevNullIsNoTerminal` |
+| A dry run of the gazetteer writes nothing, and finds what a load would refuse | `cmd/sautictl/dispatch_integration_test.go::TestGazetteerDryRunWritesNothing` |
+| A password need not be on a command line, and help does not print it | `cmd/sautictl/main_test.go::TestTheDSNFromTheEnvironmentIsNotPrinted` |
+| The menu says whether the responder is on duty, and whether a lapsed check keeps alerts away | `internal/respond/ussd_test.go::TestTheMenuSaysWhetherAlertsReachTheResponder`; `internal/platform/pg/opstore/respond_integration_test.go::TestResponderMenuReads` |
+| A place without a name leaves no gap, and a typed ŋ is kept and still finds the landmark | `internal/respond/ussd_test.go::TestAnUnnamedPlaceLeavesNoGap`; `internal/platform/channels/sms_test.go::TestAnSMSHasNoGapForAnUnnamedPlace`; `internal/intake/machine_test.go::TestLugandaEngIsAcceptedAsNgApostrophe`; `internal/location/gazetteer_test.go::TestNormalise` |
+| The approved wording, the real code and number, and the recordings | none: they need the PI, the networks and the studio |

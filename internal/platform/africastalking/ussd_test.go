@@ -348,7 +348,7 @@ func TestEveryRefusedCallbackIsCounted(t *testing.T) {
 	reg := metrics.NewRegistry()
 	var logs bytes.Buffer
 	h, err := NewUSSDHandler(USSDConfig{Provider: "at", PathToken: token, ServiceCodes: []string{"*384*1#"}, MaxBody: 8 << 10,
-		ErrorText: "x", Rejected: reg.Counter("rejected", "x")}, &fakePort{}, slog.New(slog.NewTextHandler(&logs, nil)))
+		ErrorText: "x", Rejected: reg.Counter("rejected", "x"), Requests: reg.Counter("requests", "x"), WrongToken: reg.Counter("wrong", "x")}, &fakePort{}, slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,6 @@ func TestEveryRefusedCallbackIsCounted(t *testing.T) {
 		func() { post(h, "/v1/ussd/at/"+token, other) },
 		func() { h.ServeHTTP(httptest.NewRecorder(), json) },
 		func() { post(h, "/v1/ussd/at/"+token, form(strings.Repeat("1*", 6000))) },
-		func() { post(h, "/v1/ussd/at/not-the-token-of-this-gateway", form("")) },
 	} {
 		send()
 		if got, _ := reg.Value("rejected"); got != float64(i+1) {
@@ -368,8 +367,17 @@ func TestEveryRefusedCallbackIsCounted(t *testing.T) {
 		}
 	}
 	post(h, "/v1/ussd/at/"+token, form(""))
-	if got, _ := reg.Value("rejected"); got != 4 {
+	if got, _ := reg.Value("rejected"); got != 3 {
 		t.Fatalf("an accepted callback was counted: %v", got)
+	}
+	// A stranger's request is told apart: it pages nobody and hides nothing.
+	if rec := post(h, "/v1/ussd/at/not-the-token-of-this-gateway", form("")); rec.Code != http.StatusNotFound {
+		t.Fatalf("a wrong token: status %d", rec.Code)
+	}
+	for name, want := range map[string]float64{"rejected": 3, "requests": 4, "wrong": 1} {
+		if got, _ := reg.Value(name); got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
 	}
 	for _, want := range []string{`check="service code"`, `check="media type"`, `check="body size"`} {
 		if !strings.Contains(logs.String(), want) {

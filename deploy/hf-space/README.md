@@ -24,7 +24,7 @@ Texts that start with `PENDING` are placeholders. The study's approved clinical 
 ## How to use it
 
 1. **Caller phone.** Press **Dial \*384\*1#**, or type `*384*1#` and press **Call**. Answer each screen with the keypad and press **Send**. For a red call, choose 1 English, 1 Yes, 1 Injury, 3 (18 to 59), 2 No, 1 Test Ward 1, 2 Test Clinic 1, and 1 This number. The last screen gives the incident number.
-2. **Responder phones.** Within seconds, the alert arrives as a text message in the inbox of each nearby responder. Select a responder, press **Dial \*384\*2#**, and press 1 to accept or 2 to decline. The first VHT to accept gets the job: a VHT who accepts later is told "Already taken", and the other alerted VHTs get a stand-down message. The caller gets "help is on the way".
+2. **Responder phones.** Within seconds, the alert arrives as a text message in the inbox of each nearby responder. Select a responder, press **Dial \*384\*1#**, and press 1 to accept or 2 to decline. The first VHT to accept gets the job: a VHT who accepts later is told "Already taken", and the other alerted VHTs get a stand-down message. The caller gets "help is on the way".
 3. **Dispatch board.** Watch the incident's severity, status, timers T1 to T7, alerts, escalations and event timeline update. The caller's number is never shown. Press **Verify audit ledger** to sign a checkpoint and check the whole hash chain.
 
 Test Wards 1 and 2 have responders. Test Wards 3 and 4 have none: a call from there shows the escalation to a coordinator.
