@@ -189,10 +189,11 @@ LIMIT 1;
 -- name: BridgeCallLeft :many
 -- The incident of a bridge call, or its survivor: ivr-controller escalates a
 -- call that an earlier leader left behind (op_ivr). NULL once it has closed.
-SELECT (CASE WHEN i.state <> 'closed' THEN coalesce(i.merged_into, i.id) END)::uuid AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
+SELECT s.id AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
     (b.answered_at IS NOT NULL)::boolean AS answered
 FROM op.bridge_calls b
 JOIN op.incidents i ON i.id = b.incident_id
+LEFT JOIN op.incidents s ON s.id = coalesce(i.merged_into, i.id) AND s.state <> 'closed'
 WHERE b.id = sqlc.arg(id)::uuid;
 
 -- name: ListIdle :many
