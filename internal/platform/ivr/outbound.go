@@ -84,10 +84,11 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 				if lane == nil {
 					lane = make(chan Event, laneDepth)
 					lanes[h] = lane
+					_, bridge := h.(*Bridge)
 					running.Go(func() {
 						for e := range lane {
 							switch {
-							case e.Type == EventDTMF, e.Type == EventStasisStart && !bridgeCallStarts(e):
+							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
@@ -104,10 +105,6 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 			running.Wait()
 			over()
 		}
-}
-
-func bridgeCallStarts(e Event) bool {
-	return len(e.Args) > 0 && (e.Args[0] == "bridge" || e.Args[0] == "bridge-leg")
 }
 
 // unknown ends an answered call of no known kind.
