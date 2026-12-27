@@ -20,10 +20,10 @@ var (
 	wholeCode   = regexp.MustCompile(`^\*[0-9]{2,4}(\*[0-9]{1,8})*#$`)
 	wholeNumber = regexp.MustCompile(`^[0-9][0-9X -]{4,14}[0-9X]$`)
 	typedCode   = regexp.MustCompile(`\*[0-9][0-9*]*#`)
-	typedNumber = regexp.MustCompile(`[0-9][0-9X ()./-]{6,}[0-9X]`)
+	typedNumber = regexp.MustCompile(`[0-9][0-9X ()./-]{4,}[0-9X]`) // as short as wholeNumber
 	// shortNumbers is a choice of Uganda's emergency numbers, such as 999 / 112.
 	// Only these: +256/800/100/200 is a phone number.
-	shortNumbers = regexp.MustCompile(`^(999|112|912)( ?/ ?(999|112|912))+$`)
+	shortNumbers = regexp.MustCompile(`^(999|112|912)([ /]{1,3}(999|112|912))+$`)
 )
 
 // write puts the code and the number into every text that names them, and

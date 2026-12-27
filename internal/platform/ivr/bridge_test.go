@@ -1035,6 +1035,9 @@ func TestTheBridgeSpeaksTheCallersLanguage(t *testing.T) {
 			[]string{"sauti/lg/bridge-choose-role"}},
 		"a caller is connected": {callerNum, "1", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {vht, tr}}},
 			[]string{"sauti/lg/bridge-connecting", ari.RingbackTone}},
+		"a caller chooses the report in the other language": {callerNum, "3210", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{
+			callerNum: {vht, in("en", target("9876543210", responder.RoleVHT))}}},
+			[]string{"sauti/en/bridge-connecting", ari.RingbackTone}},
 		"a language with no recordings": {callerNum, "", &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {in("sw", vht)}}},
 			[]string{"sauti/en/bridge-connecting", ari.RingbackTone}},
 		"a responder is connected": {responderNum, "", &bridgeStore{responders: map[string]uuid.UUID{responderNum: self},

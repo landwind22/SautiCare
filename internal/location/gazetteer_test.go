@@ -115,9 +115,10 @@ func TestPlacesOfAWardHaveDifferentNames(t *testing.T) {
 		old, new string
 		want     string
 	}{
-		"the same alias":             {"name: {en: \"Clinic\", lg: \"Ddwaliro\"}", "name: {en: \"Clinic\", lg: \"MARKET\"}", "w01_l1 and w01_l2"},
-		"another apostrophe":         {"\"Kawempe Market\"]", "\"Ng'anda\"]\n  - {id: w01_y, ward: w01, name: {en: \"Ŋanda\", lg: \"Y\"}, point: {lat: 0.37, lon: 32.55}}", "w01_l1 and w01_y"},
-		"the same name in two wards": {"\"Kawempe Market\"]", "\"Kawempe Market\"]\n  - {id: w02_y, ward: w02, name: {en: \"Market\", lg: \"Akatale\"}, point: {lat: 0.39, lon: 32.56}}", ""},
+		"the same alias":              {"name: {en: \"Clinic\", lg: \"Ddwaliro\"}", "name: {en: \"Clinic\", lg: \"MARKET\"}", "w01_l1 and w01_l2"},
+		"another apostrophe":          {"\"Kawempe Market\"]", "\"Ng'anda\"]\n  - {id: w01_y, ward: w01, name: {en: \"Ŋanda\", lg: \"Y\"}, point: {lat: 0.37, lon: 32.55}}", "w01_l1 and w01_y"},
+		"an accent in two characters": {"\"Kawempe Market\"]", "\"Église\"]\n  - {id: w01_y, ward: w01, name: {en: \"E\u0301glise\", lg: \"Y\"}, point: {lat: 0.37, lon: 32.55}}", "w01_l1 and w01_y"},
+		"the same name in two wards":  {"\"Kawempe Market\"]", "\"Kawempe Market\"]\n  - {id: w02_y, ward: w02, name: {en: \"Market\", lg: \"Akatale\"}, point: {lat: 0.39, lon: 32.56}}", ""},
 	} {
 		doc := strings.Replace(sample, tc.old, tc.new, 1)
 		if doc == sample {
@@ -136,6 +137,7 @@ func TestNormalise(t *testing.T) {
 		" Mulago-Hospital ": "mulago hospital",
 		"Ssebaggala's shop": "ssebaggala s shop",
 		"ÉGLISE  St. Peter": "eglise st peter",
+		"E\u0301glise":      "eglise", // é in two characters
 		"Eŋŋanda":           "engnganda",
 		"Eng'ng’anda":       "engnganda", // how intake keeps it (F-41)
 		"Ng'oma ring":       "ngoma ring",

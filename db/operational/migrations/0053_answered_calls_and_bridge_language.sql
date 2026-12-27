@@ -83,20 +83,29 @@ ALTER TABLE op.alert_attempts
 
 -- ivr-controller calls this when a responder picks up. It records the first
 -- answer and returns the alert. If the alert has its answer already, the call
--- says that, not a live alert (F-24).
+-- says that, not a live alert (F-24). The person is on the line: when something
+-- holds the attempt's row, the call goes on after half a second, and the answer
+-- is not recorded.
 CREATE FUNCTION op.voice_attempt_answered(p_attempt uuid)
 RETURNS TABLE (alert_id uuid, incident_id uuid, responder_id uuid, role text, settled text, reference text, severity text,
                category text, ward text, landmark text, language text)
-LANGUAGE sql VOLATILE SECURITY DEFINER
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = op, pg_temp
+SET lock_timeout = '500ms'
 AS $$
-    WITH answered AS (
-        UPDATE op.alert_attempts x SET answered_at = coalesce(x.answered_at, clock_timestamp())
-         WHERE x.id = p_attempt AND x.channel = 'voice'
-        RETURNING x.alert_id)
+BEGIN
+    BEGIN
+        UPDATE op.alert_attempts x SET answered_at = clock_timestamp()
+         WHERE x.id = p_attempt AND x.channel = 'voice' AND x.answered_at IS NULL;
+    EXCEPTION WHEN lock_not_available THEN
+        RAISE WARNING 'the answer to voice attempt % is not recorded', p_attempt;
+    END;
+    RETURN QUERY
     SELECT a.id, a.incident_id, a.responder_id, a.role, op.alert_settled(a.id),
            i.reference, i.severity, i.category, i.ward, i.landmark, i.language
-      FROM answered t JOIN op.alerts a ON a.id = t.alert_id JOIN op.incidents i ON i.id = a.incident_id
+      FROM op.alert_attempts t JOIN op.alerts a ON a.id = t.alert_id JOIN op.incidents i ON i.id = a.incident_id
+     WHERE t.id = p_attempt AND t.channel = 'voice';
+END
 $$;
 REVOKE ALL ON FUNCTION op.voice_attempt_answered(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.voice_attempt_answered(uuid) TO op_ivr;
@@ -134,6 +143,10 @@ GRANT EXECUTE ON FUNCTION op.bridge_targets_for_caller(bytea[]) TO op_ivr;
 --    rung_seq is the newest escalation that the last ring announced. The claim is
 --    0051's in all else.
 ALTER TABLE op.coordinator_calls ADD COLUMN rung_seq bigint;
+UPDATE op.coordinator_calls c
+   SET rung_seq = (SELECT max(e.seq) FROM op.incident_events e
+                    WHERE e.incident_id = c.incident_id AND e.type = 'incident.escalated' AND e.recorded_at <= c.last_call_at)
+ WHERE c.last_call_at IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION op.claim_coordinator_calls(p_retry interval, p_limit int)
 RETURNS TABLE (incident_id uuid, seq bigint, reasons text[], roles text[], reference text, calls int, severity text)

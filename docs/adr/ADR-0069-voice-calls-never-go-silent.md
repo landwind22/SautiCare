@@ -34,9 +34,9 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 **Coordinator, health-centre and 912 desk calls** (`internal/platform/ivr/menu.go`, one type for all three; the desk is off by default, [ADR-0063](ADR-0063-three-ways-to-work-with-912.md)):
 
 - After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried. A key that was pressed before the hang-up still counts, also when Sauti reaches it a little later.
-- `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is. A desk call ends after 90 seconds in all, whatever is pressed, because the next one relies on it.
+- `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is. A desk call ends after 90 seconds in all, whatever is pressed, because the next one relies on it. After a crash, the next leader begins the call and its 90 seconds again. No second call is placed while Asterisk still holds the first.
 - If the database does not take key 1, the message is said again at once, and the key can be pressed again. If the incident ended while the call was open, the key can never be recorded and the message is no longer true: the call ends.
-- The coordinator hears the reference, the colour, the category, the ward and the landmark, and then the reasons. If the database does not give the place within 1 second, the call goes on without it and asks again before the next hearing.
+- The coordinator hears the reference, the colour, the category, the ward and the landmark, and then the reasons. If the database does not answer within 1 second, the call goes on without the colour, the category and the place, and asks again before the next hearing.
 - The health centre also hears the ward and the landmark. All calls take these words from the same functions in `sounds.go`.
 - A landmark that a caller typed is never spoken: there is no recording of it.
 
@@ -44,7 +44,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 
 - A call can lose its process: the leader ends, or somebody picks up while the event stream is down. The person then heard nothing, their keys did nothing, and the coordinator's only line stayed in use. This replaces what ADR-0068 says of a key pressed after a change of leader.
 - Each time the leader connects, it asks Asterisk for the answered outbound calls. It serves those that it does not know. If Asterisk answers, it does so before it places any. Such a call begins again from its message, because it is not known what the person has heard. One call is served by one worker, also when Asterisk's list and the call's own event come together.
-- A coordinator call that is found asks the database first whether its escalation is acknowledged. If so, it says that, and ends. The key may have been stored just before the leader ended, or it was pressed on the other tier's phone.
+- A coordinator call that is found asks the database first whether its escalation is acknowledged. If so, it says that, and ends. The key may have been stored just before the leader ended, or it was pressed on the other tier's phone. If the database does not answer within 1 second, the call says the escalation as open: hearing it twice is the smaller harm.
 - If Asterisk does not list its calls, a coordinator may be on the line about another incident. The line is then not rung for 15 seconds, while Sauti asks again. After that it is rung: being rung during a call is a smaller harm than not hearing of an emergency.
 - An acknowledgement ends the rings about what the call announced, and no others (migration 0053). A newer escalation that rings already keeps its count, so the backup line is rung when it should be.
 - The old leader leaves its calls alone once its term has ended. It hangs up only a call whose answer is stored. It learns that it has lost its place at its next check of the lock, which comes every 5 seconds and takes 5 seconds at most. Until then its timers still run, so a call that reaches the end of its silence in that time is ended, although the next leader may already serve it. Only calls to the 912 desk still end with the term, because they are placed again.
@@ -57,7 +57,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 - Key 2 on an alert that has its answer already says what is true now. A responder who has accepted by code hears that they are assigned, or that they are no longer needed if the incident has ended since.
 - Each prompt has 3 seconds of its own to start. A slow database read no longer uses them up.
 - An alert that only lapsed can still be accepted while its role is open (F-26, migration 0041).
-- `op.alert_attempts.answered_at` holds the time at which Sauti first knew of the answer. Empty means that Sauti knows of none: somebody may have picked up and hung up while the event stream was down. For a call found by the next leader, it is the time it was found. Sauti does not ring again because of it.
+- `op.alert_attempts.answered_at` holds the time at which Sauti first knew of the answer. Empty means that Sauti knows of none: somebody may have picked up and hung up while the event stream was down, or something held the row for half a second while the person was on the line. For a call found by the next leader, it is the time it was found. Sauti does not ring again because of it.
 
 **The toll-free line** (`controller.go`):
 
