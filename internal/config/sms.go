@@ -106,7 +106,7 @@ func (s SMS) Validate() error {
 			}
 			out := s.render(name, text, worstCaseSMS)
 			if !IsGSM7(out) {
-				bad("%s/%s: leaves the GSM 03.38 basic character set", name, lang)
+				bad("%s/%s: leaves the GSM 03.38 basic character set (write ŋ as ng')", name, lang)
 			}
 			if len(out) > smsLimit {
 				bad("%s/%s: %d characters with long values (limit %d)", name, lang, len(out), smsLimit)
@@ -120,6 +120,7 @@ func (s SMS) Validate() error {
 }
 
 func (s SMS) render(name, text string, v SMSValues) string {
+	text = DropEmpty(text, v.lookup)
 	return smsPlaceholder.ReplaceAllStringFunc(text, func(m string) string {
 		key := m[1 : len(m)-1]
 		if !slices.Contains(smsPlaceholders[name], key) {
@@ -127,6 +128,18 @@ func (s SMS) render(name, text string, v SMSValues) string {
 		}
 		return v.lookup(key)
 	})
+}
+
+// DropEmpty takes each placeholder with no value out of a text, together with
+// the comma that joins it to its neighbour: a place that the caller described
+// in their own words has no name here, and "Go to , Kawempe" helps nobody.
+func DropEmpty(text string, value func(key string) string) string {
+	for _, m := range smsPlaceholder.FindAllString(text, -1) {
+		if value(m[1:len(m)-1]) == "" {
+			text = strings.ReplaceAll(strings.ReplaceAll(text, m+", ", ""), ", "+m, "")
+		}
+	}
+	return text
 }
 
 // CheckFits renders every template in every language with the values for

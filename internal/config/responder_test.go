@@ -42,6 +42,7 @@ menu:
   switch_off: {en: "Off", lg: "F"}
   available_until: {en: "Available until {until}.", lg: "{until}"}
   switched_off: {en: "You are off.", lg: "OFF"}
+  alerts_paused: {en: "No alerts reach you.", lg: "P"}
   invalid: {en: "Choose a number from the list.", lg: "I"}
   field: {en: "Field", lg: "A0"}
   field_arrived: {en: "Arrived", lg: "A1"}

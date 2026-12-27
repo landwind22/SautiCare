@@ -72,14 +72,14 @@ func (s *Store) AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, er
 	return waits, mapErr(err)
 }
 
-// AvailableUntil returns when the responder's current availability period
-// ends; false when they are off.
-func (s *Store) AvailableUntil(ctx context.Context, responderID uuid.UUID) (time.Time, bool, error) {
-	rows, err := s.q.AvailableUntil(ctx, pgID(responderID))
+// Duty returns whether the responder is on duty, and whether alerts reach
+// them (op_intake).
+func (s *Store) Duty(ctx context.Context, responderID uuid.UUID) (responder.Duty, error) {
+	rows, err := s.q.Duty(ctx, pgID(responderID))
 	if err != nil || len(rows) == 0 {
-		return time.Time{}, false, err
+		return responder.Duty{}, err
 	}
-	return rows[0].Time.UTC(), true, nil
+	return responder.Duty{On: true, Until: rows[0].Until.Time.UTC(), Paused: rows[0].Paused}, nil
 }
 
 // AlertHistoryFor returns a responder's alerts, newest first (op_readonly,

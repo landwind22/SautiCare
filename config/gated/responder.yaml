@@ -45,6 +45,8 @@ menu:
   switch_off: {en: "Off duty", lg: "PENDING-TRANSLATION"}
   available_until: {en: "PENDING-RESPONDER You are available until {until}.", lg: "PENDING-TRANSLATION {until}"}
   switched_off: {en: "PENDING-RESPONDER You are off duty.", lg: "PENDING-TRANSLATION"}
+  # A check has lapsed (certificate, insurance or kit): nobody alerts them.
+  alerts_paused: {en: "PENDING-RESPONDER No alerts reach you now. Call your coordinator.", lg: "PENDING-TRANSLATION"}
   invalid: {en: "Choose a number from the list.", lg: "PENDING-TRANSLATION"}
   field: {en: "PENDING-FIELD Field status", lg: "PENDING-TRANSLATION"}
   field_arrived: {en: "Arrived", lg: "PENDING-TRANSLATION"}
