@@ -39,7 +39,9 @@ type menuCall struct {
 
 	plays    int
 	replays  int
+	begun    time.Time // set once, by start
 	done     bool      // acknowledged, perhaps before start: the closing prompt plays, then the call ends
+	mute     bool      // Asterisk could not play the menu: the call only waits for its hang-up
 	over     bool      // Asterisk has ended it: kept for menuWait, for a key that waits in the lane
 	current  string    // the prompt being heard: a key cuts it
 	until    time.Time // no key it offers by then: hang up
@@ -83,7 +85,8 @@ func (m *menuCalls) start(ctx context.Context, e Event, prepare func() *menuCall
 	if e.Found {
 		m.log.Warn(m.kind+" call found with nobody serving it; it begins again", "incident", st.incident)
 	}
-	st.until, st.plays = time.Now().Add(m.limit), firstPlay(e)
+	st.begun, st.plays = time.Now(), firstPlay(e)
+	st.until = st.begun.Add(m.limit)
 	m.mu.Lock()
 	m.calls[ch] = st
 	m.mu.Unlock()
@@ -131,7 +134,7 @@ func (m *menuCalls) handle(ctx context.Context, e Event) {
 			m.log.Error(m.kind+" call prompt not played", "incident", st.incident)
 		}
 		if st.done || failed(e) {
-			st.until = time.Now() // if the hang-up is refused, it is tried again and the prompt is not
+			st.mute = true // if the hang-up is refused, it is tried again and the prompt is not
 			m.hangUp(ctx, e.ChannelID, st)
 			return
 		}
@@ -168,6 +171,10 @@ func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit stri
 		}
 		m.log.Error(m.kind+" acknowledgement failed", "incident", st.incident, "err", err)
 	}
+	if st.mute { // nothing can be said again
+		m.hangUp(ctx, ch, st)
+		return
+	}
 	m.say(ctx, ch, st, st.menu(ctx))
 }
 
@@ -188,7 +195,7 @@ func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int
 		m.release(ch)
 		return
 	}
-	if st.done || st.replays == menuReplays || !time.Now().Before(st.until) {
+	if st.done || st.mute || st.replays == menuReplays || !time.Now().Before(st.until) {
 		if m.hangUp(ctx, ch, st) && !st.done {
 			m.log.Warn(m.kind+" call hung up after no input", "incident", st.incident)
 		}
@@ -207,7 +214,8 @@ func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []s
 	cut(op, m.ari, &st.current)
 	st.plays++
 	pb := fmt.Sprintf("%s-%s%d", ch, m.tag, st.plays)
-	st.current = pb // whatever Play says: its answer may be lost, and the prompt still plays
+	st.refused = time.Time{} // the call goes on: a later hang-up has all its tries
+	st.current = pb          // whatever Play says: its answer may be lost, and the prompt still plays
 	if err := m.ari.Play(op, ch, pb, sounds); err != nil {
 		if errors.Is(err, ari.ErrNotInStasis) {
 			m.linger(ctx, ch, st)
@@ -274,6 +282,12 @@ func (m *menuCalls) linger(ctx context.Context, ch string, st *menuCall) {
 	st.over = true
 	m.free(ch)
 	m.arm(ctx, ch, st, menuWait)
+}
+
+// serves reports whether this process serves the call and its time is not over.
+func (m *menuCalls) serves(ch string) bool {
+	st := m.call(ch)
+	return st != nil && time.Since(st.begun) < m.limit
 }
 
 func (m *menuCalls) call(ch string) *menuCall {

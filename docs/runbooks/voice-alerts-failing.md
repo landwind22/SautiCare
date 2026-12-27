@@ -44,6 +44,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 1. **Coordinator calls failing:** tell the coordinator lead by voice. Assign someone to watch the escalation list until calls are restored.
 2. Restart ivr-controller if no leader holds the lock, or after a trunk or ARI fix. A claimed attempt is never re-placed (no duplicate call); the next rung covers it. Coordinator calls retry on their own every 2 minutes. A restart also frees every coordinator line the old process held; check first that the coordinator line is not in a call (the Asterisk CLI `core show channels`), or a second call may ring it.
 3. Never reset attempts or `op.coordinator_calls` by hand.
+4. **Going back to a release from before ADR-0069 while the 912 desk is called** (`ems_desk_notify` is on): that release neither serves nor ends a desk call that is still open. Stop every ivr-controller, wait 90 seconds, and look with `core show channels concise` in the Asterisk CLI. The last field of a desk call begins with `ems-desk-`. End each one with `channel request hangup <first field>`, then start the older release.
 
 ## Escalation
 Technical operator lead by voice within 15 minutes for coordinator calls, 30 minutes otherwise. The telephony provider for trunk faults.

@@ -441,7 +441,8 @@ func adoptLost(stream, term context.Context, out ivr.Outbound) {
 			return
 		case <-time.After(5 * time.Second):
 		}
-		if out.Adopt(term) == nil {
+		if serve, err := out.Adopt(term); err == nil {
+			serve(stream)
 			return
 		}
 	}
@@ -506,8 +507,10 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			rctx, stop := context.WithCancel(lctx)
 			var wg sync.WaitGroup
 			// Before the loops: the coordinator line that a call found here holds
-			// must not be rung.
-			if out.Adopt(lctx) != nil {
+			// must not be rung. Serving the calls holds up nothing.
+			if serve, err := out.Adopt(lctx); err == nil {
+				wg.Go(func() { serve(rctx) })
+			} else {
 				wg.Go(func() { adoptLost(rctx, lctx, out) })
 			}
 			for _, l := range loops {
