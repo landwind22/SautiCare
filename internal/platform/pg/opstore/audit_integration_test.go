@@ -454,16 +454,17 @@ func TestAnEntryFitsTheRecordThatItNames(t *testing.T) {
 
 // sautictl verify-coverage shows no type that internal/audit does not know. That
 // list has every type of an incident event, and every one that a function of the
-// database writes for the console.
+// database writes for the console or for the log of control changes.
 func TestTheCheckKnowsEveryTypeThatSautiWrites(t *testing.T) {
 	c := pgtest.Cluster(t)
 	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT DISTINCT m[1] FROM pg_proc p
-		CROSS JOIN LATERAL regexp_matches(p.prosrc, 'enqueue_console_audit\([^;]*?''([a-z_]+\.[a-z_]+)''', 'g') m WHERE p.pronamespace = 'op'::regnamespace`)
+		CROSS JOIN LATERAL regexp_matches(p.prosrc, '''([a-z_]+\.[a-z_]+)''', 'g') m
+		WHERE p.pronamespace = 'op'::regnamespace AND p.prosrc ~ '(enqueue_console_audit|log_change)\('`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(types) < 12 {
+	if err != nil || len(types) < 23 {
 		t.Fatalf("found only %v, %v", types, err)
 	}
 	for _, e := range incident.EventTypes() {
