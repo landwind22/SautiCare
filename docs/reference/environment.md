@@ -12,8 +12,8 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_OP_DSN` | intake-gw (`op_intake`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`) | operational store DSN, least-privileged role | — (required) |
 | `SAUTI_DSN` | sautictl escalations | the `op_readonly` DSN when `--dsn` is not given | — |
 | `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`) | audit store DSN | — (required) |
-| `SAUTI_HTTP_ADDR` | intake-gw / outbox-relay / console-api | callback listener / health and metrics listener / console API and optional SPA | `:8080` / `127.0.0.1:9101` / `127.0.0.1:8081` |
-| `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker | health and metrics listener | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` |
+| `SAUTI_HTTP_ADDR` | intake-gw / console-api | callback listener / console API and optional SPA. outbox-relay still reads it, with a warning, when `SAUTI_ADMIN_ADDR` is not set ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `:8080` / `127.0.0.1:8081` |
+| `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker / outbox-relay / console-api | health and metrics listener; each default is a different port, so that the processes can share a host | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` / `127.0.0.1:9103` / `127.0.0.1:9104` |
 | `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI; loopback only | `http://127.0.0.1:8088` |
 | `SAUTI_ARI_USER` | ivr-controller | ARI user | `sauti` |
 | `SAUTI_ARI_PASSWORD` | ivr-controller | ARI password (secret: OpenBao in production) | required |

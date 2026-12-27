@@ -93,3 +93,29 @@ func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
 		t.Fatalf("a term that ended: %v, halted %v", err, v)
 	}
 }
+
+// F-17: a deployment that still names the relay's address SAUTI_HTTP_ADDR keeps
+// it, with a warning; the one name every process uses wins when both are set.
+func TestTheRelayStillReadsItsOldAddressVariable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		admin, old, want string
+		warned           bool
+	}{
+		"neither": {"", "", "127.0.0.1:9103", false},
+		"new":     {"127.0.0.1:1", "", "127.0.0.1:1", false},
+		"old":     {"", "127.0.0.1:2", "127.0.0.1:2", true},
+		"both":    {"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SAUTI_ADMIN_ADDR", tc.admin)
+			t.Setenv("SAUTI_HTTP_ADDR", tc.old)
+			var logs strings.Builder
+			if got := adminAddr(slog.New(slog.NewTextHandler(&logs, nil))); got != tc.want {
+				t.Fatalf("address %q, want %q", got, tc.want)
+			}
+			if warned := strings.Contains(logs.String(), "SAUTI_HTTP_ADDR is deprecated"); warned != tc.warned {
+				t.Fatalf("warned %v, want %v: %s", warned, tc.warned, logs.String())
+			}
+		})
+	}
+}
