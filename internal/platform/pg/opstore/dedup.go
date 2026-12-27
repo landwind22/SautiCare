@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"math"
+	"slices"
 	"time"
 	"uuid"
 
@@ -16,9 +18,32 @@ import (
 	"sautihealth.com/sauti/internal/platform/pg/opstore/opdb"
 )
 
-// dedupLockKey serialises dedup decisions: two calls completing at the same
-// moment cannot both become survivors (or both merge into each other).
+// dedupLockKey is the space of the locks that serialise dedup decisions: two
+// calls completing at the same moment cannot both become survivors (or both
+// merge into each other).
 const dedupLockKey = 7347010
+
+// joinLocks are the locks of one call's decision, in the order to take them.
+// Two calls share a lock exactly when one case can concern both: the same
+// category, and zones at most twice dist apart, because each may join a case up
+// to dist away. (Two calls that read one case under FOR SHARE and then both
+// write to it would wait for each other for ever.) Each call takes the zones
+// from its own to twice dist further up both axes; two such squares meet if
+// and only if their corners are at most that far apart. So no caller waits for
+// a decision about an emergency elsewhere (F-23, ADR-0068), except when two
+// hashes collide.
+func joinLocks(category string, z incident.Zone, dist int) []int32 {
+	var out []int32
+	for col := z.Col; col <= z.Col+2*dist; col++ {
+		for row := z.Row; row <= z.Row+2*dist; row++ {
+			h := fnv.New32a()
+			_, _ = fmt.Fprintf(h, "%s %d %d", category, col, row)
+			out = append(out, int32(h.Sum32())) //nolint:gosec // G115: any 32 bits make a key
+		}
+	}
+	slices.Sort(out) // one order for all: no two calls wait for each other
+	return slices.Compact(out)
+}
 
 // t1Layout is RFC 3339 with at most microseconds (the database precision and
 // the merge_absorbed format).
@@ -43,8 +68,8 @@ func prefilterSeconds(w time.Duration) (int32, error) {
 	return i32(int(s))
 }
 
-// DispatchOrMerge implements intake.Dispatcher. In one transaction, under an
-// advisory lock: read the candidates FOR SHARE (op.dedup_candidates), so a
+// DispatchOrMerge implements intake.Dispatcher. In one transaction, under the
+// call's joinLocks (held through the commit): read the candidates FOR SHARE (op.dedup_candidates), so a
 // concurrent closure, merge or split of a candidate is waited for and seen,
 // and none can happen before this commits; append dispatch_ready (T2); if the
 // rule finds a survivor, append merged on this incident and merge_absorbed on
@@ -79,14 +104,23 @@ func (s *Store) DispatchOrMerge(ctx context.Context, r intake.DispatchRequest) (
 			_ = tx.Rollback(rctx)
 		}
 	}()
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(dedupLockKey)); err != nil {
-		return out, fmt.Errorf("opstore: dedup lock: %w", err)
-	}
 	ts := &Store{pool: s.pool, q: opdb.New(tx)}
-	rows, err := ts.q.DedupCandidates(ctx, opdb.DedupCandidatesParams{Category: r.Category, Col: col, Dist: dist, RowIndex: row,
-		T1: pgtype.Timestamptz{Time: r.T1, Valid: true}, WindowSeconds: window, ID: pgID(r.IncidentID)})
-	if err != nil {
-		return out, fmt.Errorf("opstore: dedup candidates: %w", err)
+	var rows []opdb.DedupCandidatesRow
+	if r.Call().MayJoin() {
+		// Until ADR-0068 one lock for all served, under this same number. While
+		// a process of that version may still run, sharing it makes the two
+		// take turns, and holds back no other process of this version.
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", int64(dedupLockKey)); err != nil {
+			return out, fmt.Errorf("opstore: dedup lock of the version before: %w", err)
+		}
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, k) FROM unnest($2::int[]) AS k", int32(dedupLockKey),
+			joinLocks(r.Category, r.Zone, r.Rule.MaxZoneDistance)); err != nil {
+			return out, fmt.Errorf("opstore: dedup lock: %w", err)
+		}
+		if rows, err = ts.q.DedupCandidates(ctx, opdb.DedupCandidatesParams{Category: r.Category, Col: col, Dist: dist, RowIndex: row,
+			T1: pgtype.Timestamptz{Time: r.T1, Valid: true}, WindowSeconds: window, ID: pgID(r.IncidentID)}); err != nil {
+			return out, fmt.Errorf("opstore: dedup candidates: %w", err)
+		}
 	}
 	cands := make([]intake.Candidate, 0, len(rows))
 	for _, c := range rows {

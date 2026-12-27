@@ -138,12 +138,15 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, pool)
 	ussd, err := africastalking.NewUSSDHandler(africastalking.USSDConfig{
 		Provider: "at", PathToken: token, ServiceCodes: env.List("SAUTI_USSD_SERVICE_CODES"),
-		ErrorText: errorText,
-		Requests:  reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received, including transport rejections."),
-		Fallbacks: reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
-		Duration:  reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
+		ErrorText:  errorText,
+		Requests:   reg.Counter("sauti_ussd_callbacks_total", "USSD callbacks received with the right path token."),
+		Fallbacks:  reg.Counter("sauti_ussd_voice_fallback_total", "USSD callbacks answered with the free voice line after a processing failure."),
+		Rejected:   reg.Counter("sauti_ussd_rejected_total", "USSD callbacks refused before intake (wrong service code, media type or size): the caller got no answer."),
+		Duration:   reg.Histogram("sauti_ussd_callback_duration_seconds", "USSD callback duration in seconds."),
+		WrongToken: reg.Counter("sauti_ussd_wrong_token_total", "Requests to the USSD route without its token: a stranger's, or the network's with an old callback URL."),
 	}, wiring.FrontDoor{Report: svc, Responder: menu, Log: log,
 		Failures: reg.Counter("sauti_ussd_menu_failures_total", "USSD callbacks whose number could not be looked up, or whose responder got no menu.")}, log)
 	if err != nil {
@@ -189,6 +192,9 @@ func run(log *slog.Logger) error {
 			return sweeper.Run(ctx, sweepEvery, func(err error) { log.Error("abandonment sweep failed", "err", err) })
 		},
 		onErr: func(err error) { log.Error("escalation gauges not updated", "err", err) },
+		reports: reportGauge{store: store, log: log,
+			most:   reg.Gauge("sauti_reports_from_one_number", "The most emergencies one phone number has opened in the last hour (0 on a standby, and while it cannot be read)."),
+			unread: reg.Gauge("sauti_reports_from_one_number_unread", "1 while the reports per phone number cannot be read.")},
 	}
 	go func() {
 		_ = pg.RunAsLeader(ctx, pool, sweeperLeaderKey, 5*time.Second, func(lctx context.Context) error { return leaderTerm(lctx, lt) })
@@ -218,6 +224,47 @@ type term struct {
 	every             time.Duration
 	watchdog, sweeper func(context.Context) error
 	onErr             func(error) // a failed gauge read
+	reports           reportGauge
+}
+
+// reportCounter counts reports per number (the operational store, op_intake).
+type reportCounter interface {
+	MostReportsFromOneNumber(ctx context.Context, within time.Duration) (int, error)
+}
+
+// reportGauge exports the most emergencies one number has opened in an hour.
+// Its read is apart from the dead-man signal's: neither makes the other stale.
+type reportGauge struct {
+	store  reportCounter
+	most   *metrics.Gauge
+	unread *metrics.Gauge // 1 while the last read failed: 0 reports then says nothing
+	log    *slog.Logger
+}
+
+// run reads the count at once and then every interval until the term ends.
+func (g reportGauge) run(ctx context.Context, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	defer func() { g.most.Set(0); g.unread.Set(0) }()
+	for {
+		rctx, cancel := context.WithTimeout(ctx, gaugeReadTimeout)
+		n, err := g.store.MostReportsFromOneNumber(rctx, time.Hour)
+		cancel()
+		switch {
+		case err == nil:
+			g.most.Set(float64(n))
+			g.unread.Set(0)
+		case ctx.Err() == nil:
+			g.most.Set(0)
+			g.unread.Set(1)
+			g.log.Error("reports per number not read", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // leaderTerm starts the watchdog and the gauge loop for the term and returns
@@ -225,6 +272,7 @@ type term struct {
 func leaderTerm(ctx context.Context, t term) error {
 	go func() { _ = t.watchdog(ctx) }()
 	go runEscalationGauges(ctx, t.store, t.gauges, t.every, t.onErr)
+	go t.reports.run(ctx, t.every)
 	return t.sweeper(ctx)
 }
 

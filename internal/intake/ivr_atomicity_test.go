@@ -13,7 +13,7 @@ import (
 
 // C1 across channels: a USSD request lost T2 after screen 7; the caller
 // rings the voice line. StartIVR records T2 before the first prompt, and the
-// call goes on to the callback screen and "help is coming".
+// call hears "help is coming": the report keeps the number it came from.
 func TestIVRStartRecordsALostT2(t *testing.T) {
 	mem := newMemIncidents()
 	r := newRigWith(t, &faultyIncidents{memIncidents: mem, failType: incident.EvDispatchReady}, mem, nil, nil, 7)
@@ -26,11 +26,8 @@ func TestIVRStartRecordsALostT2(t *testing.T) {
 		t.Fatalf("screen 7: want the injected failure, got %v", err)
 	}
 	v := r.callIVR(t, "call-1", "+256772123456")
-	if p := v.projection(); v.call.IncidentID != c.incidentID() || p.T[2] == nil || v.last.Kind != KindCallback {
-		t.Fatalf("voice call: prompt %s, T2 %v", v.last.Kind, p.T[2])
-	}
-	if done := v.press("1"); done.Kind != KindComplete {
-		t.Fatalf("closing prompt %s", done.Kind)
+	if p := v.projection(); v.call.IncidentID != c.incidentID() || p.T[2] == nil || p.LastScreen != 8 || v.last.Kind != KindComplete {
+		t.Fatalf("voice call: prompt %s, T2 %v, screen %d", v.last.Kind, p.T[2], p.LastScreen)
 	}
 }
 

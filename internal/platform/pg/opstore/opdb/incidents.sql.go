@@ -62,6 +62,43 @@ func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) (Appen
 	return i, err
 }
 
+const bridgeCallLeft = `-- name: BridgeCallLeft :many
+SELECT s.id AS incident_id, (b.answered_at IS NULL AND b.ended_at IS NULL)::boolean AS waiting,
+    (b.answered_at IS NOT NULL)::boolean AS answered
+FROM op.bridge_calls b
+JOIN op.incidents i ON i.id = b.incident_id
+LEFT JOIN op.incidents s ON s.id = coalesce(i.merged_into, i.id) AND s.state <> 'closed'
+WHERE b.id = $1::uuid
+`
+
+type BridgeCallLeftRow struct {
+	IncidentID pgtype.UUID
+	Waiting    bool
+	Answered   bool
+}
+
+// The incident of a bridge call, or its survivor: ivr-controller escalates a
+// call that an earlier leader left behind (op_ivr). NULL once it has closed.
+func (q *Queries) BridgeCallLeft(ctx context.Context, id pgtype.UUID) ([]BridgeCallLeftRow, error) {
+	rows, err := q.db.Query(ctx, bridgeCallLeft, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BridgeCallLeftRow
+	for rows.Next() {
+		var i BridgeCallLeftRow
+		if err := rows.Scan(&i.IncidentID, &i.Waiting, &i.Answered); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimOutbox = `-- name: ClaimOutbox :many
 SELECT id, payload FROM op.claim_outbox($1::text, $2::int)
 `
@@ -534,7 +571,7 @@ SELECT i.reference::text AS reference, coalesce(i.severity, '')::text AS severit
        extract(epoch FROM clock_timestamp() - i.t1)::float8 AS age_seconds
 FROM op.incidents i
 WHERE i.state NOT IN ('closed', 'merged') AND 'needs_location_callback' = ANY (i.flags)
-ORDER BY CASE i.severity WHEN 'red' THEN 0 WHEN 'yellow' THEN 1 WHEN 'green' THEN 2 ELSE 0 END, i.t1
+ORDER BY op.coordinator_rank(i.severity, i.danger), i.t1
 `
 
 type ListLocationCallbacksRow struct {
@@ -578,12 +615,12 @@ CROSS JOIN LATERAL (
     SELECT min(d.first_at) AS oldest, array_agg(d.reason ORDER BY d.seq) AS reasons, array_agg(d.role ORDER BY d.seq) AS roles
       FROM (SELECT DISTINCT ON (e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''))
                    e.payload ->> 'reason' AS reason, coalesce(e.payload ->> 'role', '') AS role, e.seq,
-                   min(e.recorded_at) OVER (PARTITION BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', '')) AS first_at
+                   min(e.recorded_at) OVER () AS first_at
               FROM op.incident_events e
              WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.seq > coalesce(c.acked_seq, 0)
              ORDER BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''), e.seq DESC) d) u
 WHERE i.state NOT IN ('closed', 'merged') AND u.reasons IS NOT NULL
-ORDER BY CASE i.severity WHEN 'red' THEN 0 WHEN 'yellow' THEN 1 WHEN 'green' THEN 2 ELSE 0 END, u.oldest
+ORDER BY op.coordinator_rank(i.severity, i.danger), u.oldest
 `
 
 type ListOpenEscalationsRow struct {
@@ -600,7 +637,8 @@ type ListOpenEscalationsRow struct {
 // escalation no coordinator has acknowledged — each distinct (reason, role)
 // pair, as the claim, the age of the oldest, the rings since the last
 // acknowledgement and the last ring's age, on the database's clock (-1:
-// never rung) — most severe first (unclassified counts as red), then oldest.
+// never rung) — in the coordinator line's order (op.coordinator_rank), then
+// oldest.
 func (q *Queries) ListOpenEscalations(ctx context.Context) ([]ListOpenEscalationsRow, error) {
 	rows, err := q.db.Query(ctx, listOpenEscalations)
 	if err != nil {
@@ -632,7 +670,7 @@ func (q *Queries) ListOpenEscalations(ctx context.Context) ([]ListOpenEscalation
 const listOverdueDispatch = `-- name: ListOverdueDispatch :many
 SELECT t.incident_id::uuid AS id, t.due_at::timestamptz AS due_at FROM op.dispatch_timers t
 JOIN op.incidents i ON i.id = t.incident_id
-WHERE i.state = 'dispatching' AND t.due_at < clock_timestamp() - $1::interval
+WHERE i.state IN ('dispatching', 'assigned', 'on_scene') AND t.due_at < clock_timestamp() - $1::interval
   AND (t.lease_until IS NULL OR t.lease_until < clock_timestamp())
   AND (t.due_at, t.incident_id) > ($2::timestamptz, $3::uuid)
 ORDER BY t.due_at, t.incident_id
@@ -651,9 +689,11 @@ type ListOverdueDispatchRow struct {
 	DueAt pgtype.Timestamptz
 }
 
-// Dispatch watchdog, F-05: a dispatching incident whose dispatch timer is
-// overdue by after and not leased (no worker is processing it), T3 or not:
-// dispatch-worker died or is stuck after the first alert. Read by
+// Dispatch watchdog, F-05: an incident whose patient still waits and whose
+// dispatch timer is overdue by after and not leased (no worker is processing
+// it), T3 or not: dispatch-worker died or is stuck. One role accepted leaves
+// the other role's alerts, the stand-downs, the caller's message and the
+// 20-minute follow-up to the worker, so assigned and on_scene count too. Read by
 // intake-gw's leader (op_intake), a page at a time after (from_due, from_id),
 // so no overdue timer hides behind the first page.
 func (q *Queries) ListOverdueDispatch(ctx context.Context, arg ListOverdueDispatchParams) ([]ListOverdueDispatchRow, error) {
@@ -841,6 +881,27 @@ func (q *Queries) MarkOutboxDelivered(ctx context.Context, ids []pgtype.UUID) (i
 	var marked int32
 	err := row.Scan(&marked)
 	return marked, err
+}
+
+const mostReportsFromOneNumber = `-- name: MostReportsFromOneNumber :one
+SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
+    SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
+      JOIN op.incidents i ON i.id = s.incident_id
+     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL
+       AND i.created_at >= now() - $1::interval
+     GROUP BY s.phone_mac) n
+`
+
+// The most emergencies that one phone number has opened within the window. A
+// count only: intake-gw exports it, so that a person hears of a number that
+// keeps reporting. It is never blocked (nobody is turned away). now(), not
+// clock_timestamp(): only a stable time can use the index. A report opened
+// earlier and taken up again does not count.
+func (q *Queries) MostReportsFromOneNumber(ctx context.Context, within pgtype.Interval) (int32, error) {
+	row := q.db.QueryRow(ctx, mostReportsFromOneNumber, within)
+	var reports int32
+	err := row.Scan(&reports)
+	return reports, err
 }
 
 const openIncident = `-- name: OpenIncident :one
@@ -1159,6 +1220,18 @@ func (q *Queries) SaveUSSDStep(ctx context.Context, arg SaveUSSDStepParams) erro
 		arg.MatchedLandmark,
 	)
 	return err
+}
+
+const sessionCount = `-- name: SessionCount :one
+SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = $1::uuid
+`
+
+// How many sessions, on either channel, have worked on the incident.
+func (q *Queries) SessionCount(ctx context.Context, incidentID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, sessionCount, incidentID)
+	var sessions int32
+	err := row.Scan(&sessions)
+	return sessions, err
 }
 
 const setAvailability = `-- name: SetAvailability :one

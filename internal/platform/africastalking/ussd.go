@@ -49,7 +49,15 @@ type USSDConfig struct {
 	// the callback path carries a secret token and the body a phone number.
 	Requests  *metrics.Counter
 	Fallbacks *metrics.Counter
-	Duration  *metrics.Histogram
+	// Rejected counts callbacks with the right token refused at the door (an
+	// unknown service code, a wrong media type, an oversize body): the caller
+	// sees their network's error and nothing of Sauti's.
+	Rejected *metrics.Counter
+	Duration *metrics.Histogram
+	// WrongToken counts requests without the token. Anybody can send one, so
+	// they are in none of the others: a stranger must not page an engineer, or
+	// hide a failing intake among their own requests.
+	WrongToken *metrics.Counter
 }
 
 type handler struct {
@@ -140,7 +148,25 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, sessionID, reason
 	h.reply(w, intake.Screen{Text: h.cfg.ErrorText, End: true})
 }
 
+// reject refuses a callback that never reached intake, counting it and logging
+// the check it failed, never its content.
+func (h *handler) reject(w http.ResponseWriter, r *http.Request, status int, what string) {
+	if h.cfg.Rejected != nil {
+		h.cfg.Rejected.Add(1)
+	}
+	h.log.WarnContext(r.Context(), "ussd callback refused", "provider", h.cfg.Provider, "check", what)
+	w.WriteHeader(status)
+}
+
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
+	// From outside, a wrong token looks like a missing route.
+	if subtle.ConstantTimeCompare([]byte(r.PathValue("token")), []byte(h.cfg.PathToken)) != 1 {
+		if h.cfg.WrongToken != nil {
+			h.cfg.WrongToken.Add(1)
+		}
+		http.NotFound(w, r)
+		return
+	}
 	start := time.Now()
 	if h.cfg.Requests != nil {
 		h.cfg.Requests.Add(1)
@@ -150,22 +176,17 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 			h.cfg.Duration.Observe(time.Since(start).Seconds())
 		}
 	}()
-	// Transport-level rejections only: wrong route token, wrong media type,
-	// oversize body, unknown service code. Everything after authentication
-	// is answered with a screen.
-	if subtle.ConstantTimeCompare([]byte(r.PathValue("token")), []byte(h.cfg.PathToken)) != 1 {
-		http.NotFound(w, r)
-		return
-	}
+	// Transport-level rejections only: wrong media type, oversize body, unknown
+	// service code. Everything else is answered with a screen.
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/x-www-form-urlencoded" {
-		w.WriteHeader(http.StatusUnsupportedMediaType)
+		h.reject(w, r, http.StatusUnsupportedMediaType, "media type")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxBody)
 	if err := r.ParseForm(); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			h.reject(w, r, http.StatusRequestEntityTooLarge, "body size")
 			return
 		}
 		h.fail(w, r, "", "malformed form encoding")
@@ -174,7 +195,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PostForm.Get("sessionId")
 	serviceCode := r.PostForm.Get("serviceCode")
 	if !h.codes[serviceCode] {
-		w.WriteHeader(http.StatusForbidden)
+		h.reject(w, r, http.StatusForbidden, "service code")
 		return
 	}
 	if !printable(sessionID, 128) {

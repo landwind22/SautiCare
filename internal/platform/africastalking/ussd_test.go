@@ -341,6 +341,54 @@ func TestUSSDRecordsCallbacksAndVoiceFallbacksWithoutPIILabels(t *testing.T) {
 	}
 }
 
+// ADR-0068: a callback refused at the door leaves the caller with nothing, so
+// each kind is counted, and the log names the check that failed, never what
+// was sent. A callback that reached intake is not counted.
+func TestEveryRefusedCallbackIsCounted(t *testing.T) {
+	reg := metrics.NewRegistry()
+	var logs bytes.Buffer
+	h, err := NewUSSDHandler(USSDConfig{Provider: "at", PathToken: token, ServiceCodes: []string{"*384*1#"}, MaxBody: 8 << 10,
+		ErrorText: "x", Rejected: reg.Counter("rejected", "x"), Requests: reg.Counter("requests", "x"), WrongToken: reg.Counter("wrong", "x")}, &fakePort{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := form("")
+	other.Set("serviceCode", "*999#")
+	json := httptest.NewRequest(http.MethodPost, "/v1/ussd/at/"+token, strings.NewReader("{}"))
+	json.Header.Set("Content-Type", "application/json")
+	for i, send := range []func(){
+		func() { post(h, "/v1/ussd/at/"+token, other) },
+		func() { h.ServeHTTP(httptest.NewRecorder(), json) },
+		func() { post(h, "/v1/ussd/at/"+token, form(strings.Repeat("1*", 6000))) },
+	} {
+		send()
+		if got, _ := reg.Value("rejected"); got != float64(i+1) {
+			t.Fatalf("after %d refusals the count is %v", i+1, got)
+		}
+	}
+	post(h, "/v1/ussd/at/"+token, form(""))
+	if got, _ := reg.Value("rejected"); got != 3 {
+		t.Fatalf("an accepted callback was counted: %v", got)
+	}
+	// A stranger's request is told apart: it pages nobody and hides nothing.
+	if rec := post(h, "/v1/ussd/at/not-the-token-of-this-gateway", form("")); rec.Code != http.StatusNotFound {
+		t.Fatalf("a wrong token: status %d", rec.Code)
+	}
+	for name, want := range map[string]float64{"rejected": 3, "requests": 4, "wrong": 1} {
+		if got, _ := reg.Value(name); got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	for _, want := range []string{`check="service code"`, `check="media type"`, `check="body size"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log lacks %s:\n%s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "999") || strings.Contains(logs.String(), token) {
+		t.Fatalf("the log carries what was sent:\n%s", logs.String())
+	}
+}
+
 func FuzzATForm(f *testing.F) {
 	f.Add("sessionId=a&serviceCode=%2A384%2A1%23&phoneNumber=%2B256772123456&text=1%2A2")
 	f.Add("text=%ZZ")

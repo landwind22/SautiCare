@@ -185,7 +185,9 @@ func TestScenario5FinishOnIVR(t *testing.T) {
 		p := fake.Plays("chan-1")
 		return len(p) > 0 && slices.Contains(p[0], "sauti/en/ward")
 	})
-	for i, d := range []string{"1", "1", "1"} {
+	// The ward and the place. The number to call back is the one the report
+	// came from, so a call that resumes it is not asked (ADR-0068).
+	for i, d := range []string{"1", "1"} {
 		fake.Press("chan-1", d)
 		waitFor(t, "the next prompt", func() bool { return len(fake.Plays("chan-1")) > i+1 })
 	}

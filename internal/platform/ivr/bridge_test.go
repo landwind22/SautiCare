@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,12 +42,70 @@ type bridgeARI struct {
 	continued []string
 	stopped   []string // playbacks stopped (a prompt cut by a key)
 	failPlay  string   // a sound whose playback Asterisk refuses
+	channels  []ari.Channel
+	failLists int               // how many requests for the live bridges fail first
+	gone      map[string]bool   // left the application: only a hang-up still works
+	down      bool              // Asterisk answers no hand-over and no hang-up
+	deaf      bool              // Asterisk answers no hand-over
+	tones     map[string]string // channel → the ringing tone playing on it
+	failStops int               // how many requests to stop a playback fail first
+	stopGate  chan struct{}     // a request to stop a playback waits for it
+	onAdd     func() error      // called as a channel joins a bridge
+	mute      bool              // Asterisk hands over, but its answer is lost
+	onList    func()            // what happens once the live bridges have been read
 }
 
-func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
+// moved lists the calls handed to a dialplan context so far.
+func (a *bridgeARI) moved() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.continued = append(a.continued, ch+"→"+dialContext)
+	return slices.Clone(a.continued)
+}
+
+func (a *bridgeARI) ListChannels(context.Context) ([]ari.Channel, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.channels), nil
+}
+
+func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.failLists > 0 {
+		a.failLists--
+		return nil, errors.New("ari: no answer")
+	}
+	out := map[string][]string{}
+	for id, members := range a.bridged {
+		out[id] = slices.Clone(members)
+	}
+	if a.onList != nil {
+		a.onList()
+	}
+	return out, nil
+}
+
+func (a *bridgeARI) Continue(ctx context.Context, ch, dialContext, _ string, _ int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mute { // it does what it is asked, and the answer is lost
+		a.continued = append(a.continued, ch+"→"+dialContext)
+		a.channels = slices.DeleteFunc(a.channels, func(c ari.Channel) bool { return c.ID == ch })
+	}
+	if a.down || a.deaf || a.mute {
+		return context.DeadlineExceeded
+	}
+	if a.gone[ch] {
+		return ari.ErrNotInStasis
+	}
+	// Asterisk takes a channel's requests in turn and says yes at once: behind
+	// a tone that has no end, the caller is never handed over.
+	if a.tones[ch] == "" {
+		a.continued = append(a.continued, ch+"→"+dialContext)
+	}
 	return nil
 }
 func (a *bridgeARI) SetCallerID(_ context.Context, ch, number string) error {
@@ -58,7 +117,7 @@ func (a *bridgeARI) SetCallerID(_ context.Context, ch, number string) error {
 }
 
 func newBridgeARI() *bridgeARI {
-	return &bridgeARI{plays: map[string][][]string{}, pbs: map[string][]string{}, bridged: map[string][]string{}, callerID: map[string]string{}}
+	return &bridgeARI{plays: map[string][][]string{}, pbs: map[string][]string{}, bridged: map[string][]string{}, callerID: map[string]string{}, tones: map[string]string{}}
 }
 
 func (a *bridgeARI) Originate(_ context.Context, endpoint, callerID string, args []string, _ time.Duration) (string, error) {
@@ -76,25 +135,54 @@ func (a *bridgeARI) Answer(_ context.Context, ch string) error {
 	a.answered = append(a.answered, ch)
 	return nil
 }
-func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) error {
+func (a *bridgeARI) Play(ctx context.Context, ch, pb string, sounds []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failPlay != "" && slices.Contains(sounds, a.failPlay) {
 		return errors.New("ari: playback refused")
 	}
+	if a.gone[ch] {
+		return ari.ErrNotInStasis
+	}
 	a.plays[ch] = append(a.plays[ch], sounds)
 	a.pbs[ch] = append(a.pbs[ch], pb)
+	if slices.Contains(sounds, ari.RingbackTone) {
+		a.tones[ch] = pb
+	}
 	return nil
 }
 func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if gate := a.stopGate; gate != nil {
+		a.mu.Unlock()
+		<-gate
+		a.mu.Lock()
+	}
+	if a.failStops > 0 {
+		a.failStops--
+		return context.DeadlineExceeded
+	}
 	a.stopped = append(a.stopped, pb)
+	n := len(a.tones)
+	maps.DeleteFunc(a.tones, func(_, tone string) bool { return tone == pb })
+	if strings.HasSuffix(pb, "-ringing") && len(a.tones) == n {
+		return ari.ErrNotInStasis // 404: nothing plays under that name
+	}
 	return nil
 }
-func (a *bridgeARI) Hangup(_ context.Context, ch string) error {
+func (a *bridgeARI) Hangup(ctx context.Context, ch string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.down {
+		return context.DeadlineExceeded
+	}
 	a.hungUp = append(a.hungUp, ch)
 	return nil
 }
@@ -104,9 +192,17 @@ func (a *bridgeARI) CreateBridge(_ context.Context, id string) error {
 	a.bridged[id] = []string{}
 	return nil
 }
-func (a *bridgeARI) AddToBridge(_ context.Context, id, ch string) error {
+func (a *bridgeARI) AddToBridge(ctx context.Context, id, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.onAdd != nil {
+		if err := a.onAdd(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err // as an HTTP request that was cut off
+	}
 	a.bridged[id] = append(a.bridged[id], ch)
 	a.ops = append(a.ops, "bridge:"+ch)
 	return nil
@@ -118,6 +214,7 @@ func (a *bridgeARI) DestroyBridge(ctx context.Context, id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.destroyed = append(a.destroyed, id)
+	delete(a.bridged, id)
 	return nil
 }
 func (a *bridgeARI) lastSounds(ch string) []string {
@@ -197,7 +294,13 @@ type bridgeStore struct {
 	byCaller    map[string][]dispatch.BridgeTarget // MAC sum → targets
 	phones      map[uuid.UUID]string               // responder → number (default responderNum)
 	begun       []string                           // initiated_by
+	last        uuid.UUID                          // the bridge call begun last
 	answered    int
+	failAnswers int                     // how many records of an answer fail first
+	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
+	talked      bool                    // the placed calls have their answer in the log
+	failReads   int                     // how many reads of a placed call fail first
+	failRaises  int                     // how many escalations fail first
 	finished    map[uuid.UUID]string
 	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
 	alertWaits  bool                 // the responder's menu can answer an alert
@@ -218,6 +321,10 @@ func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC
 func (s *bridgeStore) Escalate(_ context.Context, id uuid.UUID, reason, scope string, every time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failRaises > 0 {
+		s.failRaises--
+		return errors.New("db down")
+	}
 	e := id.String() + " " + reason + " " + scope
 	if every > 0 {
 		e += " every " + every.String()
@@ -258,13 +365,28 @@ func (s *bridgeStore) BeginBridgeCall(_ context.Context, _ uuid.UUID, by string)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.begun = append(s.begun, by)
-	return uuid.NewV7(), nil
+	s.last = uuid.NewV7()
+	return s.last, nil
 }
 func (s *bridgeStore) BridgeCallAnswered(context.Context, uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failAnswers > 0 {
+		s.failAnswers--
+		return errors.New("db down")
+	}
 	s.answered++
 	return nil
+}
+func (s *bridgeStore) BridgeCallLeft(_ context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failReads > 0 {
+		s.failReads--
+		return dispatch.BridgeCallLeft{}, errors.New("db down")
+	}
+	_, ended := s.finished[id]
+	return dispatch.BridgeCallLeft{Incident: s.placed[id], Waiting: !s.talked && !ended, Answered: s.talked}, nil
 }
 func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error {
 	if s.slowFinish {
@@ -273,6 +395,9 @@ func (s *bridgeStore) FinishBridgeCall(ctx context.Context, id uuid.UUID, result
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if result == dispatch.BridgeConnected && s.answered == 0 && !s.talked {
+		return fmt.Errorf("%w: a bridge call is connected only once answered", dispatch.ErrRejected)
+	}
 	if _, done := s.finished[id]; !done {
 		s.finished[id] = result
 	}
@@ -508,7 +633,7 @@ func TestBridgeCallerNoAnswerGoesToACoordinator(t *testing.T) {
 			}
 			waitFor(t, "the hand-over", func() bool { return len(a.handedOver()) == 1 })
 			if !slices.Equal(a.handedOver(), []string{"in-1→" + FallbackContext}) || !slices.Equal(st.results(), []string{dispatch.BridgeNoAnswer}) ||
-				!slices.Equal(st.escalations(), []string{vht.IncidentID.String() + " bridge_unanswered bridge:in-1"}) ||
+				!slices.Equal(st.escalations(), []string{vht.IncidentID.String() + " bridge_unanswered bridge:" + st.last.String()}) ||
 				slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-no-answer") {
 				t.Fatalf("handed over %v results %v escalated %v plays %v", a.handedOver(), st.results(), st.escalated, a.plays)
 			}
@@ -840,13 +965,8 @@ func TestBridgeIsDestroyedAfterASlowLogWrite(t *testing.T) {
 	b.Handle(context.Background(), Event{Type: EventStasisStart, ChannelID: "leg-1", Args: a.args[0]})
 	st.slowFinish = true
 	b.Handle(context.Background(), Event{Type: EventStasisEnd, ChannelID: "in-1"})
-	if len(a.bridged) != 1 {
-		t.Fatalf("bridges %v", a.bridged)
-	}
-	for id := range a.bridged {
-		if !slices.Contains(a.destroyed, id) {
-			t.Fatalf("the bridge outlived a slow log write: destroyed %v", a.destroyed)
-		}
+	if len(a.bridged) != 0 || len(a.destroyed) != 1 {
+		t.Fatalf("the bridge outlived a slow log write: destroyed %v", a.destroyed)
 	}
 	if !strings.Contains(logs.String(), "bridge call end not logged") || !a.wasHungUp("leg-1") {
 		t.Fatalf("logs %s hung up %v", logs.String(), a.hungUp)

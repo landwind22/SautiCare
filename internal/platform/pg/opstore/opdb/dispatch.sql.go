@@ -696,10 +696,15 @@ func (q *Queries) DispatchEscalate(ctx context.Context, arg DispatchEscalatePara
 const dispatchEscalations = `-- name: DispatchEscalations :many
 SELECT DISTINCT ('escalate:' || (payload ->> 'reason') || ':' || coalesce(payload ->> 'role', '-'))::text AS escalation
 FROM op.incident_events
-WHERE incident_id = $1::uuid AND type = 'incident.escalated' ORDER BY 1
+WHERE incident_id = $1::uuid AND type = 'incident.escalated'
+  AND NOT (payload ->> 'reason' = 'dispatch_suspended'
+           AND recorded_at < coalesce((SELECT max(l.recorded_at) FROM op.dispatch_control_log l WHERE l.action = 'suspended'), '-infinity'::timestamptz))
+ORDER BY 1
 `
 
-// Escalation keys (incident.EscalationKey): once per reason and role.
+// Escalation keys (incident.EscalationKey): once per reason and role. A
+// dispatch_suspended recorded before the latest suspension is left out: each
+// suspension is told to a coordinator (op.dispatch_escalate keys it so).
 func (q *Queries) DispatchEscalations(ctx context.Context, incidentID pgtype.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, dispatchEscalations, incidentID)
 	if err != nil {

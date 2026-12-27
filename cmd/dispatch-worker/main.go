@@ -95,9 +95,11 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 	store := opstore.New(pool)
+	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, pool)
 	msg, err := pickMessenger(senv, os.Getenv("SAUTI_AT_API_KEY"), func() (messenger, error) {
 		return smsChannel(ctx, cfg, store, senv)
-	}, log)
+	}, reg, log)
 	if err != nil {
 		return err
 	}
@@ -111,7 +113,6 @@ func run(log *slog.Logger) error {
 	// dispatch is, so an alert reaches a person; intake-gw's watchdog
 	// escalates untouched incidents independently of this process.
 	var leading atomic.Bool
-	reg := metrics.NewRegistry()
 	passFailures := reg.Counter("sauti_dispatch_pass_failures_total", "Dispatch passes that failed and were escalated.")
 	lastPassAge := reg.Gauge("sauti_dispatch_last_pass_age_seconds", "Seconds since the leader's last successful pass (0 on a standby).")
 	gauges := newDispatchGauges(reg)
@@ -274,15 +275,19 @@ type messenger interface {
 // key provider exists (P0: the worker opens responders' and callers'
 // numbers). With Africa's Talking credentials the worker sends real SMS
 // (the sandbox by default); without them it simulates delivery, logging
-// identifiers only (development and tests).
-func pickMessenger(senv, apiKey string, real func() (messenger, error), log *slog.Logger) (messenger, error) {
+// identifiers only (development and tests). Either way the results are counted.
+func pickMessenger(senv, apiKey string, real func() (messenger, error), reg *metrics.Registry, log *slog.Logger) (smsResults, error) {
 	if senv == "production" {
-		return nil, errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")
+		return smsResults{}, errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")
 	}
+	var m messenger = simMessenger{log: log}
 	if apiKey != "" {
-		return real()
+		var err error
+		if m, err = real(); err != nil {
+			return smsResults{}, err
+		}
 	}
-	return simMessenger{log: log}, nil
+	return newSMSResults(m, reg, log), nil
 }
 
 // smsChannel is the Africa's Talking SMS channel over the egress client.

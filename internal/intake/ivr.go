@@ -48,6 +48,25 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 	if err != nil {
 		return IVRTurn{}, err
 	}
+	return s.play(ctx, call, pr)
+}
+
+// play is the turn that shows pr. A call that shares its report is not asked
+// where to call back: the report keeps the number it came from, which is the
+// number this call shows.
+func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, error) {
+	if pr.Kind == KindCallback {
+		shared, err := s.shared(ctx, call.IncidentID)
+		if err != nil {
+			return IVRTurn{}, err
+		}
+		if shared {
+			sess := ivrSession(call)
+			if pr, err = s.answer(ctx, call.IncidentID, &sess, KindCallback, "1", true); err != nil {
+				return IVRTurn{}, err
+			}
+		}
+	}
 	call.Shown = pr.Kind
 	return IVRTurn{Call: call, Prompt: pr}, nil
 }
@@ -99,6 +118,5 @@ func (s *Service) AnswerIVR(ctx context.Context, call IVRCall, input string) (IV
 	if err != nil {
 		return IVRTurn{}, err
 	}
-	call.Shown = pr.Kind
-	return IVRTurn{Call: call, Prompt: pr}, nil
+	return s.play(ctx, call, pr)
 }

@@ -1234,7 +1234,7 @@ FROM op.incidents i
 LEFT JOIN op.coordinator_calls c ON c.incident_id = i.id
 CROSS JOIN LATERAL (
     SELECT max(d.seq) AS seq,
-           min(d.recorded_at) AS oldest_at,
+           min(d.oldest_at) AS oldest_at,
            array_agg(d.reason ORDER BY d.seq) AS reasons,
            array_agg(d.role ORDER BY d.seq) AS roles
     FROM (
@@ -1242,7 +1242,7 @@ CROSS JOIN LATERAL (
                e.payload ->> 'reason' AS reason,
                coalesce(e.payload ->> 'role', '') AS role,
                e.seq,
-               e.recorded_at
+               min(e.recorded_at) OVER () AS oldest_at
         FROM op.incident_events e
         WHERE e.incident_id = i.id
           AND e.type = 'incident.escalated'
@@ -1251,9 +1251,7 @@ CROSS JOIN LATERAL (
     ) d
 ) l
 WHERE i.state NOT IN ('closed', 'merged') AND l.seq IS NOT NULL
-ORDER BY
-    CASE i.severity WHEN 'red' THEN 0 WHEN 'yellow' THEN 1 WHEN 'green' THEN 2 ELSE 3 END ASC,
-    l.oldest_at ASC
+ORDER BY op.coordinator_rank(i.severity, i.danger) ASC, l.oldest_at ASC
 `
 
 type ConsoleListUnackedEscalationsRow struct {

@@ -512,7 +512,7 @@ tests:
         values: '10x8'
       - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
         values: '1x8'
-      - series: 'sauti_outbox_poison_total{instance="outbox-relay-a"}'
+      - series: 'sauti_outbox_halted{instance="outbox-relay-a"}'
         values: '0x8'
       - series: 'sauti_audit_chain_diverged{instance="outbox-relay-a"}'
         values: '0x8'
@@ -566,7 +566,7 @@ tests:
 
   - name: an outbox poison row pages
     input_series:
-      - series: 'sauti_outbox_poison_total{instance="outbox-relay-a"}'
+      - series: 'sauti_outbox_halted{instance="outbox-relay-a"}'
         values: '0 0 1 1 1'
     alert_rule_test:
       - eval_time: 1m
@@ -577,7 +577,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: page }
             exp_annotations:
-              summary: outbox-relay recorded a poison row that violates the audit payload contract.
+              summary: A poison row that violates the audit payload contract holds the audit relay; it is tried again every minute.
               runbook: docs/runbooks/outbox-poison-row.md
 
   - name: a diverged audit chain pages
@@ -653,4 +653,344 @@ tests:
           - exp_labels: { severity: warn }
             exp_annotations:
               summary: The voice line cannot look numbers up; callers with a helper on the way are not offered the connection.
+              runbook: docs/runbooks/ivr-controller-down.md
+
+  - name: a suspension pages until dispatch resumes
+    input_series:
+      - series: 'sauti_dispatch_suspended{instance="a"}'
+        values: '0 1 1 1 0 0'
+      - series: 'sauti_dispatch_suspended{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiDispatchSuspended
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SautiDispatchSuspended
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: Dispatch is suspended; no responder is alerted, and every report goes to the coordinators.
+              runbook: docs/runbooks/suspension-and-resumption.md
+      - eval_time: 5m
+        alertname: SautiDispatchSuspended
+        exp_alerts: []
+
+  - name: dispatch passes that keep failing warn
+    input_series:
+      - series: 'sauti_dispatch_pass_failures_total{instance="a"}'
+        values: '0 1 1 3 4 4'
+      - series: 'sauti_dispatch_pass_failures_total{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiDispatchPassFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchPassFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Dispatch passes keep failing for some incidents; coordinators are taking them.
+              runbook: docs/runbooks/dispatch-worker-down.md
+
+  - name: messages that mostly fail page
+    input_series:
+      - series: 'sauti_sms_sent_total{instance="a"}'
+        values: '5x6'
+      - series: 'sauti_sms_refused_total{instance="a"}'
+        values: '0 0 2 3 4 4 4'
+      - series: 'sauti_sms_unknown_total{instance="a"}'
+        values: '0 1 1 2 2 2 2'
+      - series: 'sauti_sms_sent_total{instance="b"}'
+        values: '0x6'
+      - series: 'sauti_sms_refused_total{instance="b"}'
+        values: '0x6'
+      - series: 'sauti_sms_unknown_total{instance="b"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiSMSFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiSMSFailing
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: Most SMS messages are failing; responders, callers and health centres are not being told.
+              runbook: docs/runbooks/sms-gateway-down.md
+
+  - name: a few failures among many messages are quiet
+    input_series:
+      - series: 'sauti_sms_sent_total{instance="a"}'
+        values: '0+10x6'
+      - series: 'sauti_sms_refused_total{instance="a"}'
+        values: '0+1x6'
+      - series: 'sauti_sms_unknown_total{instance="a"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SautiSMSFailing
+        exp_alerts: []
+
+  - name: two callers who both fall back on a quiet night page
+    input_series:
+      - series: 'sauti_ussd_callbacks_total{instance="a"}'
+        values: '9 9 10 10 11 11 11'
+      - series: 'sauti_ussd_voice_fallback_total{instance="a"}'
+        values: '0 0 1 1 2 2 2'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiUSSDVoiceFallbackLowVolume
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDVoiceFallbackLowVolume
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: Most USSD callbacks in the last half hour fell back to the voice line; intake may be failing every caller.
+              runbook: docs/runbooks/intake-gateway-errors.md
+      - eval_time: 6m
+        alertname: SautiUSSDVoiceFallbackHigh
+        exp_alerts: []
+
+  - name: two fallbacks among many callbacks are quiet
+    input_series:
+      - series: 'sauti_ussd_callbacks_total{instance="a"}'
+        values: '0+10x6'
+      - series: 'sauti_ussd_voice_fallback_total{instance="a"}'
+        values: '0 0 1 1 2 2 2'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SautiUSSDVoiceFallbackLowVolume
+        exp_alerts: []
+
+  - name: refused callbacks page, a single probe does not
+    input_series:
+      - series: 'sauti_ussd_rejected_total{instance="a"}'
+        values: '0 1 1 1 2 2 2'
+      - series: 'sauti_ussd_rejected_total{instance="b"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiUSSDCallbacksRefused
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDCallbacksRefused
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: intake-gw refused USSD callbacks that carried its token; callers get no answer at all.
+              runbook: docs/runbooks/intake-gateway-errors.md
+
+  - name: requests without the token warn, and page nobody
+    input_series:
+      - series: 'sauti_ussd_wrong_token_total{instance="a"}'
+        values: '0 1 2 2 4 4 4'
+      - series: 'sauti_ussd_rejected_total{instance="a"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiUSSDWrongToken
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDCallbacksRefused
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiUSSDWrongToken
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Requests reach the USSD route without its token; if the network holds an old callback URL, callers get no answer at all.
+              runbook: docs/runbooks/intake-gateway-errors.md
+
+  - name: many reports from one number warn
+    input_series:
+      - series: 'sauti_reports_from_one_number{instance="a"}'
+        values: '1 4 5 5 5'
+      - series: 'sauti_reports_from_one_number{instance="b"}'
+        values: '0x4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiManyReportsFromOneNumber
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SautiManyReportsFromOneNumber
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: One phone number has opened five or more emergencies within an hour; every one is still served.
+              runbook: docs/runbooks/surge.md
+
+  - name: a count that cannot be read for ten minutes warns
+    input_series:
+      - series: 'sauti_reports_from_one_number_unread{instance="a"}'
+        values: '0 1 0 1x20'
+      - series: 'sauti_reports_from_one_number_unread{instance="b"}'
+        values: '0x23'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SautiReportsPerNumberUnread
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: SautiReportsPerNumberUnread
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: intake-gw cannot count the reports of each phone number, so nobody would hear of a number that opens many.
+              runbook: docs/runbooks/surge.md
+
+  - name: one process short of database connections warns
+    input_series:
+      - series: 'sauti_db_connections_in_use{instance="a"}'
+        values: '2x5'
+      - series: 'sauti_db_connections_max{instance="a"}'
+        values: '10x5'
+      - series: 'sauti_db_connections_in_use{instance="b"}'
+        values: '3 9 9 9 9 9'
+      - series: 'sauti_db_connections_max{instance="b"}'
+        values: '10x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiDatabaseConnectionsHigh
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDatabaseConnectionsHigh
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: A Sauti process is using at least 90 percent of its database connections; requests will soon wait.
+              runbook: docs/runbooks/surge.md
+
+  - name: a voice line that hears no events pages, one deaf instance does not
+    input_series:
+      - series: 'sauti_ivr_events_connected{instance="a"}'
+        values: '1 1 0 0 0 0'
+      - series: 'sauti_ivr_events_connected{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiVoiceLineDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SautiVoiceLineDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SautiVoiceLineDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: No ivr-controller receives Asterisk's events; voice callers reach only the coordinators' fallback line.
+              runbook: docs/runbooks/ivr-controller-down.md
+
+  - name: no ivr-controller at all pages for the line and for outbound calls
+    input_series:
+      - series: 'sauti_ivr_events_connected{instance="a"}'
+        values: '1 stale'
+      - series: 'sauti_ivr_outbound_ready{instance="a"}'
+        values: '1 stale'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: SautiVoiceLineDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SautiVoiceLineDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: No ivr-controller receives Asterisk's events; voice callers reach only the coordinators' fallback line.
+              runbook: docs/runbooks/ivr-controller-down.md
+      - eval_time: 2m
+        alertname: SautiOutboundCallsDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SautiOutboundCallsDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: No ivr-controller can place calls; coordinators, responders and health centres are not being rung.
+              runbook: docs/runbooks/voice-alerts-failing.md
+
+  - name: a change of outbound leader is quiet, no leader pages
+    input_series:
+      - series: 'sauti_ivr_outbound_ready{instance="a"}'
+        values: '1 0 0 0 0 0 0'
+      - series: 'sauti_ivr_outbound_ready{instance="b"}'
+        values: '0 0 1 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SautiOutboundCallsDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SautiOutboundCallsDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiOutboundCallsDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: No ivr-controller can place calls; coordinators, responders and health centres are not being rung.
+              runbook: docs/runbooks/voice-alerts-failing.md
+
+  - name: voice calls that mostly end with a coordinator page
+    input_series:
+      - series: 'sauti_ivr_calls_total{instance="a"}'
+        values: '0 1 2 4 5 5'
+      - series: 'sauti_ivr_handed_over_total{instance="a"}'
+        values: '0 0 1 3 4 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiVoiceHandoverHigh
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiVoiceHandoverHigh
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: Most voice calls go to the coordinators; Sauti may be unable to serve them.
+              runbook: docs/runbooks/ivr-controller-down.md
+
+  - name: some hand-overs among many calls are quiet
+    input_series:
+      - series: 'sauti_ivr_calls_total{instance="a"}'
+        values: '0+10x5'
+      - series: 'sauti_ivr_handed_over_total{instance="a"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SautiVoiceHandoverHigh
+        exp_alerts: []
+
+  - name: a hand-over not yet stored pages before it can be lost
+    input_series:
+      - series: 'sauti_ivr_handovers_unrecorded{instance="a"}'
+        values: '0 1 0 1 1 1'
+      - series: 'sauti_ivr_handovers_unrecorded{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SautiIVRHandoverUnrecorded
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiIVRHandoverUnrecorded
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: A voice hand-over is not yet stored, so its incident is not ringing; restarting ivr-controller now would lose it.
+              runbook: docs/runbooks/ivr-controller-down.md
+
+  - name: an unsupported Asterisk warns
+    input_series:
+      - series: 'sauti_ivr_asterisk_unsupported{instance="a"}'
+        values: '0 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SautiAsteriskUnsupported
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SautiAsteriskUnsupported
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Asterisk is not a release that Sauti supports, or does not tell its version; it may have known security flaws.
               runbook: docs/runbooks/ivr-controller-down.md

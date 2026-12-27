@@ -293,7 +293,8 @@ func TestLoadReadsDedupParameters(t *testing.T) {
 	if err != nil || b.Intake.DedupWindow.Duration != 15*time.Minute || b.Intake.DedupMaxZoneDistance != 1 {
 		t.Fatalf("dedup = %v / %d, %v", b.Intake.DedupWindow, b.Intake.DedupMaxZoneDistance, err)
 	}
-	for _, bad := range []string{"dedup_window: 0s\ndedup_max_zone_distance: 1\n", "dedup_window: 15m\ndedup_max_zone_distance: -1\n"} {
+	for _, bad := range []string{"dedup_window: 0s\ndedup_max_zone_distance: 1\n", "dedup_window: 15m\ndedup_max_zone_distance: -1\n",
+		"dedup_window: 15m\ndedup_max_zone_distance: 6\n"} {
 		fs := minimalFS()
 		fs["gated/intake.yaml"] = &fstest.MapFile{Data: []byte("resume_window: 10m\ndispatch_trigger_screen: 7\ndefault_screen_char_limit: 160\nscreen_char_limits: {}\nfuzzy_match_min_similarity: 0.45\nabandon_after: 120s\n" + bad)}
 		if _, err := Load(fs); err == nil {

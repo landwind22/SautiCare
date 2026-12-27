@@ -118,7 +118,10 @@ func (m *memIncidents) AppendBatch(_ context.Context, ps []incident.AppendParams
 	for _, a := range ps {
 		var e incident.Event
 		err := errors.New("no idempotency key")
-		if a.IdemKey != "" {
+		_, repeated := m.keys[a.IncidentID.String()+"|"+a.IdemKey] // the store returns a repeated event before it looks at the version
+		if p, _ := incident.Fold(m.events[a.IncidentID]); !repeated && a.ExpectedVersion != 0 && a.ExpectedVersion != p.Version {
+			err = incident.ErrVersionConflict
+		} else if a.IdemKey != "" {
 			e, err = m.appendLocked(a.IncidentID, a.Type, a.Payload, a.IdemKey, a.LogicVersion)
 		}
 		if err != nil {
@@ -168,6 +171,18 @@ func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, windo
 		}
 	}
 	return best, found, nil
+}
+
+func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, inc := range m.sessions {
+		if inc == id {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *memIncidents) IVRCallIncident(_ context.Context, callID string) (uuid.UUID, bool, error) {

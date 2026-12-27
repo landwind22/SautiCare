@@ -87,7 +87,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := pg.Connect(ctx, c.DSN(pg.StoreOperational, "op_intake"), "e2e", 8)
+	pool, err := pg.Connect(ctx, c.DSN(pg.StoreOperational, "op_intake"), "e2e", 20) // as intake-gw
 	if err != nil {
 		t.Fatal(err)
 	}

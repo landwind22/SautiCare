@@ -189,6 +189,15 @@ type BridgeTarget struct {
 	ResponderID uuid.UUID
 }
 
+// BridgeCallLeft is what a new leader reads about a bridge call that an
+// earlier one placed: its open incident, or the one that was merged into (zero:
+// none), and what the log says of the call.
+type BridgeCallLeft struct {
+	Incident uuid.UUID
+	Waiting  bool // neither answered nor ended
+	Answered bool
+}
+
 // Who began a bridge call, and how it ended (op.bridge_calls).
 const (
 	BridgeByVHT         = "vht"

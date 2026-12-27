@@ -502,8 +502,16 @@ threats:
       - An incident's messages go out as soon as it is planned; a later incident's slow or failing plan never holds them back
       - A coordinator line is held only while its call lasts; an early answer keeps it, an answered call with no key is hung up after the no-input time, and each new term frees lines whose channel Asterisk reports gone (never one it cannot be asked about)
       - A closed or merged incident's forward is neither texted nor called (the claim is ordered against the closure)
+      - "ADR-0068: a call joins only a case whose patient still waits; the watchdog covers assigned and on_scene cases; each suspension is told again; the coordinator line rings red or a danger sign first; the next leader finds the bridge calls that the last one left; tested alert rules page on a deaf voice line, on no outbound calls, on failing SMS, on refused USSD callbacks and on a suspension"
     verified_by:
       - internal/dispatch/deliver_test.go::TestAPlannedIncidentSendsWhileLaterOnesPlan
+      - internal/platform/pg/opstore/gaps_integration_test.go::TestACallNeverJoinsACaseAlreadyOnItsWayToCare
+      - internal/platform/pg/opstore/gaps_integration_test.go::TestTheWatchdogStillWatchesAfterOneAcceptance
+      - internal/platform/pg/opstore/gaps_integration_test.go::TestEverySuspensionIsToldToACoordinator
+      - internal/platform/pg/opstore/gaps_integration_test.go::TestTheMostDangerousCaseIsRungFirst
+      - internal/platform/ivr/lost_calls_test.go::TestTheNextLeaderFindsTheBridgeCallsLeftBehind
+      - cmd/ivr-controller/main_test.go::TestTheVoiceLineExportsWhetherItWorks
+      - cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult
       - internal/platform/ivr/outbound_test.go::TestAnEarlyAnswerKeepsTheLine
       - internal/platform/ivr/outbound_test.go::TestANewTermFreesLinesWhoseCallsEnded
       - internal/platform/ivr/outbound_test.go::TestAnAnsweredCallWithNoInputIsHungUp
@@ -573,8 +581,12 @@ threats:
       - "UX-1 (ADR-0034): a number whose report is open with nobody assigned yet hears exactly what an unknown number hears (the same prompts, the same key 0 for a coordinator, the same timing and hand-over), so the bridge is no oracle for whether a number has reported an emergency; the open report is escalated quietly (bridge_unanswered), off the call's path, at most once per incident per 10-minute window on the database's clock"
       - Neither party ever learns the other's number; a spoofed caller ID reaches only the voice of the other party, never a number or a record
       - "ADR-0067: the toll-free line offers a connection only where the bridge would make one, and says that an alert waits only while it can be answered. Every other number, also one whose finished report has nobody assigned, hears the emergency questions. Accepted residuals, for the Data Protection Officer to review: a forged number learns that one of these two things waits for it, with no name, place or number. An alert can wait for up to an hour, and an attacker can cause one with a false report, so they can test whether a number is a registered responder's. A forged number with an unfinished report hears the next unanswered question, as it did before ADR-0067"
+      - "ADR-0068: a forged number that joins, or began, somebody's unfinished report can add answers, but it can neither close the report nor change the number to call back, once a second session has worked on it"
     verified_by:
       - internal/platform/ivr/frontdoor_test.go::TestOffers
+      - internal/intake/ivr_test.go::TestAVoiceCallCannotTakeASharedReportAway
+      - internal/intake/ivr_test.go::TestAForgedCallThatCameFirstCannotTakeTheReportAway
+      - internal/intake/ivr_test.go::TestASessionThatJoinsAtTheLastMomentKeepsItsReport
       - internal/platform/ivr/bridge_test.go::TestBridgeUnknownNumber
       - internal/platform/ivr/bridge_test.go::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber
       - internal/platform/ivr/dialplan_test.go::TestFallbackMasksTheCallerBeforeAnyDial

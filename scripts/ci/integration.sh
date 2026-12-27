@@ -8,4 +8,5 @@ if [ "$(go env CGO_ENABLED)" = "1" ]; then
   args+=(-race)
 fi
 go test "${args[@]}" ./...
+tests/load/run.sh
 scripts/ci/binary-smoke.sh

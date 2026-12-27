@@ -67,17 +67,32 @@ func TestBridgeTargetsAndLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || !left.Waiting || left.Answered { // for a new leader (ADR-0068)
+		t.Fatalf("the bridge call left behind: %+v %v", left, err)
+	}
+	if left, err := r.ivr.BridgeCallLeft(ctx, uuid.NewV7()); err != nil || left != (dispatch.BridgeCallLeft{}) {
+		t.Fatalf("an unknown bridge call has an incident: %v", err)
+	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeConnected); err == nil {
 		t.Fatal("connected without being answered")
 	}
 	if err := r.ivr.BridgeCallAnswered(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left.Incident != r.incident || left.Waiting || !left.Answered {
+		t.Fatalf("an answered bridge call left behind: %+v %v", left, err)
+	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeConnected); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ivr.FinishBridgeCall(ctx, id, dispatch.BridgeFailed); err != nil {
 		t.Fatal(err) // a second end is a no-op
+	}
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET state = 'closed' WHERE id = $1", r.incident); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := r.ivr.BridgeCallLeft(ctx, id); err != nil || left != (dispatch.BridgeCallLeft{Answered: true}) {
+		t.Fatalf("a bridge call of a closed incident: %+v %v", left, err)
 	}
 	var result string
 	var secs float64
@@ -126,6 +141,24 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 	got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour})
 	if err != nil || len(got) != 1 || got[0].IncidentID != r.incident || got[0].ResponderID != vht {
 		t.Fatalf("the merged report's caller reaches the survivor's responder: %+v %v", got, err)
+	}
+	// A bridge call of the report leads a new leader to the survivor, until that
+	// has closed as well (ADR-0068).
+	owner := r.c.Owner(t, pg.StoreOperational)
+	call := uuid.NewV7()
+	if _, err := owner.Exec(ctx, "INSERT INTO op.bridge_calls (id, incident_id, initiated_by) VALUES ($1, $2, 'caller')", call, member.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		state string
+		want  uuid.UUID
+	}{{"closed", uuid.UUID{}}, {"dispatching", r.incident}} {
+		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = $2 WHERE id = $1", r.incident, tc.state); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := r.ivr.BridgeCallLeft(ctx, call); err != nil || left.Incident != tc.want {
+			t.Errorf("survivor %s: %+v %v, want incident %v", tc.state, left, err, tc.want)
+		}
 	}
 	if err := r.console.SplitIncident(ctx, r.incident, member.IncidentID, uuid.NewV7()); err != nil {
 		t.Fatal(err)

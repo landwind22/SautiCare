@@ -20,6 +20,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/ari"
 )
 
 // Forwarding calls and coordinator escalation calls (M2 Part B Task 11;
@@ -41,8 +42,98 @@ type outboundHandler interface {
 	Handle(ctx context.Context, e Event)
 }
 
-// Handle routes one event; an answered call of no known kind is hung up.
+// Handle runs one event to its end; an answered call of no known kind is hung
+// up.
 func (o Outbound) Handle(ctx context.Context, e Event) {
+	for _, h := range o.route(e) {
+		h.Handle(ctx, e)
+	}
+}
+
+// laneDepth is how many events one kind of call may have waiting before the
+// event stream itself waits for it.
+const laneDepth = 1024
+
+// keyGrace is how long after the end of a term a key that somebody pressed
+// before it may still take to be recorded: longer than one store call (3 s), so
+// that a key which waits behind a slow one still has its turn.
+const keyGrace = 5 * time.Second
+
+// Lanes returns a Handle that gives each kind of call its own queue, so that a
+// slow database or Asterisk request for one kind (up to its own deadline)
+// never holds back another: a coordinator's key is heard while a bridge call is
+// being looked up. One kind's events stay in order. Those still queued when the
+// term ends are the next leader's, except a key: the person who pressed it will
+// not press it again, and a health centre is called only once. The answer of
+// that call may be queued before the key, which means nothing without it. Bridge
+// calls are the exception: the next leader finds them in Asterisk (Adopt).
+// wait ends the lanes once the stream has: it returns when the event each is on
+// is done.
+func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
+	return lanesOf(ctx, o.route)
+}
+
+func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle func(Event), wait func()) {
+	lanes := map[outboundHandler]chan Event{}
+	var running sync.WaitGroup
+	keys, over := context.WithCancel(context.WithoutCancel(ctx))
+	context.AfterFunc(ctx, func() { time.AfterFunc(keyGrace, over) })
+	return func(e Event) {
+			for _, h := range route(e) {
+				lane := lanes[h]
+				if lane == nil {
+					lane = make(chan Event, laneDepth)
+					lanes[h] = lane
+					_, bridge := h.(*Bridge)
+					running.Go(func() {
+						for e := range lane {
+							switch {
+							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart && !forBridge(e)):
+								h.Handle(keys, e)
+							case ctx.Err() == nil:
+								h.Handle(ctx, e)
+							}
+						}
+					})
+				}
+				lane <- e
+			}
+		}, func() {
+			for _, lane := range lanes {
+				close(lane)
+			}
+			running.Wait()
+			over()
+		}
+}
+
+// forBridge reports whether an answered call is the bridge's, whether or not
+// this process runs one.
+func forBridge(e Event) bool {
+	return len(e.Args) > 0 && (e.Args[0] == "bridge" || e.Args[0] == "bridge-leg")
+}
+
+// unknown ends an answered call of no known kind.
+type unknown struct{ ari AlertARI }
+
+func (u unknown) Handle(ctx context.Context, e Event) {
+	if u.ari == nil {
+		return
+	}
+	// A call put through with no bridge in this process (no caller ID or
+	// dial template configured): a coordinator answers (rule 14).
+	if c, ok := u.ari.(interface {
+		Continue(ctx context.Context, channelID, dialContext, extension string, priority int) error
+	}); ok && len(e.Args) > 0 && e.Args[0] == "bridge" {
+		if err := c.Continue(ctx, e.ChannelID, FallbackContext, "s", 1); err == nil {
+			return
+		}
+	}
+	_ = u.ari.Hangup(ctx, e.ChannelID) // not a call Sauti placed: end it
+}
+
+// route lists the kinds of call that an event concerns.
+func (o Outbound) route(e Event) []outboundHandler {
 	byKind := map[string]outboundHandler{}
 	if o.Alerts != nil {
 		byKind["alert"] = o.Alerts
@@ -62,31 +153,14 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	if e.Type == EventStasisStart {
 		if len(e.Args) > 0 {
 			if h, ok := byKind[e.Args[0]]; ok {
-				h.Handle(ctx, e)
-				return
+				return []outboundHandler{h}
 			}
 		}
-		if o.ARI == nil {
-			return
-		}
-		// A call put through with no bridge in this process (no caller ID or
-		// dial template configured): a coordinator answers (rule 14).
-		if c, ok := o.ARI.(interface {
-			Continue(ctx context.Context, channelID, dialContext, extension string, priority int) error
-		}); ok && len(e.Args) > 0 && e.Args[0] == "bridge" {
-			if err := c.Continue(ctx, e.ChannelID, FallbackContext, "s", 1); err == nil {
-				return
-			}
-		}
-		_ = o.ARI.Hangup(ctx, e.ChannelID) // not a call Sauti placed: end it
-		return
+		return []outboundHandler{unknown{o.ARI}}
 	}
 	// Every other event goes to each kind once (the bridge serves two kinds).
-	for _, h := range []outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Desk, o.Bridge} {
-		if h != nil && !reflect.ValueOf(h).IsNil() {
-			h.Handle(ctx, e)
-		}
-	}
+	return slices.DeleteFunc([]outboundHandler{o.Alerts, o.Forwards, o.Coordinator, o.Desk, o.Bridge},
+		func(h outboundHandler) bool { return reflect.ValueOf(h).IsNil() })
 }
 
 // ForwardStore is the store as forwarding calls see it (op_ivr).
@@ -315,13 +389,11 @@ func (f *ForwardCalls) arm(ctx context.Context, ch string, st *forwardCall) {
 }
 
 // noInput hangs up an answered forwarding call that heard no key it offers
-// for the no-input time.
+// for the no-input time. The end of the call removes its state: a key that was
+// pressed before the hang-up may still wait in the lane, ahead of that event.
 func (f *ForwardCalls) noInput(ctx context.Context, ch string, st *forwardCall) {
 	f.mu.Lock()
 	live := f.calls[ch] == st
-	if live {
-		delete(f.calls, ch) // a forwarding call holds no line: nothing else to free
-	}
 	f.mu.Unlock()
 	if !live {
 		return
@@ -855,13 +927,18 @@ func bounded[T any](ctx context.Context, d time.Duration, f func(context.Context
 
 // endAfter plays a closing prompt and returns its playback ID, to hang up on
 // once it has been heard (ARI plays asynchronously: hanging up at once would
-// cut it off); a prompt that cannot be played ends the call at once.
+// cut it off); a prompt that cannot be played ends the call at once. A channel
+// that has left the application is somebody else's by now, perhaps a
+// coordinator's: it is left alone.
 func endAfter(ctx context.Context, a AlertARI, ch, pb string, sounds []string) string {
-	if err := a.Play(ctx, ch, pb, sounds); err != nil {
-		_ = hangupFresh(ctx, a, ch)
-		return ""
+	err := a.Play(ctx, ch, pb, sounds)
+	if err == nil {
+		return pb
 	}
-	return pb
+	if !errors.Is(err, ari.ErrNotInStasis) {
+		_ = hangupFresh(ctx, a, ch)
+	}
+	return ""
 }
 
 // hangupTimeout bounds a hang-up made on a deadline of its own.

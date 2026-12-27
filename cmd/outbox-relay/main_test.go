@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/platform/metrics"
@@ -41,5 +45,56 @@ func TestSuccessfulCheckpointClearsTheDivergenceGauge(t *testing.T) {
 	got := scrape(t, reg)
 	if !strings.Contains(got, "\nsauti_audit_chain_diverged 0\n") || !strings.Contains(got, "\nsauti_audit_checkpoints_total 1\n") {
 		t.Fatalf("after a successful checkpoint:\n%s", got)
+	}
+}
+
+// ADR-0068: a poison row holds the relay, not the process. The gauge that pages
+// stays up for Prometheus to read, the row is tried again, and the relay goes
+// on by itself once the row is corrected. Any other end of the relay ends the
+// term as before.
+func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		m := newRelayMetrics(reg)
+		halted := func() float64 { v, _ := reg.Value("sauti_outbox_halted"); return v }
+		var corrected atomic.Bool
+		broken := errors.New("lost the lock")
+		done := make(chan error, 1)
+		go func() {
+			done <- m.relayPastPoison(t.Context(), slog.New(slog.DiscardHandler), time.Minute, func(context.Context) error {
+				if !corrected.Load() {
+					m.Poison()
+					return fmt.Errorf("relay: %w", audit.ErrPoisonRow)
+				}
+				m.Relayed(1)
+				time.Sleep(time.Minute) // the relay goes on within its term
+				return broken
+			})
+		}()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if len(done) != 0 || halted() != 1 {
+			t.Fatalf("after an hour on a poison row: ended %v, halted %v", len(done) == 1, halted())
+		}
+		corrected.Store(true)
+		time.Sleep(time.Minute + time.Second)
+		if len(done) != 0 || halted() != 0 {
+			t.Fatalf("a relay that runs again: ended %v, halted %v", len(done) == 1, halted())
+		}
+		if err := <-done; !errors.Is(err, broken) || halted() != 0 {
+			t.Fatalf("after the correction: %v, halted %v", err, halted())
+		}
+	})
+	// A term that ends on the poison row leaves the page to the next leader.
+	reg := metrics.NewRegistry()
+	m := newRelayMetrics(reg)
+	ctx, cancel := context.WithCancel(t.Context())
+	err := m.relayPastPoison(ctx, slog.New(slog.DiscardHandler), time.Hour, func(context.Context) error {
+		m.Poison()
+		cancel()
+		return audit.ErrPoisonRow
+	})
+	if v, _ := reg.Value("sauti_outbox_halted"); !errors.Is(err, context.Canceled) || v != 0 {
+		t.Fatalf("a term that ended: %v, halted %v", err, v)
 	}
 }

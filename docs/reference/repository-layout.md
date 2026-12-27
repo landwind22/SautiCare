@@ -50,7 +50,7 @@ The test fails when a present or planned path is not a directory, or when a top-
 | Deployment | `deploy/` | present | `deploy/console-api/` container and HTTP/2 Nginx proxy templates ([ADR-0051](../adr/ADR-0051-console-m5-enterprise-hardening-and-boardhub.md)); `ansible/`, `quadlet/`, `haproxy/` and `patroni/` homes remain planned for P0 (roadmap phase 9) |
 | `tests/` end-to-end | `tests/e2e/` | present | |
 | `tests/` USSD simulator | `internal/platform/sim/` | deviation | Moves to `tests/` in Phase B. Open pull requests import it, so it stays until they merge |
-| `tests/` load | `tests/load/` | present | M7 synthetic load scaffolding (200 sessions / 50 incidents); not a production-hardware run |
+| `tests/` load | `tests/load/` | present | the load targets, and the run of the load test (`tests/e2e/load_test.go`: 200 callers at once, 50 open emergencies); synthetic, not a production-hardware run |
 | `tests/` drills | `tests/drills/` | present | M7 ledger/projection drill scaffolding; real-hardware runs wait for P0 (phase 9) |
 | Docs | `docs/adr/`, `docs/runbooks/` | present | Decision records and runbooks; the requirement-to-test map is [`docs/traceability.md`](../traceability.md); merge SHAs and remaining gates after PR 31 and PR 32 are in [`docs/reference/post-merge-pr31-pr32.md`](post-merge-pr31-pr32.md) |
 | Not in the reference | `governance/`, `threat-model/` | deviation | Required paths under the owner's engineering rules: the AI risk register and AIBOM, amendment records, the threat model and their gates ([ADR-0016](../adr/ADR-0016-living-documentation-mapping.md)) |

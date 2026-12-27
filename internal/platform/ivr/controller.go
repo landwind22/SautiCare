@@ -91,6 +91,9 @@ type Options struct {
 	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
 	// an offer was heard: they opened no report of their own.
 	LookupFailures, DroppedAtDoor *metrics.Counter
+	// Calls counts calls that entered the application, HandedOver those that
+	// Sauti put through to a coordinator because it could not go on.
+	Calls, HandedOver *metrics.Counter
 }
 
 // maxCallbackDigits bounds a typed callback number (E.164 is at most 15).
@@ -312,6 +315,22 @@ func (c *Controller) lostLocked(p *pendingEscalation, err error) {
 	}
 }
 
+// OpenCalls is how many calls the controller is serving.
+func (c *Controller) OpenCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.workers)
+}
+
+// UnrecordedHandOvers is how many hand-over escalations are not yet stored.
+// They live in this process only, so a person should hear of one that stays
+// here before a restart can lose it.
+func (c *Controller) UnrecordedHandOvers() int {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	return len(c.escalating)
+}
+
 // Wait returns once every call's worker, and every hand-over escalation
 // still being retried, has finished.
 func (c *Controller) Wait() {
@@ -336,17 +355,22 @@ const readoptAfter = 5 * time.Second
 func (c *Controller) Run(ctx context.Context, client *ari.Client) error {
 	defer c.Wait()
 	return client.Stream(ctx, func() {
-		c.running.Go(func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(adoptGrace):
-			}
-			if err := c.Adopt(ctx); err != nil {
-				c.log.Error("ivr adopt after (re)connect failed", "err", err)
-			}
-		})
+		c.running.Go(func() { c.onConnect(ctx) })
 	}, func(e ari.Event) { c.Handle(ctx, e) })
+}
+
+// onConnect adopts the calls lost while the stream was down. A failure is
+// tried again: the stream may never drop to bring another chance.
+func (c *Controller) onConnect(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(adoptGrace):
+	}
+	if err := c.Adopt(ctx); err != nil {
+		c.log.Error("ivr adopt after (re)connect failed; trying again", "err", err)
+		c.readopt(ctx)
+	}
 }
 
 // readopt schedules one adoption readoptAfter from now, however many
@@ -461,6 +485,9 @@ func (c *Controller) Handle(ctx context.Context, e Event) {
 	if w == nil {
 		if e.Type != EventStasisStart || c.adopted[e.ChannelID] {
 			return
+		}
+		if c.opt.Calls != nil {
+			c.opt.Calls.Add(1)
 		}
 		w = &worker{wake: make(chan struct{}, 1), call: &call{ch: e.ChannelID}}
 		c.workers[e.ChannelID] = w
@@ -723,6 +750,9 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 func (c *Controller) handOver(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
 	c.leftAtDoor(st)
+	if c.opt.HandedOver != nil {
+		c.opt.HandedOver.Add(1)
+	}
 	c.escalate(ctx, st)
 	c.present(ctx, st)
 	octx, cancel := c.op(ctx)

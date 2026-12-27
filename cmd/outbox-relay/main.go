@@ -52,6 +52,7 @@ type relayMetrics struct {
 	checkpts *metrics.Counter
 	diverged *metrics.Gauge
 	leader   *metrics.Gauge
+	halted   *metrics.Gauge
 }
 
 func newRelayMetrics(reg *metrics.Registry) relayMetrics {
@@ -62,12 +63,19 @@ func newRelayMetrics(reg *metrics.Registry) relayMetrics {
 		checkpts: reg.Counter("sauti_audit_checkpoints_total", "Signed audit checkpoints written."),
 		diverged: reg.Gauge("sauti_audit_chain_diverged", "1 when the ledger no longer matches the last witnessed checkpoint."),
 		leader:   reg.Gauge("sauti_outbox_leader", "1 while this instance holds the relay leader lock."),
+		halted:   reg.Gauge("sauti_outbox_halted", "1 while a poison row holds the audit relay."),
 	}
 }
 
-func (m relayMetrics) Relayed(n int)       { m.relayed.Add(float64(n)) }
+func (m relayMetrics) Relayed(n int) {
+	m.halted.Set(0) // the row that held the relay has been corrected
+	m.relayed.Add(float64(n))
+}
 func (m relayMetrics) Lag(d time.Duration) { m.lag.Set(d.Seconds()) }
-func (m relayMetrics) Poison()             { m.poison.Add(1) }
+func (m relayMetrics) Poison() {
+	m.halted.Set(1)
+	m.poison.Add(1)
+}
 
 // checkpointed records the outcome of one checkpoint attempt.
 func (m relayMetrics) checkpointed(log *slog.Logger, c audit.Checkpoint, err error) {
@@ -134,6 +142,7 @@ func run(log *slog.Logger) error {
 	defer auditPool.Close()
 
 	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, opPool)
 	m := newRelayMetrics(reg)
 	ledger := auditstore.New(auditPool)
 	ops := opstore.New(opPool)
@@ -204,10 +213,33 @@ func run(log *slog.Logger) error {
 				}
 			}
 		}()
-		err = relay.Run(lctx, cfg.Platform.RelayPollInterval.Duration)
-		if errors.Is(err, audit.ErrPoisonRow) {
-			return fmt.Errorf("outbox-relay halted on a poison row; see docs/runbooks/outbox-poison-row.md: %w", err)
-		}
-		return err
+		return m.relayPastPoison(lctx, log, poisonRetry, func(c context.Context) error {
+			return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
+		})
 	})
+}
+
+// poisonRetry is how often a relay held by a poison row reads it again.
+const poisonRetry = time.Minute
+
+// relayPastPoison runs the relay and, when a poison row holds it, keeps the
+// process and the leadership term alive and tries again every so often: the
+// halted gauge can then be scraped, checkpoints and partitions are kept up,
+// and the relay goes on by itself once the row is corrected. An exit would do
+// none of that: a supervisor's restarts reset the counter before Prometheus
+// ever read it. When the term ends, the gauge is the next leader's to raise.
+func (m *relayMetrics) relayPastPoison(ctx context.Context, log *slog.Logger, retry time.Duration, run func(context.Context) error) error {
+	defer m.halted.Set(0)
+	for {
+		err := run(ctx)
+		if !errors.Is(err, audit.ErrPoisonRow) {
+			return err
+		}
+		log.Error("outbox-relay held by a poison row; nothing is skipped (runbook: docs/runbooks/outbox-poison-row.md)", "err", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retry):
+		}
+	}
 }

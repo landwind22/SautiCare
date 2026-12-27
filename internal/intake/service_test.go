@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -603,5 +604,29 @@ func TestOutOfAreaFlagOffClosesAsToday(t *testing.T) {
 	c.send("5")
 	if p := c.projection(); p.State != incident.StateClosed || p.Escalated {
 		t.Fatalf("projection %+v", p)
+	}
+}
+
+// The store returns an event that it already has before it looks at the version,
+// so a batch sent again with its first version is no conflict. The fake has to
+// do the same, or the tests of retries prove nothing.
+func TestTheFakeTakesARepeatedBatchLikeTheStore(t *testing.T) {
+	m := newMemIncidents()
+	o, err := m.StartSession(t.Context(), incident.StartSession{Channel: incident.ChannelIVR, ProviderSessionID: "s1", IdemKey: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := []incident.AppendParams{{IncidentID: o.IncidentID, Type: incident.EvFlagged, Payload: []byte(`{"flag":"x"}`), IdemKey: "k", ExpectedVersion: 1}}
+	first, err := m.AppendBatch(t.Context(), batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := m.AppendBatch(t.Context(), batch)
+	if err != nil || again[0].Event.ID != first[0].Event.ID {
+		t.Fatalf("the same batch again: %v", err)
+	}
+	batch[0].IdemKey = "another"
+	if _, err := m.AppendBatch(t.Context(), batch); !errors.Is(err, incident.ErrVersionConflict) {
+		t.Fatalf("a new event with an old version: %v", err)
 	}
 }
