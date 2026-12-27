@@ -65,6 +65,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0065](ADR-0065-what-shows-that-912-has-a-request.md) | What shows that 912 has a request, and what the console says without proof | Accepted; superseded in part by ADR-0066 | 2026-12-27 |
 | [ADR-0066](ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md) | Only a clear "no" shows that 912 has nothing | Accepted | 2026-12-27 |
 | [ADR-0067](ADR-0067-one-code-and-one-number.md) | One USSD code and one toll-free number for callers and responders; triage stays a signed table of rules | Accepted | 2026-12-27 |
+| [ADR-0068](ADR-0068-nothing-is-lost-unseen.md) | No emergency, message or fault is lost unseen: a narrower merge, lost calls found again, and an alert for each silent failure | Accepted | 2026-12-27 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).
 

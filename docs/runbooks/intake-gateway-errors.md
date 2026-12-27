@@ -4,7 +4,7 @@
 |---|---|
 | Owner | Platform engineering on call, with the study coordinator |
 | Severity | SEV-1 if callers cannot report; otherwise SEV-2 |
-| Alert / trigger | `SautiUSSDVoiceFallbackHigh`, `SautiUSSDLatencyHigh`, `SautiResponderMenuFailing`, intake-gw logs `ussd intake failed`; `/readyz` fails; synthetic USSD monitor fails (M7); HTTP 404/403 spikes on the callback route |
+| Alert / trigger | `SautiUSSDVoiceFallbackHigh`, `SautiUSSDVoiceFallbackLowVolume`, `SautiUSSDCallbacksRefused`, `SautiUSSDLatencyHigh`, `SautiResponderMenuFailing`, intake-gw logs `ussd intake failed`; `/readyz` fails; synthetic USSD monitor fails (M7); HTTP 404/403 spikes on the callback route |
 | Last reviewed: | 2026-12-27 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
@@ -18,6 +18,8 @@ Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-a
 ## Triggers and detection
 
 * `SautiUSSDVoiceFallbackHigh`: more than 5 percent of USSD callbacks (`sauti_ussd_voice_fallback_total` / `sauti_ussd_callbacks_total`) answered with the free voice line, and at least 3 fallbacks in 5 minutes, for 2 minutes.
+* `SautiUSSDVoiceFallbackLowVolume`: at least 2 fallbacks in 30 minutes, and more than half of all callbacks. On a quiet night a broken intake sees only a caller or two, and the rule above needs three.
+* `SautiUSSDCallbacksRefused`: 2 or more callbacks in 30 minutes (`sauti_ussd_rejected_total`) refused before intake: a wrong path token, an unknown service code, a wrong media type or a body that is too large. If they are the network's, **callers get no answer at all**, not even the voice line. If they are a stranger's, nobody is harmed.
 * `SautiUSSDLatencyHigh`: USSD callback p95 (`sauti_ussd_callback_duration_seconds`) exceeded the 800 millisecond budget for 5 minutes.
 * `SautiResponderMenuFailing`: 3 or more callbacks in 10 minutes (`sauti_ussd_menu_failures_total`) where the number could not be looked up, or a responder's menu did not open.
 * Log lines `ussd caller not looked up, or menu not opened`, with the cause.
@@ -38,7 +40,8 @@ Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-a
 1. `/readyz` on each intake-gw instance, then the operational database and Patroni leader.
 2. Logs for `ussd intake failed`: database errors, timeouts (the 800 ms budget), or `reference collisions`.
 3. For `SautiResponderMenuFailing`: the cause is in the log line. `context deadline exceeded` means that the database is slow, not down: look for locks on `op.responders`, `op.alerts` and `op.responder_menu_pins`, and for exhausted connections.
-4. For 404s: confirm the callback URL registered with Africa's Talking uses the current `SAUTI_AT_PATH_TOKEN`. For 403s: compare `SAUTI_USSD_SERVICE_CODES` with the code in use.
+4. For `SautiUSSDCallbacksRefused`: ask first whether callers get through. Dial the code. If it answers, somebody is probing: note the time and go on. If it does not answer, the network's callbacks are the refused ones.
+5. For 404s: confirm the callback URL registered with Africa's Talking uses the current `SAUTI_AT_PATH_TOKEN`. For 403s: compare `SAUTI_USSD_SERVICE_CODES` with the code in use.
 
 ## Mitigation
 

@@ -4,7 +4,7 @@
 |---|---|
 | Owner | On-call engineer |
 | Severity | SEV-1 (a basic-phone intake channel is down; callers reach a coordinator instead) |
-| Alert / trigger | `SautiIVRHandoverLost`; `SautiVoiceLookupFailing`; synthetic IVR call fails (M7); ivr-controller `/readyz` failing (`operational_db` or `ari_events`); no `ivr-controller running` after a restart; `ivr call handed to the coordinator fallback`, `ivr answer failed`, `ivr intake failed`, `ivr play failed` or `ivr prompt failed to play` log lines; `voice_handed_over` escalations; tier 3: the page `SautiEscalationUnacknowledged` (intake-gw), and `SautiEscalationSignalStale` on its own when that signal is stale |
+| Alert / trigger | the pages `SautiVoiceLineDown`, `SautiVoiceHandoverHigh`, `SautiIVRHandoverUnrecorded` and `SautiIVRHandoverLost`; the warnings `SautiVoiceLookupFailing` and `SautiAsteriskUnsupported`; synthetic IVR call fails (M7); ivr-controller `/readyz` failing (`operational_db` or `ari_events`); no `ivr-controller running` after a restart; `ivr call handed to the coordinator fallback`, `ivr answer failed`, `ivr intake failed`, `ivr play failed` or `ivr prompt failed to play` log lines; `voice_handed_over` escalations; tier 3: the page `SautiEscalationUnacknowledged` (intake-gw), and `SautiEscalationSignalStale` on its own when that signal is stale |
 | Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
@@ -19,9 +19,14 @@ The toll-free line is answered by Asterisk, which hands each call to the `sauti-
 - The fallback tries the coordinators up to 3 times, 30 s each, with a hold message between tries, then plays a closing message and hangs up. The closing message promises no call-back (R-3; its wording is PENDING the PI).
 - A call that another instance or the dialplan has already moved on is never hung up by this one: Asterisk answers 404 or 409 for it, and the controller lets it go (`ivr call already left the application; not hung up`). Only one adoption runs at a time. A call whose transfer and hang-up were both refused stays in the application with no worker: the controller adopts again 5 s later, and every 5 s while that keeps failing, without waiting for the stream to drop; it stops when the controller stops.
 - When ivr-controller stops, it hands every live call over before it exits; when it restarts or its event stream reconnects, it hands over every call left in the application with no worker, escalating it under its call ID.
+- A call on the masked bridge outlives the process that served it. The next leader leaves two people who are talking alone, and puts a caller whom nobody serves through to a coordinator ([ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md); log lines `bridge call found with nobody serving it; to a coordinator`, and `bridge calls not adopted; trying again` while Asterisk does not answer).
 - If even the hand-over fails, the call is hung up; the incident and every answer given so far are persisted, the escalation still rings, and a redial within 10 minutes resumes it on either channel.
 
 ## Triggers and detection
+- `SautiVoiceLineDown`: for 1 minute no ivr-controller received Asterisk's events (`sauti_ivr_events_connected`). Voice callers reach only the fallback line. Start with Diagnosis steps 1 to 3.
+- `SautiVoiceHandoverHigh`: in 10 minutes, at least 3 calls and more than half of all calls were put through to the coordinators (`sauti_ivr_handed_over_total` of `sauti_ivr_calls_total`). The line answers, but cannot serve. The cause is on the `ivr intake failed`, `ivr play failed` or `ivr prompt failed to play` lines.
+- `SautiIVRHandoverUnrecorded`: for 1 minute the escalation of a hand-over has not been stored (`sauti_ivr_handovers_unrecorded`). **Do not restart ivr-controller while this fires:** it holds the only copy, and tries again every 5 seconds. Restore the database first. If the process has already stopped, see "A lost hand-over escalation" below.
+- `SautiAsteriskUnsupported`: Asterisk is not a 22 release from 22.10.1 on (`sauti_ivr_asterisk_unsupported`; log line `Asterisk is not a release that Sauti supports`, with the version). See "An unsupported Asterisk" below.
 - The synthetic monitor's IVR call fails, or reaches the coordinator line instead of the language prompt (M7).
 - `curl -s 127.0.0.1:9101/readyz` is not `ok`. `ari_events` fails while the WebSocket to Asterisk is down; `operational_db` fails while the database is unreachable.
 - Log lines `ivr call handed to the coordinator fallback` (one per call handed over), `ivr hand-over to the fallback failed; hanging up`, `ivr answer failed`, `ivr intake failed`, `ivr play failed`, `ivr prompt failed to play`, `ivr call found without a worker; handing over`, `ivr hand-over reference not set`, `ivr hand-over escalation failed; retrying`, `ivr hand-over escalation lost`, `ivr re-adoption failed; trying again`. These lines carry the channel ID and never a number.
@@ -55,6 +60,13 @@ Alert: `SautiIVRHandoverLost` (`increase(sauti_ivr_handover_escalation_lost_tota
 1. Once the database takes writes again, take the call ID from the log line and run, on Sauti's servers, as `op_ivr`: `sautictl incident escalate-handover --dsn <op_ivr DSN> --call <call ID>`. It records the same escalation under the same key, so the coordinator line rings until someone acknowledges it. Running it twice, or for an escalation that was in fact written, changes nothing.
 2. "no voice session has that call ID": the call never opened an incident (intake failed first). Nothing to escalate; the live dial was its only path.
 3. Check with `sautictl escalations` that the incident is listed, and tell the coordinator lead by voice.
+
+### An unsupported Asterisk
+The voice line works, so this can wait for a quiet hour, but not for weeks. Releases before 22.10.1 let a user of ARI run functions that write files or start programs ([advisories of 8 December 2026](https://www.openwall.com/lists/oss-security/2026/12/08/7)). ARI listens on loopback only, which limits who could.
+1. Read the version: `asterisk -rx "core show version"`.
+2. Check `asterisk -rx "core show settings"`: live dangerously must be off (`telephony/asterisk/asterisk.conf.example`).
+3. Upgrade one site at a time, after the other site has taken the calls. Make a test call before you go on to the next.
+
 ## Escalation
 Coordinator on duty at once, by voice: they are taking the voice calls. Technical operator if Asterisk or the SIP trunk is down.
 

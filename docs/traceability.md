@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0067 one code and one number) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0068 nothing is lost unseen) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -296,3 +296,16 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | ivr-controller offers a connection only where it can call out | `cmd/ivr-controller/main_test.go::TestTheFrontDoorNeedsAWayToCallOut` |
 | Every text names the one code | `internal/config/sms_test.go::TestTextsNameOneCode` |
 | A call on a real telephone line, and a code on a real network | none: it needs the numbers, the trunk and the recordings (P0) |
+
+## No emergency, message or fault is lost unseen (ADR-0068)
+
+| Capability / invariant | Proof |
+|---|---|
+| A second emergency near a case whose patient has left gets its own responders | `internal/platform/pg/opstore/gaps_integration_test.go::TestACallNeverJoinsACaseAlreadyOnItsWayToCare` |
+| The watchdog covers a case until its patient leaves, and each suspension is told to a coordinator | `internal/platform/pg/opstore/gaps_integration_test.go::TestTheWatchdogStillWatchesAfterOneAcceptance`, `::TestEverySuspensionIsToldToACoordinator` |
+| The coordinator hears the most dangerous case first | `internal/platform/pg/opstore/gaps_integration_test.go::TestTheMostDangerousCaseIsRungFirst` |
+| A voice call cannot close a report that a second session has worked on, nor change its call-back number, whichever came first | `internal/intake/ivr_test.go::TestAVoiceCallCannotTakeASharedReportAway`, `::TestAForgedCallThatCameFirstCannotTakeTheReportAway`, `::TestASessionThatJoinsAtTheLastMomentKeepsItsReport`, `::TestACallAloneOnItsReportDecidesAsOnUSSD`, `::TestUSSDDecidesOnASharedReport` |
+| Bridge calls outlive the process that served them, and a slow one holds up no other kind of call | `internal/platform/ivr/lost_calls_test.go::TestTheNextLeaderFindsTheBridgeCallsLeftBehind`, `::TestAdoptionIsTriedAgainUntilAsteriskAnswers`, `::TestASlowBridgeCallHoldsBackNoOtherKind`; `cmd/ivr-controller/main_test.go::TestANewTermFindsTheBridgeCallsLeftBehind` |
+| 200 callers at the same moment all finish, each within the time of an answer | `tests/e2e/load_test.go::TestTwoHundredCallersAtOnce`; `internal/platform/pg/opstore/gaps_integration_test.go::TestOnlyCallsOfOneCategoryWaitForEachOther` |
+| A deaf voice line, failing SMS, refused callbacks, a held audit relay and an unsupported Asterisk each reach a person | `cmd/ivr-controller/main_test.go::TestTheVoiceLineExportsWhetherItWorks`, `::TestAnUnsupportedAsteriskIsReported`; `cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult`; `cmd/outbox-relay/main_test.go::TestAPoisonRowHoldsTheRelayUntilItIsCorrected`; `governance/tests/test_runbooks.py::test_every_alert_is_tested_firing_and_quiet` |
+| The same on a real telephone line, network and Asterisk | none: it needs P0 |

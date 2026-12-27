@@ -4,8 +4,8 @@
 |---|---|
 | Owner | technical operator on call |
 | Severity | SEV-1 (responders are not being alerted) |
-| Alert / trigger | the pages `SautiDispatchLeaderMissing` (no leader, or two, for 1 minute), `SautiDispatchOverdueUnreadable` (an instance cannot read the overdue wakes for 2 minutes), `SautiDispatchPassStale` (no successful pass for 2 minutes) and `SautiDispatchOverdueHigh` (a wake more than 2 minutes overdue); `/readyz` on dispatch-worker (127.0.0.1:9102) failing; no process holding advisory lock 7347004; incidents in `dispatching` with no alert more than 60 s after T2; repeated `dispatch pass failed` log lines; `dispatch_error` escalations |
-| Last reviewed: | 2026-12-23 |
+| Alert / trigger | the pages `SautiDispatchLeaderMissing` (no leader, or two, for 1 minute), `SautiDispatchOverdueUnreadable` (an instance cannot read the overdue wakes for 2 minutes), `SautiDispatchPassStale` (no successful pass for 2 minutes) and `SautiDispatchOverdueHigh` (a wake more than 2 minutes overdue); the warning `SautiDispatchPassFailing` (3 failed passes in 10 minutes); `/readyz` on dispatch-worker (127.0.0.1:9102) failing; no process holding advisory lock 7347004; incidents in `dispatching` with no alert more than 60 s after T2; repeated `dispatch pass failed` log lines; `dispatch_error` escalations |
+| Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -20,11 +20,12 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
   - if recording the `dispatch_error` escalation itself fails, the failure is only logged.
 
   So the absence of `dispatch_error` events proves nothing. Use the backlog query.
-- `incident.escalated` with reason `dispatch_stalled`: intake-gw's watchdog, a separate process, found an incident with no alert and no dispatch escalation two minutes after T2, or a dispatching incident whose dispatch timer is two minutes overdue and not taken by a worker (the worker died after the first alert; [ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md)). One incident that cannot be escalated no longer holds up the others.
+- `incident.escalated` with reason `dispatch_stalled`: intake-gw's watchdog, a separate process, found an incident with no alert and no dispatch escalation two minutes after T2, or an incident whose patient still waits (`dispatching`, `assigned` or `on_scene`) and whose dispatch timer is two minutes overdue and not taken by a worker (the worker died after the first alert or acceptance; [ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md), [ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)). One incident that cannot be escalated no longer holds up the others.
 - `/readyz` check `dispatch_loop` failing on the leader (no successful pass for two minutes); metrics `sauti_dispatch_last_pass_age_seconds` and `sauti_dispatch_oldest_overdue_seconds` growing, `sauti_dispatch_pass_failures_total` rising.
 - `SautiDispatchLeaderMissing` (`build/prometheus/sauti-rules.yml`): `sum(sauti_dispatch_leader) != 1 or absent(sauti_dispatch_leader)` for 1 minute. `sauti_dispatch_leader` is 1 on the instance whose leader term is running and 0 on a standby, so the sum is 0 with no leader, 2 with two, and absent when no dispatch-worker is scraped. `sauti_dispatch_last_pass_age_seconds` cannot tell: it is 0 on a standby.
 - `SautiDispatchOverdueUnreadable`: `min(sauti_dispatch_overdue_read_ok) < 1` for 2 minutes. Each instance reads the overdue wakes every 5 seconds. After a failed read, `sauti_dispatch_overdue_read_ok` is 0, `sauti_dispatch_oldest_overdue_seconds` keeps its last value, and the log shows `overdue dispatch not read`. The overdue age is stale, so use the backlog query instead.
 - `SautiDispatchPassStale`: `max(sauti_dispatch_last_pass_age_seconds) > 120` for 1 minute. The leader has not completed a successful pass inside the stall limit.
+- `SautiDispatchPassFailing`: 3 or more failed passes in 10 minutes (`sauti_dispatch_pass_failures_total`). Other incidents are still dispatched, and each failed one is escalated (`dispatch_error`). The log line `dispatch pass failed` names the incident and the cause.
 - `SautiDispatchOverdueHigh`: `max(sauti_dispatch_oldest_overdue_seconds) > 120` for 2 minutes. Pair this with `SautiDispatchOverdueUnreadable`: a high overdue age is trusted only while the last read succeeded.
 
 ## Impact
