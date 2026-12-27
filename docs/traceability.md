@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0067 one code and one number) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0067 one code and one number; ADR-0069 voice calls) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -296,3 +296,19 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | ivr-controller offers a connection only where it can call out | `cmd/ivr-controller/main_test.go::TestTheFrontDoorNeedsAWayToCallOut` |
 | Every text names the one code | `internal/config/sms_test.go::TestTextsNameOneCode` |
 | A call on a real telephone line, and a code on a real network | none: it needs the numbers, the trunk and the recordings (P0) |
+
+## Voice calls that never go silent (ADR-0069)
+
+| Capability / invariant | Proof |
+|---|---|
+| A silent coordinator or health-centre call says its message again, at most twice, and then frees the line with nothing acknowledged | `internal/platform/ivr/menu_test.go::TestAMenuIsHeardAgainThenTheCallEnds`, `::TestASilentCallFreesTheCoordinatorLine`, `::TestALostEndOfAMenuStillEndsTheCall`, `::TestARefusedHangUpOfASilentCallIsTriedAgain` |
+| A key that the database refuses brings the message back | `internal/platform/ivr/menu_test.go::TestARefusedAcknowledgementBringsTheMenuBack`, `::TestAnAcknowledgementThatTimesOutBringsTheMenuBack` |
+| A coordinator hears the colour, the category and the place, and a health centre the place. A slow database does not hold the call back | `internal/platform/ivr/outbound_test.go::TestACoordinatorCallSaysTheColourTheCategoryAndThePlace`, `::TestACoordinatorCallDoesNotWaitForItsFacts`, `::TestAForwardingCallSaysWhereThePatientIs` |
+| A responder who answers late hears what became of the alert, and a decline stands. A lapsed alert whose role is open can still be accepted | `internal/platform/ivr/alerts_test.go::TestAnAlertThatHasItsAnswerIsNotSaidAsLive`, `::TestAcceptingAfterADeclineSaysItIsDeclined`; `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas`, `::TestADeclinedAlertCannotBeAccepted` |
+| An answered voice alert is recorded, once | `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceAlertIsRecordedOnce`; `internal/platform/wiring/voice_integration_test.go::TestScenario9VoiceAt20Seconds` |
+| A call-back number typed without `#` is kept, and `*` clears it | `internal/platform/ivr/controller_test.go::TestACallbackNumberIsKeptOnSilence`, `::TestAnUnfinishedCallbackNumberIsAskedAgain`, `::TestStarClearsTheCallbackNumber`, `::TestTooManyCallbackDigitsStillReachTheNextStep` |
+| The bridge rings at once and speaks the caller's language, and still never tells who has reported | `internal/platform/ivr/bridge_test.go::TestABridgeCallRingsWhileTheNumberIsLookedUp`, `::TestTheBridgeSpeaksTheCallersLanguage`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeCallerOfAMergedReport` |
+| A call in Luganda is in Luganda to the end | `tests/e2e/m1_ivr_test.go::TestALugandaCallIsLugandaToTheEnd` |
+| A landmark menu has no gaps | `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers` |
+| A responder with an expired certificate hears on an alert call why they are refused (F-31) | none: it needs approved words and a recording |
+| `silence/1` plays on the real Asterisk host, and the calls work on a real telephone line | none: it needs the host, the trunk and the recordings (P0) |
