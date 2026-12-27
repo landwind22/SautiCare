@@ -849,15 +849,16 @@ const bridgePrefix = "bridge-"
 
 // AdoptLost runs Adopt once after the event stream (re)connects, and again
 // until Asterisk answers. It is one of the outbound leader's loops, which
-// start again with the stream.
-func (b *Bridge) AdoptLost(ctx context.Context) error {
+// start again with the stream. The calls that it adopts belong to the term:
+// their tries go on after stream has ended.
+func (b *Bridge) AdoptLost(term, stream context.Context) error {
 	for wait := adoptGrace; ; wait = readoptAfter {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-stream.Done():
+			return stream.Err()
 		case <-time.After(wait):
 		}
-		err := b.Adopt(ctx)
+		err := b.Adopt(term)
 		if err == nil {
 			return nil
 		}
@@ -1044,13 +1045,17 @@ func (b *Bridge) closing(ctx context.Context, st *bridgeCall, sound string) {
 	defer cancel()
 	_ = b.cut(octx, st)
 	st.plays++
-	st.hangupOn = endAfter(octx, b.c.ARI, st.inbound, fmt.Sprintf("%s-b%d", st.inbound, st.plays), []string{base(st.lang) + sound})
-	st.current = st.hangupOn
-	if st.hangupOn != "" {
-		// The hang-up follows the prompt's end event; should that be lost,
-		// the call still ends.
-		b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
+	pb := fmt.Sprintf("%s-b%d", st.inbound, st.plays)
+	if err := b.c.ARI.Play(octx, st.inbound, pb, []string{base(st.lang) + sound}); err != nil {
+		if !errors.Is(err, ari.ErrNotInStasis) {
+			_ = b.hangup(ctx, st.inbound)
+		}
+		return
 	}
+	st.hangupOn, st.current = pb, pb
+	// The hang-up follows the prompt's end event; should that be lost, the
+	// call still ends.
+	b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
 }
 
 // play plays media to the calling party in place of what they hear now: the

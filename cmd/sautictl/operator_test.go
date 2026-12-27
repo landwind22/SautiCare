@@ -7,8 +7,15 @@ import (
 	"testing"
 )
 
-// A device that never ends a line is refused, and does not fill the memory.
+// A device that never ends a line is refused, and does not fill the memory. A
+// line that is cut short does not confirm what its beginning says.
 func TestAnEndlessLineIsNoConfirmation(t *testing.T) {
+	for _, cut := range []string{"suspend" + strings.Repeat(" ", 57) + "cancel\n", "suspend"} {
+		atTerminal(t, strings.NewReader(cut))
+		if err := confirm(false, "suspend", ""); err == nil {
+			t.Errorf("%q confirms", cut)
+		}
+	}
 	endless := &countingReader{}
 	atTerminal(t, endless)
 	if err := confirm(false, "suspend", ""); err == nil || endless.read > 1<<16 {

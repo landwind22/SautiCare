@@ -75,9 +75,9 @@ func TestDispatchSuspendStatusResume(t *testing.T) {
 		run(suspend("colleague_was_first", "--yes")...)
 		return strings.NewReader("suspend\n"), io.Discard
 	}
-	if s := run(suspend("typed_too_late")...); strings.Contains(s, "is now suspended") || !strings.Contains(s, "already suspended since") ||
-		!strings.Contains(s, "colleague_was_first") {
-		t.Fatalf("suspend, second to a colleague: %s", s)
+	var out, errOut bytes.Buffer
+	if code := Main(suspend("typed_too_late"), &out, &errOut); code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "colleague_was_first") {
+		t.Fatalf("suspend, second to a colleague: exit %d, %s%s", code, out.String(), errOut.String())
 	}
 	// While somebody confirms that dispatch may resume, a colleague resumes it and
 	// a new reason suspends it again. The first approval was not about that one.
@@ -88,7 +88,8 @@ func TestDispatchSuspendStatusResume(t *testing.T) {
 		run(suspend("new_danger", "--yes")...)
 		return strings.NewReader("resume\n"), &asked
 	}
-	var out, errOut bytes.Buffer
+	out.Reset()
+	errOut.Reset()
 	if code := Main(resume, &out, &errOut); code != 1 || !strings.Contains(asked.String(), "colleague_was_first") ||
 		!strings.Contains(errOut.String(), "new_danger") || !strings.Contains(errOut.String(), "Nothing changed") {
 		t.Fatalf("resume over a later suspension: exit %d, asked %q, %s%s", code, asked.String(), out.String(), errOut.String())

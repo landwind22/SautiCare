@@ -136,7 +136,10 @@ func (a *bridgeARI) Answer(_ context.Context, ch string) error {
 	a.answered = append(a.answered, ch)
 	return nil
 }
-func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) error {
+func (a *bridgeARI) Play(ctx context.Context, ch, pb string, sounds []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failPlay != "" && slices.Contains(sounds, a.failPlay) {

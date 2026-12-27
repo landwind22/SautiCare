@@ -20,7 +20,7 @@ var (
 	wholeCode   = regexp.MustCompile(`^\*[0-9]{2,4}(\*[0-9]{1,8})*#$`)
 	wholeNumber = regexp.MustCompile(`^[0-9][0-9X -]{4,14}[0-9X]$`)
 	typedCode   = regexp.MustCompile(`\*[0-9][0-9*]*#`)
-	typedNumber = regexp.MustCompile(`[0-9][0-9X -]{6,}[0-9X]`)
+	typedNumber = regexp.MustCompile(`[0-9][0-9X ()./-]{6,}[0-9X]`)
 )
 
 // write puts the code and the number into every text that names them, and
@@ -51,6 +51,11 @@ func (d FrontDoor) write(b *Bundle) error {
 	}
 	for name, t := range b.Responder.Menu {
 		fill("gated/responder.yaml: menu."+name, t)
+	}
+	for role, reasons := range b.Responder.DeclineReasons {
+		for _, r := range reasons {
+			fill("gated/responder.yaml: decline_reasons."+role+"."+r.Code, r.Label)
+		}
 	}
 	b.Tool1.each(func(name, lang, text string) string { return filled("gated/tool1.yaml: "+name, lang, text) })
 	fill("gated/tool2.yaml: prompt", b.Tool2.Prompt)
