@@ -212,8 +212,11 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 			if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o != want {
 				t.Errorf("%s at screen %d: %+v %v, want %+v", tc.state, tc.screen, o, err, want)
 			}
-			if got, err := r.ivr.CanGoOn(ctx, r.incident, 10*time.Minute); err != nil || got != (tc.heard < 10*time.Minute) {
-				t.Errorf("%v old, the caller can go on: %v %v", tc.heard, got, err)
+			for _, before := range []bool{false, true} { // finished, when they rang back
+				waits := tc.unaccepted && (before || tc.heard > 10*time.Minute)
+				if got, err := r.ivr.ReportWaits(ctx, dispatch.OpenReport{IncidentID: r.incident, Finished: before}, 10*time.Minute); err != nil || got != waits {
+					t.Errorf("%s, finished before %v, %v old: waits %v %v, want %v", tc.state, before, tc.heard, got, err, waits)
+				}
 			}
 			if id, got, err := r.ivr.FindResumable(ctx, caller, 10*time.Minute); err != nil || got != tc.resumes || got && id != r.incident {
 				t.Errorf("%s at screen %d, %v old, resumes: %v %v, want %v", tc.state, tc.screen, tc.heard, got, err, tc.resumes)

@@ -453,7 +453,7 @@ func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (dispatch.Op
 	return dispatch.OpenReport{IncidentID: uuid.NewV7(), Unaccepted: true}, nil
 }
 
-func (noStore) CanGoOn(context.Context, uuid.UUID, time.Duration) (bool, error) {
+func (noStore) ReportWaits(context.Context, dispatch.OpenReport, time.Duration) (bool, error) {
 	return false, errors.New("store down")
 }
 
@@ -464,7 +464,7 @@ func (anyKeys) PhoneLookupMACs(context.Context, pii.Phone) ([]crypto.MAC, error)
 }
 
 // A caller who rings back unhelped, and whose report can ring nobody, is seen
-// in the metric that the alert reads.
+// in the metric that the alert reads, also if the process is stopped meanwhile.
 func TestAReportThatCannotRingACoordinatorIsCounted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reg := metrics.NewRegistry()
@@ -472,8 +472,7 @@ func TestAReportThatCannotRingACoordinatorIsCounted(t *testing.T) {
 		if offer, _, err := o.Offers(t.Context(), "+256772000001"); err != nil || offer != ivr.OfferNothing {
 			t.Fatalf("offered %v %v", offer, err)
 		}
-		time.Sleep(time.Minute) // it tries for a while
-		synctest.Wait()
+		o.Beside.Wait() // it tries for a while
 		if v, _ := reg.Value("sauti_ivr_lookup_failures_total"); v != 1 {
 			t.Errorf("%v failures counted, want 1", v)
 		}

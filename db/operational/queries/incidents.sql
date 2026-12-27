@@ -100,6 +100,19 @@ GROUP BY e.incident_id
 HAVING max(e.recorded_at) >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'
 ORDER BY max(e.recorded_at) DESC;
 
+-- name: ReportWaits :one
+-- Whether nobody has accepted the report and its caller cannot go on with it.
+-- finished is what was true before the caller rang back: a report that they
+-- finish in this call has not waited.
+SELECT EXISTS (
+    SELECT 1 FROM op.incidents i
+     WHERE i.id = sqlc.arg(id)::uuid AND i.state = 'dispatching'
+       AND (sqlc.arg(finished)::boolean OR NOT EXISTS (
+           SELECT 1 FROM op.incident_events e
+            WHERE e.incident_id = i.id AND e.actor_kind = 'caller'
+              AND e.recorded_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'))
+)::boolean AS waits;
+
 -- name: SessionCount :one
 -- How many sessions, on either channel, have worked on the incident.
 SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(incident_id)::uuid;

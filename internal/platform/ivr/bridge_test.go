@@ -320,8 +320,8 @@ type bridgeStore struct {
 	complete       bool                 // the report has all its answers
 	accepted       bool                 // a responder has accepted it, or none is looked for yet
 	failAlertWaits bool
-	failCanGoOn    int           // how many looks at the caller's last word fail first
-	slowCanGoOn    time.Duration // how long each look takes
+	failWaits      int           // how many looks at whether the report waits fail first
+	slowWaits      time.Duration // how long each look takes
 	escalated      []string      // "<incident> <reason> <scope>"
 }
 
@@ -332,19 +332,19 @@ func (s *bridgeStore) AlertWaits(ctx context.Context, _ uuid.UUID) (bool, error)
 	return s.alertWaits, ctx.Err() // as a query on an expired context
 }
 
-func (s *bridgeStore) CanGoOn(ctx context.Context, _ uuid.UUID, window time.Duration) (bool, error) {
+func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error) {
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()
-	case <-time.After(s.slowCanGoOn):
+	case <-time.After(s.slowWaits):
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.failCanGoOn > 0 {
-		s.failCanGoOn--
+	if s.failWaits > 0 {
+		s.failWaits--
 		return false, errors.New("db down")
 	}
-	return time.Since(s.heard) <= window, nil
+	return !s.accepted && (r.Finished || time.Since(s.heard) > window), nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {

@@ -334,7 +334,8 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
 		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
-		o.Offers = ivr.Offers(store, ids, resume, o.LookupFailures, log)
+		o.Beside = &sync.WaitGroup{}
+		o.Offers = ivr.Offers(store, ids, resume, o.Beside, o.LookupFailures, log)
 	}
 	return o
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/pg/opstore/opdb"
@@ -80,15 +81,16 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
-// CanGoOn reports whether the caller of an unfinished report did something in it
-// within window, so that they can go on with it (FindResumable; op_ivr).
-func (s *Store) CanGoOn(ctx context.Context, id uuid.UUID, window time.Duration) (bool, error) {
+// ReportWaits reports whether a report that OpenIncidentForCaller found still
+// waits for somebody: nobody has accepted it, and its caller cannot go on with
+// it, having done nothing in it within window (FindResumable; op_ivr).
+func (s *Store) ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error) {
 	secs, err := resumeSeconds(window)
 	if err != nil {
 		return false, err
 	}
-	ids, err := s.q.LastHeard(ctx, opdb.LastHeardParams{Ids: []pgtype.UUID{pgID(id)}, WindowSeconds: secs})
-	return len(ids) == 1, mapErr(err)
+	waits, err := s.q.ReportWaits(ctx, opdb.ReportWaitsParams{ID: pgID(r.IncidentID), Finished: r.Finished, WindowSeconds: secs})
+	return waits, mapErr(err)
 }
 
 func resumeSeconds(window time.Duration) (int32, error) {

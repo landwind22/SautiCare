@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func ivrParts(t *testing.T, r *intakeRig, wrap ...func(ivr.Intake) ivr.Intake) (
 	}
 	store, log := opstore.New(pool), slog.New(logging.NewHandler(r.logs, slog.LevelDebug))
 	opt := ivr.Options{NoInput: time.Minute, MaxReprompts: 1,
-		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, nil, log)}
+		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, &sync.WaitGroup{}, nil, log)}
 	return func() *ivr.Controller { return ivr.New(client, in, log, opt) }, client, fake
 }
 

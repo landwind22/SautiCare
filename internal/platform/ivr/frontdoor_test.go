@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -239,15 +240,15 @@ func TestOffers(t *testing.T) {
 		"an unknown number":               {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
 		"a withheld number":               {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
 	} {
-		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
+		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
 		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
 			t.Errorf("%s: %v about %v, %v; want %v", name, got, about, err, tc.want)
 		}
 	}
-	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
+	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
 		t.Error("a failed lookup is not reported")
 	}
-	if got, _, err := Offers(&bridgeStore{responders: isResponder, failAlertWaits: true}, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
+	if got, _, err := Offers(&bridgeStore{responders: isResponder, failAlertWaits: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
 		t.Errorf("the alert cannot be looked up: offered %v, %v", got, err)
 	}
 }
@@ -267,23 +268,26 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 	for name, tc := range map[string]struct {
 		heard  time.Duration // how long ago
 		store  *bridgeStore
-		goesOn bool // with the report, in this call, and finishes it
+		then   string // what happens after the first look
 		waits  bool
 		failed float64
 	}{
-		"finished":                           {0, &bridgeStore{complete: true}, false, true, 0},
-		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, false, false, 0},
-		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, false, true, 0},
-		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, false, true, 0},
-		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, false, false, 0},
-		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, false, true, 0},
-		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, false, false, 0},
-		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowCanGoOn: slow}, false, true, 0},
-		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowCanGoOn: slow}, true, false, 0},
-		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failCanGoOn: 2}, false, true, 0},
-		"no look succeeds":                   {resumeWindow + time.Second, &bridgeStore{failCanGoOn: 1000}, false, false, 1},
-		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, false, true, 0},
-		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, false, false, 1},
+		"finished":                           {0, &bridgeStore{complete: true}, "", true, 0},
+		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, "", false, 0},
+		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, "", true, 0},
+		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, "", true, 0},
+		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, "", false, 0},
+		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0},
+		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0},
+		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowWaits: slow}, "", true, 0},
+		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowWaits: slow}, "finished", false, 0},
+		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failWaits: 2}, "", true, 0},
+		"no look succeeds":                   {resumeWindow + time.Second, &bridgeStore{failWaits: 1000}, "", false, 1},
+		"accepted, the store is slow":        {0, &bridgeStore{complete: true, slowWaits: slow}, "accepted", false, 0},
+		"accepted before the second try":     {0, &bridgeStore{complete: true, failRaises: 1}, "accepted", false, 0},
+		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0},
+		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, "", true, 0},
+		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			id, st, reg, began := uuid.NewV7(), tc.store, metrics.NewRegistry(), time.Now()
@@ -293,17 +297,24 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 			if st.alertWaits {
 				want = OfferAlert
 			}
-			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
+			var beside sync.WaitGroup
+			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
 				t.Fatalf("%s: offered %v %v after %v, want %v at once", name, got, err, time.Since(began), want)
 			}
 			cancel()
-			if tc.goesOn {
-				st.mu.Lock()
-				st.complete, st.heard = true, time.Now()
-				st.mu.Unlock()
-			}
-			time.Sleep(2 * doorOpTimeout)
 			synctest.Wait()
+			st.mu.Lock()
+			switch tc.then {
+			case "finished": // in this call
+				st.complete, st.heard = true, time.Now()
+			case "accepted":
+				st.accepted = true
+			}
+			st.mu.Unlock()
+			beside.Wait()
+			if took := time.Since(began); took > doorOpTimeout {
+				t.Errorf("%s: a stop would wait %v for it", name, took)
+			}
 			var rung []string
 			if tc.waits {
 				rung = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
@@ -316,6 +327,26 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ivr-controller is stopped while a waiting report is being escalated. It ends
+// only once that is done.
+func TestAStopWaitsForAReportThatIsBeingEscalated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := uuid.NewV7()
+		st := &bridgeStore{complete: true, open: map[string]uuid.UUID{callerNum: id}, slowWaits: doorOpTimeout / 2}
+		var beside sync.WaitGroup
+		c := New(&fakeARI{}, &scripted{prompts: prompts()}, slog.New(slog.DiscardHandler), Options{NoInput: time.Hour, Beside: &beside,
+			Offers: Offers(st, bridgeKeys{}, resumeWindow, &beside, nil, slog.New(slog.DiscardHandler))})
+		ctx, stop := context.WithCancel(t.Context())
+		c.Handle(ctx, arrive(callerNum))
+		synctest.Wait()
+		stop()
+		c.Wait()
+		if len(st.escalated) != 1 {
+			t.Fatal("the process ended without the escalation")
+		}
+	})
 }
 
 // The offer of an alert ends within alertOfferMax, however it ends.

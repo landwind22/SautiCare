@@ -1118,6 +1118,33 @@ func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterRespond
 	return registered, err
 }
 
+const reportWaits = `-- name: ReportWaits :one
+SELECT EXISTS (
+    SELECT 1 FROM op.incidents i
+     WHERE i.id = $1::uuid AND i.state = 'dispatching'
+       AND ($2::boolean OR NOT EXISTS (
+           SELECT 1 FROM op.incident_events e
+            WHERE e.incident_id = i.id AND e.actor_kind = 'caller'
+              AND e.recorded_at >= clock_timestamp() - $3::int * interval '1 second'))
+)::boolean AS waits
+`
+
+type ReportWaitsParams struct {
+	ID            pgtype.UUID
+	Finished      bool
+	WindowSeconds int32
+}
+
+// Whether nobody has accepted the report and its caller cannot go on with it.
+// finished is what was true before the caller rang back: a report that they
+// finish in this call has not waited.
+func (q *Queries) ReportWaits(ctx context.Context, arg ReportWaitsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reportWaits, arg.ID, arg.Finished, arg.WindowSeconds)
+	var waits bool
+	err := row.Scan(&waits)
+	return waits, err
+}
+
 const responderByPhone = `-- name: ResponderByPhone :many
 SELECT id FROM op.responders WHERE phone_mac = ANY ($1::bytea[]) AND status <> 'retired' LIMIT 2
 `

@@ -87,6 +87,8 @@ type Options struct {
 	// Offers finds what waits for a caller's number before the emergency
 	// questions (Offers in this package; nil: nothing ever does).
 	Offers OffersFunc
+	// Beside is the work that Offers does beside the calls. Wait waits for it.
+	Beside *sync.WaitGroup
 	// LookupFailures counts callers whose number, or whose waiting report, could
 	// not be looked up.
 	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
@@ -332,11 +334,14 @@ func (c *Controller) UnrecordedHandOvers() int {
 	return len(c.escalating)
 }
 
-// Wait returns once every call's worker, and every hand-over escalation
-// still being retried, has finished.
+// Wait returns once every call's worker, every hand-over escalation still being
+// retried, and what the front door does beside its calls has finished.
 func (c *Controller) Wait() {
 	c.running.Wait()
 	c.retries.Wait()
+	if c.opt.Beside != nil {
+		c.opt.Beside.Wait()
+	}
 }
 
 // adoptGrace is how long after a (re)connect Adopt runs: a call whose

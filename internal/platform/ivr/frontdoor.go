@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 	"uuid"
 
@@ -66,9 +67,9 @@ type DoorStore interface {
 	BridgeStore
 	// AlertWaits reports an alert that the responder's USSD menu can answer.
 	AlertWaits(ctx context.Context, responderID uuid.UUID) (bool, error)
-	// CanGoOn reports whether the caller of an unfinished report did something in
-	// it within window.
-	CanGoOn(ctx context.Context, incidentID uuid.UUID, window time.Duration) (bool, error)
+	// ReportWaits reports whether nobody has accepted the report yet and its caller
+	// cannot go on with it: it was finished, or they did nothing in it within window.
+	ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error)
 }
 
 // Offers looks a number up as the bridge and the USSD menu do, so the front
@@ -79,10 +80,10 @@ type DoorStore interface {
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
 // Their report rings the coordinator line, as it does for a caller on the
-// bridge. That is worked out off the call's path, so the wait does not say it
+// bridge. That is worked out beside the call, so the wait does not say it
 // either. resume is how long a caller can go on with an unfinished report, and
 // failed counts the reports that could not ring.
-func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metrics.Counter, log *slog.Logger) OffersFunc {
+func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
 		if err != nil {
@@ -106,12 +107,12 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metr
 			if offer == OfferAlert {
 				margin = alertOfferMax
 			}
-			go func() {
+			beside.Go(func() {
 				if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, resume-margin); err != nil {
 					count(failed)
 					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
 				}
-			}()
+			})
 		}
 		return offer, uuid.UUID{}, err
 	}
@@ -120,17 +121,13 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metr
 // escalateWaiting rings the coordinator line about a report that waits: one that
 // was finished before this call, or one that its caller cannot go on with. If
 // they go on with it meanwhile, that is their latest word in it, and it has not
-// waited. It tries again until doorOpTimeout is over.
+// waited. It tries again until doorOpTimeout is over, and looks again each time.
 func escalateWaiting(ctx context.Context, store DoorStore, r dispatch.OpenReport, window time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
 	defer cancel()
-	waits := r.Finished
 	try := func() error {
-		if !waits {
-			if canGoOn, err := store.CanGoOn(ctx, r.IncidentID, window); err != nil || canGoOn {
-				return err
-			}
-			waits = true
+		if waits, err := store.ReportWaits(ctx, r, window); err != nil || !waits {
+			return err
 		}
 		return store.Escalate(ctx, r.IncidentID, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 	}
