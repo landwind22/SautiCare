@@ -52,11 +52,11 @@ docker run --rm -p 7860:7860 --user 1000:1000 sauti-demo
 
 Or `docker compose up --build`, which builds the same image from `compose.yaml` and publishes it on 127.0.0.1 only. For rootless Podman without a working network, see step 11 of [the local tutorial](../tutorials/run-the-prototype-locally.md).
 
-Stage 1 builds every command with `golang:1.27.5`. The runtime image is `postgres:18.6`, pinned to the digest CI uses, with the binaries in `/app/bin`, `config/` and `triage-rules/` beside them, a data directory `/app/var`, user 1000 and port 7860. The SQL migrations are compiled into the binaries. These risks are checked only when the image is built or run, not by CI:
+Stage 1 builds every command with `golang:1.27.5`. The runtime image is `postgres:18.7`, pinned to the digest CI uses, with the binaries in `/app/bin`, `config/` and `triage-rules/` beside them, a data directory `/app/var`, user 1000 and port 7860. The SQL migrations are compiled into the binaries. These risks are checked only when the image is built or run, not by CI:
 
 | Risk | Defence |
 |---|---|
-| PostgreSQL 18's binaries move within `postgres:18.6` (expected at `/usr/lib/postgresql/18/bin`) | the build fails if `initdb` or `postgres` is missing there or not version 18 |
+| PostgreSQL 18's binaries move within `postgres:18.7` (expected at `/usr/lib/postgresql/18/bin`) | the build fails if `initdb` or `postgres` is missing there or not version 18 |
 | The platform runs another uid than 1000 | `/app/var` is mode 1777; each run gets its own 0700 directory |
 | The base image's entrypoint or stop signal (SIGINT) wins | `ENTRYPOINT`, `CMD []` and `STOPSIGNAL SIGTERM` are set explicitly |
 | `/var/run/postgresql` is not writable by uid 1000 | the server has no Unix socket (`unix_socket_directories=`) and listens on 127.0.0.1 only |

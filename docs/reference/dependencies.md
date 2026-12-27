@@ -23,7 +23,7 @@ The standard library covers UUIDs (`uuid`, Go 1.27), ML-DSA (`crypto/mldsa`), HK
 
 | Module | Version | Licence | Why |
 |---|---|---|---|
-| `github.com/fergusstrange/embedded-postgres/v2` | v2.0.1 | MIT | PostgreSQL 18.6 for integration tests without a container runtime (ADR-0012) |
+| `github.com/fergusstrange/embedded-postgres/v2` | v2.0.1 | MIT | PostgreSQL 18.6 for integration tests without a container runtime (ADR-0012). This version of the library accepts no newer one; the server is local, with random passwords and synthetic data |
 
 ## Build and scan tools (pinned, not linked)
 
@@ -37,7 +37,7 @@ The standard library covers UUIDs (`uuid`, Go 1.27), ML-DSA (`crypto/mldsa`), HK
 | govulncheck / cyclonedx-gomod | v1.9.0 / v1.12.0 | `build/tools.mod` (`go tool -modfile=build/tools.mod …`) |
 | PyYAML (governance gates) | 6.0.3 | `governance/requirements.txt` with `--require-hashes` |
 | GitHub Actions | checkout v7.0.1, setup-go v7.0.0, setup-python v7.1.0, upload-artifact v7.0.2, golangci-lint-action v9.3.0 | full commit SHAs in `.github/workflows/ci.yml` |
-| PostgreSQL CI image | postgres:18.6 | digest in `.github/workflows/ci.yml` |
+| PostgreSQL CI and demo image | postgres:18.7 (2026-11-12, 52 security fixes) | digest in `.github/workflows/ci.yml` and `Dockerfile` |
 | `protoc-gen-go` / `protoc-gen-connect-go` | v1.36.11 / v2.2.0 | `build/tools.mod` |
 
 ## Console web app (`web/console/`, pinned in `pnpm-lock.yaml`)

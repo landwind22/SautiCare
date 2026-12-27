@@ -72,11 +72,12 @@ jobs:
       - run: scripts/ci/web.sh
 
   integration:
+    # The merge ruleset requires this exact name. The image below sets the version.
     name: integration + e2e (PostgreSQL 18.6)
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           # Throwaway per-run credentials (no literal secrets in the repository).
           POSTGRES_PASSWORD: pg-${{ github.run_id }}-${{ github.run_attempt }}
@@ -162,7 +163,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           # Job-local service only. Trust auth keeps password-shaped values
           # out of this new job; the container is destroyed with the runner.
