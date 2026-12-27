@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,7 +30,9 @@ type Beginner interface {
 // LoadGazetteer stores one gazetteer version and makes it the version in
 // force, in one transaction, as the store owner. Loading the same file again
 // is a no-op (loaded = false); different content under an existing version is
-// ErrGazetteerVersionExists. raw is the file exactly as read, for its hash.
+// ErrGazetteerVersionExists, and so are aliases that an older program spelled in
+// another way (location.Normalise): what is typed would not match them. raw is
+// the file exactly as read, for its hash.
 func LoadGazetteer(ctx context.Context, owner Beginner, f location.File, raw []byte) (loaded bool, err error) {
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
@@ -42,7 +45,7 @@ func LoadGazetteer(ctx context.Context, owner Beginner, f location.File, raw []b
 	var existing string
 	switch err := tx.QueryRow(ctx, "SELECT sha256 FROM op.gazetteer_versions WHERE version = $1", f.Version).Scan(&existing); {
 	case err == nil && existing == digest:
-		return false, nil
+		return false, sameAliases(ctx, tx, f)
 	case err == nil:
 		return false, fmt.Errorf("%w: %s", ErrGazetteerVersionExists, f.Version)
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -109,6 +112,29 @@ func LoadGazetteer(ctx context.Context, owner Beginner, f location.File, raw []b
 		return false, err
 	}
 	return true, nil
+}
+
+// sameAliases checks the stored aliases of f's version against those that this
+// program makes of the same file.
+func sameAliases(ctx context.Context, tx pgx.Tx, f location.File) error {
+	rows, err := tx.Query(ctx, "SELECT landmark_id, alias_norm FROM op.landmark_aliases WHERE version = $1 ORDER BY landmark_id, alias_order", f.Version)
+	if err != nil {
+		return err
+	}
+	stored := map[string][]string{}
+	var id, alias string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &alias}, func() error {
+		stored[id] = append(stored[id], alias)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, l := range f.Landmarks {
+		if !slices.Equal(stored[l.ID], l.Aliases) {
+			return fmt.Errorf("%w: %s: the aliases of %s are stored in an older spelling; give the file a new version", ErrGazetteerVersionExists, f.Version, l.ID)
+		}
+	}
+	return nil
 }
 
 // Snapshot returns the gazetteer version in force (location.Gazetteer).

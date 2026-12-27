@@ -39,9 +39,7 @@ func setDispatch(ctx context.Context, store *opstore.Store, suspend bool, reason
 		if was, err = store.DispatchControl(ctx); err != nil {
 			return err
 		}
-		if was.Suspended != suspend {
-			return fmt.Errorf("another decision came first: dispatch is %s. Nothing changed. If yours still applies, run the command again", standing(was))
-		}
+		return fmt.Errorf("another decision came first: dispatch is %s. Nothing changed. If yours still applies, run the command again", standing(was))
 	}
 	fmt.Fprintf(out, "dispatch was already %s. Nothing changed, and this decision is not in the register.\n", standing(was))
 	return nil

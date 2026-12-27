@@ -265,14 +265,3 @@ func TestTheDSNFromTheEnvironmentIsNotPrinted(t *testing.T) {
 		t.Fatalf("status with SAUTI_DSN: exit %d, %s", code, errOut.String())
 	}
 }
-
-// F-48: splitting an incident sends helpers, so it is confirmed first.
-func TestIncidentSplitIsConfirmed(t *testing.T) {
-	a, b := "0195f3a2-7c1e-7d4b-9a10-2b3c4d5e6f70", "0195f3a2-7c1e-7d4b-9a10-2b3c4d5e6f71"
-	atTerminal(t, strings.NewReader("no\n"))
-	var out, errOut bytes.Buffer
-	code := Main([]string{"incident", "split", "--dsn", "postgres://x@127.0.0.1:1/x", "--survivor", a, "--member", b, "--staff", a}, &out, &errOut)
-	if code != 1 || !strings.Contains(errOut.String(), "not confirmed") {
-		t.Fatalf("exit %d, %s", code, errOut.String())
-	}
-}

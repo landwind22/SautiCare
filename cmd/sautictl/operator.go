@@ -46,12 +46,13 @@ func confirm(yes bool, word, effect string) error {
 		return errors.New("nobody is at a terminal to confirm: add --yes to go ahead")
 	}
 	fmt.Fprintf(ask, "%s\nType %q to go ahead: ", effect, word)
-	// The limit is for a device that never ends a line, such as /dev/zero.
+	// The limit is for a device that never ends a line, such as /dev/zero. A
+	// line that is cut short, there or by the end of the input, confirms nothing.
 	typed, err := bufio.NewReader(io.LimitReader(in, 64)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if strings.TrimSpace(typed) != word {
+	if err != nil || strings.TrimSpace(typed) != word {
 		return errors.New("not confirmed: nothing changed")
 	}
 	return nil
