@@ -161,6 +161,24 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 	if got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour}); err != nil || len(got) != 1 || got[0].Language != "en" {
 		t.Fatalf("a caller who chose no language: %+v %v, want the incident's", got, err)
 	}
+	// A bridge call of the report leads a new leader to the survivor, until that
+	// has closed as well (ADR-0068).
+	owner := r.c.Owner(t, pg.StoreOperational)
+	call := uuid.NewV7()
+	if _, err := owner.Exec(ctx, "INSERT INTO op.bridge_calls (id, incident_id, initiated_by) VALUES ($1, $2, 'caller')", call, member.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		state string
+		want  uuid.UUID
+	}{{"closed", uuid.UUID{}}, {"dispatching", r.incident}} {
+		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = $2 WHERE id = $1", r.incident, tc.state); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := r.ivr.BridgeCallLeft(ctx, call); err != nil || left.Incident != tc.want {
+			t.Errorf("survivor %s: %+v %v, want incident %v", tc.state, left, err, tc.want)
+		}
+	}
 	if err := r.console.SplitIncident(ctx, r.incident, member.IncidentID, uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}

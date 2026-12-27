@@ -94,6 +94,27 @@ func TestAMenuIsHeardAgainThenTheCallEnds(t *testing.T) {
 	})
 }
 
+// A key waits behind a slow event when the menu ends the call. It was pressed
+// before the hang-up, so it counts.
+func TestAKeyThatWaitsWhenTheMenuEndsStillCounts(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		after(DefaultNoInput)
+		if r.ari.hangups(r.ch) != 1 || r.acked() != 0 {
+			t.Fatalf("hangups %d acknowledged %d", r.ari.hangups(r.ch), r.acked())
+		}
+		r.press(t, "1")
+		if r.acked() != 1 {
+			t.Error("the key is lost")
+		}
+		r.calls.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: r.ch})
+		r.press(t, "1")
+		after(DefaultNoInput)
+		if r.ari.hangups(r.ch) != 1 || r.acked() != 1 {
+			t.Errorf("after the call has ended: hangups %d acknowledged %d", r.ari.hangups(r.ch), r.acked())
+		}
+	})
+}
+
 // F-29: a silent call frees the coordinator line for the next escalation.
 func TestASilentCallFreesTheCoordinatorLine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

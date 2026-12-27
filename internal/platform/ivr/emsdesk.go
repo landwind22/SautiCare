@@ -282,7 +282,9 @@ func (d *DeskCalls) answered(ctx, op context.Context, e Event) {
 	_ = hangupFresh(op, d.c.ARI, e.ChannelID)
 }
 
-// limit ends the call after Talk, whatever is pressed. The next call relies on it.
+// limit ends the call after Talk, whatever is pressed. The next call relies on
+// it. The end of the call removes its state: a key that was pressed before the
+// hang-up may still wait in the lane, ahead of that event.
 func (d *DeskCalls) limit(ctx context.Context, ch string, st *deskCall) {
 	bg := context.WithoutCancel(ctx)
 	d.mu.Lock()
@@ -290,7 +292,6 @@ func (d *DeskCalls) limit(ctx context.Context, ch string, st *deskCall) {
 	st.timer = time.AfterFunc(d.c.Talk, func() {
 		d.mu.Lock()
 		live := d.calls[ch] == st
-		delete(d.calls, ch)
 		d.mu.Unlock()
 		if live {
 			d.c.Log.Warn("a desk call reached its time limit", "incident", st.incident)

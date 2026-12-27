@@ -150,7 +150,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 						for e := range lane {
 							switch {
 							case keys.Err() != nil: // too late
-							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart):
+							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart && !forBridge(e)):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
@@ -180,6 +180,12 @@ func termEnded(ctx context.Context) bool {
 		return term.Err() != nil
 	}
 	return ctx.Err() != nil
+}
+
+// forBridge reports whether an answered call is the bridge's, whether or not
+// this process runs one.
+func forBridge(e Event) bool {
+	return len(e.Args) > 0 && (e.Args[0] == "bridge" || e.Args[0] == "bridge-leg")
 }
 
 // unknown ends an answered call of no known kind.

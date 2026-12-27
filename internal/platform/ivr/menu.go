@@ -215,6 +215,12 @@ func (m *menuCalls) arm(ctx context.Context, ch string, st *menuCall, d time.Dur
 // reconcile.
 func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
 	err := hangupFresh(ctx, m.ari, ch)
+	if err == nil && !st.done {
+		// A key that was pressed before may still wait in the lane, ahead of the
+		// event that ends the call and removes its state.
+		m.free(ch)
+		return true
+	}
 	if err == nil || errors.Is(err, ari.ErrNotInStasis) {
 		m.release(ch)
 		return true
@@ -255,6 +261,10 @@ func (m *menuCalls) release(ch string) {
 	m.mu.Lock()
 	delete(m.calls, ch)
 	m.mu.Unlock()
+	m.free(ch)
+}
+
+func (m *menuCalls) free(ch string) {
 	if m.freed != nil {
 		m.freed(ch)
 	}
