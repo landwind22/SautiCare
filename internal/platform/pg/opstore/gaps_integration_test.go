@@ -294,6 +294,36 @@ func TestOnlyCallsNearEachOtherTakeTurns(t *testing.T) {
 	}
 }
 
+// While an upgrade runs, a process of the version before decides under one lock
+// for all. The two versions take turns, or two calls would write to one case at
+// the same moment and one of them fail.
+func TestAnUpgradeKeepsMergeDecisionsInTurn(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	call := triaged(t, r.intake, "trauma")
+	before, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = before.Rollback(ctx) }()
+	if _, err := before.Exec(ctx, "SELECT pg_advisory_xact_lock(7347010)"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := dispatchOrMerge(r.intake, call, "trauma", 700); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("decided while the version before was deciding: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := before.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // ADR-0068: two calls on either side of one case are too far apart to join each
 // other, but both join that case. Each reads it under a shared lock and then
 // writes to it, so without a lock of their own they wait for each other until

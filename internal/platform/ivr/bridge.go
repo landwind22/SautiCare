@@ -540,7 +540,7 @@ func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeT
 	}
 	// The connecting prompt, then ringback until the other party answers
 	// (never dead air, which a basic-phone user takes for a dropped call).
-	if err := b.play(ctx, st, b.sound("bridge-connecting"), ari.RingbackTone); err != nil {
+	if err := b.playAs(ctx, st, ringing(st.inbound), b.sound("bridge-connecting"), ari.RingbackTone); err != nil {
 		// The other party is called all the same; the caller hears silence
 		// until the answer.
 		b.c.Log.Warn("bridge connecting prompt not played", "bridge_call", id, "err", err)
@@ -729,8 +729,16 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 	b.disarm(st)
 	octx, cancel := b.op(context.WithoutCancel(ctx))
 	defer cancel()
-	b.cut(octx, st)
-	err := b.c.ARI.Continue(octx, st.inbound, FallbackContext, "s", 1)
+	// Asterisk says yes to a hand-over at once, but does it only when nothing
+	// plays any more, and the ringing tone has no end.
+	var err error
+	if st.current != "" {
+		err = b.c.ARI.StopPlayback(octx, st.current)
+	}
+	if err == nil || errors.Is(err, ari.ErrNotInStasis) { // or it has ended
+		st.current = ""
+		err = b.c.ARI.Continue(octx, st.inbound, FallbackContext, "s", 1)
+	}
 	switch {
 	case errors.Is(err, ari.ErrNotInStasis):
 		// It has ended, or somebody has already taken it: never hang up a
@@ -741,18 +749,39 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		st.stranded = 0
 	default:
 		if st.stranded++; st.stranded >= handOverTries {
-			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up", "channel", st.inbound, "tries", st.stranded, "err", err)
+			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
 			if st.stranded == handOverTries && st.incident != (uuid.UUID{}) {
 				b.escalate(ctx, st, st.incident)
 			}
-			if err := b.hangup(ctx, st.inbound); err == nil || errors.Is(err, ari.ErrNotInStasis) {
-				st.stranded = 0
+			if b.hangUpStranded(ctx, st) {
 				return
 			}
 		}
 		b.c.Log.Warn("bridge hand-over to a coordinator failed; trying again", "channel", st.inbound, "err", err)
 		b.arm(ctx, st, readoptAfter)
 	}
+}
+
+// hangUpStranded ends a call that cannot be handed over, if Asterisk says that
+// it is still here: the answer to the last hand-over may have been lost, and
+// the caller be talking to a coordinator. It reports whether the call is over
+// for this process.
+func (b *Bridge) hangUpStranded(ctx context.Context, st *bridgeCall) bool {
+	octx, cancel := b.op(context.WithoutCancel(ctx))
+	defer cancel()
+	chans, err := b.c.ARI.ListChannels(octx)
+	if err != nil {
+		return false
+	}
+	if !slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.inbound && ch.App == b.c.App }) {
+		delete(b.calls, st.inbound)
+		return true
+	}
+	if err := b.hangup(ctx, st.inbound); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+		return false
+	}
+	st.stranded = 0
+	return true
 }
 
 // Forget stops the timers of every call and forgets the calls. outboundTerm
@@ -828,7 +857,7 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		if ch.App != b.c.App || ch.Arg != "bridge" || b.calls[ch.ID] != nil {
 			continue
 		}
-		st := &bridgeCall{inbound: ch.ID}
+		st := &bridgeCall{inbound: ch.ID, current: ringing(ch.ID)}
 		b.calls[ch.ID] = st
 		for bridgeID, members := range bridges {
 			id, err := uuid.Parse(strings.TrimPrefix(bridgeID, bridgePrefix))
@@ -842,7 +871,8 @@ func (b *Bridge) Adopt(ctx context.Context) error {
 		}
 		if st.answered {
 			b.byID[st.id], b.calls[st.leg] = st, st
-			b.logAnswer(ctx, st) // the last leader may have ended before it did
+			b.cut(ctx, st)       // the last leader may have ended before it stopped the ringing
+			b.logAnswer(ctx, st) // or logged the answer
 			b.c.Log.Info("bridge call taken over; both parties are talking", "bridge_call", st.id)
 			continue
 		}
@@ -932,10 +962,17 @@ func (b *Bridge) closing(ctx context.Context, st *bridgeCall, sound string) {
 
 // play plays media to the calling party: the prompt a key cuts.
 func (b *Bridge) play(ctx context.Context, st *bridgeCall, media ...string) error {
+	st.plays++
+	return b.playAs(ctx, st, fmt.Sprintf("%s-b%d", st.inbound, st.plays), media...)
+}
+
+// ringing is the playback in which a caller hears the other phone ring. The
+// next leader can name it, and so stop it (Adopt).
+func ringing(channel string) string { return channel + "-ringing" }
+
+func (b *Bridge) playAs(ctx context.Context, st *bridgeCall, pb string, media ...string) error {
 	octx, cancel := b.op(ctx)
 	defer cancel()
-	st.plays++
-	pb := fmt.Sprintf("%s-b%d", st.inbound, st.plays)
 	if err := b.c.ARI.Play(octx, st.inbound, pb, media); err != nil {
 		return err
 	}

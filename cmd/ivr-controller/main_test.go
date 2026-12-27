@@ -297,6 +297,7 @@ type lostCallARI struct {
 	moved chan string
 }
 
+func (lostCallARI) StopPlayback(context.Context, string) error { return nil }
 func (a lostCallARI) ListChannels(context.Context) ([]ari.Channel, error) {
 	return []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge"}}, nil
 }
@@ -336,6 +337,53 @@ func TestANewTermFindsTheBridgeCallsLeftBehind(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The loops of a term may take seconds to stop after it has ended, and the next
+// leader serves the calls meanwhile: no old timer acts on them.
+func TestATermThatEndsSlowlyLeavesTheBridgeCallsAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &deafARI{}
+		b, err := ivr.NewBridge(ivr.BridgeConfig{ARI: a, Store: nopBridgeStore{}, Keys: nopKeys{}, Opener: nopOpener{},
+			Dial: "PJSIP/{number}@trunk", CallerID: "+256000000099", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slow := func(c context.Context) error { <-c.Done(); time.Sleep(time.Minute); return nil }
+		term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+			&outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b}, slow)
+		lctx, end := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- term(lctx) }()
+		time.Sleep(3 * time.Second) // the first of three tries has failed
+		synctest.Wait()
+		if a.asked.Load() == 0 {
+			t.Fatal("the caller nobody serves was not found")
+		}
+		end()
+		synctest.Wait()
+		before := a.asked.Load()
+		<-done
+		if after := a.asked.Load(); after != before {
+			t.Fatalf("%d more requests about a call after the term had ended", after-before)
+		}
+	})
+}
+
+// deafARI holds one bridge call nobody serves, and answers no hand-over.
+type deafARI struct {
+	lostCallARI
+	asked atomic.Int64
+}
+
+func (a *deafARI) Continue(context.Context, string, string, string, int) error {
+	a.asked.Add(1)
+	return context.DeadlineExceeded
+}
+
+func (a *deafARI) Hangup(context.Context, string) error {
+	a.asked.Add(1)
+	return nil
 }
 
 // The front door (ADR-0067) is switched on by the settings that let this

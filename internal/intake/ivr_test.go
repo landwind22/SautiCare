@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -391,14 +392,20 @@ func TestAVoiceCallNeverReplacesTheNumberToCallBack(t *testing.T) {
 					if end := forged.press(key); end.Kind != KindComplete {
 						t.Fatalf("the voice call heard %s", end.Kind)
 					}
-					var last string
+					// The number to call back is the one that the last answer names.
+					var last struct {
+						IdentifierID uuid.UUID `json:"identifier_id"`
+					}
 					for _, e := range r.inc.events[c.incidentID()] {
 						if e.Type == incident.EvScreenAnswered && strings.Contains(string(e.Payload), `"callback"`) {
-							last = string(e.Payload)
+							last.IdentifierID = uuid.UUID{}
+							if err := json.Unmarshal(e.Payload, &last); err != nil {
+								t.Fatal(err)
+							}
 						}
 					}
-					if !strings.Contains(last, `"provided"`) {
-						t.Fatalf("the number to call back was replaced: %s", last)
+					if got := r.inc.idents[last.IdentifierID]; got != "+256772555444" {
+						t.Fatalf("the number to call back was replaced by %q", got)
 					}
 				})
 			}
