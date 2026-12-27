@@ -198,6 +198,7 @@ func pushTo(to target, c *certs, j *emslink.Journal, taken *atomic.Int64, log *s
 	if err != nil {
 		return nil, err
 	}
+	client.Out = j.PushingTo912
 	return &emslink.Delivery{Feed: j, Scope: emslink.EMS912().Reads, To: noting{client, j, taken}, Refused: func(m emslink.Message, err error) {
 		log.Error("912 refused a message; a person must look at it", "type", m.Type, "message", m.ID, "err", err)
 	}}, nil

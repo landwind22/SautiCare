@@ -62,7 +62,8 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0062](ADR-0062-ems-link-contract-and-sandbox.md) | A draft contract for the link with 912, with a sandbox, a practice desk and no live connection | Accepted | 2026-12-26 |
 | [ADR-0063](ADR-0063-three-ways-to-work-with-912.md) | Three ways to work with 912: desk calls, messages from the event log, and the move of community users. Built and switched off | Accepted | 2026-12-27 |
 | [ADR-0064](ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) | Coordinators see what 912 has answered, read live and not stored, and the calls to its desk that nobody confirmed | Accepted; superseded in part by ADR-0065 | 2026-12-27 |
-| [ADR-0065](ADR-0065-what-shows-that-912-has-a-request.md) | What shows that 912 has a request, and what the console says without proof | Accepted | 2026-12-27 |
+| [ADR-0065](ADR-0065-what-shows-that-912-has-a-request.md) | What shows that 912 has a request, and what the console says without proof | Accepted; superseded in part by ADR-0066 | 2026-12-27 |
+| [ADR-0066](ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md) | Only a clear "no" shows that 912 has nothing | Accepted | 2026-12-27 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).
 

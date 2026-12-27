@@ -299,7 +299,25 @@ func TestARequestIsReceivedOnlyWithProof(t *testing.T) {
 			j.PushedTo912(ask.ID, ErrUncertain)
 			j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused)) // the second copy, not the first
 		}, "maybe"},
-		{"refused at once", func(j *Journal, ask Message) { j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused)) }, "no"},
+		{"refused at once", func(j *Journal, ask Message) {
+			j.PushingTo912(ask.ID)
+			j.PushedTo912(ask.ID, fmt.Errorf("%w: status 422", ErrRefused))
+		}, "no"},
+		{"going out now", func(j *Journal, ask Message) { j.PushingTo912(ask.ID) }, "maybe"},
+		{"it went out to an address that turned Sauti away", func(j *Journal, ask Message) {
+			j.PushingTo912(ask.ID)
+			j.PushedTo912(ask.ID, errors.New("denied"))
+		}, "no"},
+		{"no answer, and turned away at the next try", func(j *Journal, ask Message) {
+			j.PushingTo912(ask.ID)
+			j.PushedTo912(ask.ID, ErrUncertain)
+			j.PushingTo912(ask.ID)
+			j.PushedTo912(ask.ID, errors.New("denied"))
+		}, "maybe"},
+		{"taken, and going out again", func(j *Journal, ask Message) {
+			j.PushedTo912(ask.ID, nil)
+			j.PushingTo912(ask.ID)
+		}, "yes"},
 		{"taken, and no answer when it goes out again", func(j *Journal, ask Message) {
 			j.PushedTo912(ask.ID, nil)
 			j.PushedTo912(ask.ID, ErrUncertain)

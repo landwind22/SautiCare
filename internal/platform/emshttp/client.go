@@ -12,7 +12,10 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
+	"uuid"
 
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/platform/egress"
@@ -20,6 +23,10 @@ import (
 
 // Client sends messages to a partner that has its own interface.
 type Client struct {
+	// Out hears that a message is about to go out, before the partner can have
+	// it. Optional.
+	Out func(message uuid.UUID)
+
 	url  string
 	http *http.Client
 }
@@ -49,6 +56,13 @@ func NewClient(address string, allow []string, conf *tls.Config, pin string) (*C
 	return &Client{url: u.String(), http: c}, nil
 }
 
+// deniesUs reports whether the partner's TLS turned our certificate down, which
+// happens before it reads a message. No other TLS alert says that.
+func deniesUs(err error) bool {
+	alert, ok := errors.AsType[*net.OpError](err)
+	return ok && alert.Op == "remote error" && (strings.Contains(alert.Err.Error(), "certificate") || strings.Contains(alert.Err.Error(), "access denied"))
+}
+
 // refusesOne reports whether a status is about this one message. The others are
 // about the link or the partner's access.
 func refusesOne(status int) bool {
@@ -66,16 +80,25 @@ func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", emslink.ErrRefused, err)
 	}
-	reached := false
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { reached = true }})
+	// An old connection may turn out to be closed before anything is written.
+	// Then the message goes to a new one, and only that one counts.
+	var reached atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { reached.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) {
+			reached.Store(true)
+			if c.Out != nil {
+				c.Out(m.ID)
+			}
+		},
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
-	// A TLS alert is an answer: the partner turned our certificate down.
-	if alert, ok := errors.AsType[*net.OpError](err); err != nil && reached && (!ok || alert.Op != "remote error") {
+	if err != nil && reached.Load() && !deniesUs(err) {
 		return fmt.Errorf("%w: %w", emslink.ErrUncertain, err)
 	}
 	if err != nil {
@@ -88,8 +111,8 @@ func (c *Client) Send(ctx context.Context, m emslink.Message) error {
 		return nil
 	case refusesOne(code):
 		return fmt.Errorf("%w: status %d", emslink.ErrRefused, res.StatusCode)
-	case code >= 500 && code != http.StatusServiceUnavailable: // it may have failed after it kept the message
-		return fmt.Errorf("%w: status %d", emslink.ErrUncertain, res.StatusCode)
+	case code >= 300 && code < 500 && code != http.StatusSeeOther: // it did not take the message
+		return fmt.Errorf("emshttp: the partner answered %d", res.StatusCode)
 	}
-	return fmt.Errorf("emshttp: the partner answered %d", res.StatusCode)
+	return fmt.Errorf("%w: status %d", emslink.ErrUncertain, res.StatusCode)
 }
