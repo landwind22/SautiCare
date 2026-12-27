@@ -38,7 +38,8 @@ CREATE INDEX sessions_incident ON op.sessions (incident_id);
 --    severity yet (the caller stopped answering) counted as red, so a queue of
 --    dropped calls stood in front of a red case nobody had accepted. The order
 --    is now: red, or a danger sign reported; then no severity yet; then
---    yellow; then green; the oldest first within each.
+--    yellow; then green; within each, first the one that nobody has
+--    acknowledged for the longest.
 CREATE FUNCTION op.coordinator_rank(p_severity text, p_danger text) RETURNS int
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 SET search_path = op, pg_temp
@@ -66,17 +67,18 @@ BEGIN
           FROM op.incidents i
           LEFT JOIN op.coordinator_calls c ON c.incident_id = i.id
           CROSS JOIN LATERAL (
-              SELECT max(d.seq) AS seq, max(d.recorded_at) AS recorded_at,
+              SELECT max(d.seq) AS seq, min(d.oldest_at) AS oldest_at,
                      array_agg(d.reason ORDER BY d.seq) AS reasons, array_agg(d.role ORDER BY d.seq) AS roles
                 FROM (SELECT DISTINCT ON (e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''))
-                             e.payload ->> 'reason' AS reason, coalesce(e.payload ->> 'role', '') AS role, e.seq, e.recorded_at
+                             e.payload ->> 'reason' AS reason, coalesce(e.payload ->> 'role', '') AS role, e.seq,
+                             min(e.recorded_at) OVER () AS oldest_at
                         FROM op.incident_events e
                        WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.seq > coalesce(c.acked_seq, 0)
                        ORDER BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''), e.seq DESC) d) l
          WHERE i.state NOT IN ('closed', 'merged')
            AND l.seq IS NOT NULL
            AND (c.last_call_at IS NULL OR c.last_call_at < clock_timestamp() - p_retry)
-         ORDER BY op.coordinator_rank(i.severity, i.danger), l.recorded_at
+         ORDER BY op.coordinator_rank(i.severity, i.danger), l.oldest_at
          LIMIT p_limit
     LOOP
         INSERT INTO op.coordinator_calls AS cc (incident_id, calls, last_call_at) VALUES (r.inc, 1, clock_timestamp())

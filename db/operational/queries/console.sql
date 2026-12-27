@@ -134,7 +134,7 @@ FROM op.incidents i
 LEFT JOIN op.coordinator_calls c ON c.incident_id = i.id
 CROSS JOIN LATERAL (
     SELECT max(d.seq) AS seq,
-           min(d.recorded_at) AS oldest_at,
+           min(d.oldest_at) AS oldest_at,
            array_agg(d.reason ORDER BY d.seq) AS reasons,
            array_agg(d.role ORDER BY d.seq) AS roles
     FROM (
@@ -142,7 +142,7 @@ CROSS JOIN LATERAL (
                e.payload ->> 'reason' AS reason,
                coalesce(e.payload ->> 'role', '') AS role,
                e.seq,
-               e.recorded_at
+               min(e.recorded_at) OVER () AS oldest_at
         FROM op.incident_events e
         WHERE e.incident_id = i.id
           AND e.type = 'incident.escalated'

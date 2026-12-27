@@ -625,10 +625,10 @@ func TestAKeyPressedBeforeTheTermEndedStillCounts(t *testing.T) {
 		handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
 		synctest.Wait()
 		time.Sleep(keyGrace + time.Millisecond)
-		handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "3"})
+		handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "3"}) // too late
 		wait()
 		close(seen)
-		if got := slices.Collect(channel(seen)); !slices.Equal(got, []string{"1", "3 too late"}) {
+		if got := slices.Collect(channel(seen)); !slices.Equal(got, []string{"1"}) {
 			t.Fatalf("handled %q", got)
 		}
 	})
@@ -667,12 +667,7 @@ func channel(c <-chan string) func(func(string) bool) {
 
 type recorder chan string
 
-func (r *recorder) Handle(ctx context.Context, e Event) {
-	if ctx.Err() != nil {
-		e.Digit += " too late"
-	}
-	*r <- e.Digit
-}
+func (r *recorder) Handle(_ context.Context, e Event) { *r <- e.Digit }
 
 // What the alert rules read: calls served, calls put through, and hand-overs
 // that no store holds yet.

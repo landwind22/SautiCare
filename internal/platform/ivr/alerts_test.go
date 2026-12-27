@@ -217,6 +217,7 @@ type alertStore struct {
 	took     time.Duration // how long VoiceAttemptAnswered and AcceptAlert take
 	failSave error         // AcceptAlert and DeclineAlert fail (the store is down)
 	onClaim  func()        // runs when a call is claimed
+	hangRead bool          // VoiceAttemptAnswered answers only when its deadline has passed
 	hangSave bool          // AcceptAlert waits until its context ends (the store hangs)
 }
 
@@ -251,7 +252,11 @@ func (s *alertStore) ResponderPhone(_ context.Context, id uuid.UUID) (incident.S
 	return incident.SealedContact{Sealed: crypto.Sealed{KeyID: "k", Ciphertext: []byte("+256772000301")},
 		AAD: crypto.AAD{Store: "operational", Table: "responders", Column: "phone", RowID: id.String()}}, nil
 }
-func (s *alertStore) VoiceAttemptAnswered(_ context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error) {
+func (s *alertStore) VoiceAttemptAnswered(ctx context.Context, attempt uuid.UUID) (dispatch.AnsweredAlert, error) {
+	if s.hangRead {
+		<-ctx.Done()
+		return dispatch.AnsweredAlert{}, ctx.Err()
+	}
 	time.Sleep(s.took)
 	s.answered = append(s.answered, attempt)
 	return s.alert, nil
