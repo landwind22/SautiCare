@@ -33,7 +33,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 
 **Coordinator and health-centre calls** (`internal/platform/ivr/menu.go`, one type for both):
 
-- After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried.
+- After 10 seconds without a key, the call says its message again, at most twice. Then Sauti hangs up. Nothing is acknowledged, so the escalation rings again, or the next health centre is tried. A key that was pressed before the hang-up still counts, also when Sauti reaches it a little later.
 - `SAUTI_OUTBOUND_NO_INPUT` stays, with the same default. It is the longest that a call may last without a key, however long its message is.
 - If the database does not take key 1, the message is said again at once, and the key can be pressed again. If the incident ended while the call was open, the key can never be recorded and the message is no longer true: the call ends.
 - The coordinator hears the reference, the colour, the category, the ward and the landmark, and then the reasons. If the database does not give the place within 1 second, the call goes on without it and asks again before the next hearing.

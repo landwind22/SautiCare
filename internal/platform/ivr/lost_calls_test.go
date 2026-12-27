@@ -878,6 +878,44 @@ func TestAnAnswerAndItsKeyQueuedWhenTheTermEndsStillCount(t *testing.T) {
 	})
 }
 
+// A key waits behind a slow event when the call's time runs out. The call is hung
+// up, and the key still counts: it was pressed before.
+func TestAKeyThatWaitsWhenTheTimeRunsOutStillCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, a, st := desk(t, gazetteer(t))
+		d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "desk", Args: []string{"ems-desk", st.id.String()}})
+		after(DefaultDeskTalk)
+		if a.hangups("desk") != 1 {
+			t.Fatalf("hung up %v, want the call once", a.hungUp)
+		}
+		d.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
+		if st.count(incident.FlagDeskSeen) != 1 {
+			t.Errorf("flags %v: the key is lost", st.keys)
+		}
+		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "desk"})
+		if len(d.calls) != 0 {
+			t.Error("the call is remembered after it ended")
+		}
+	})
+}
+
+// A bridge call that waits when the term ends is the next leader's, also where
+// this process has no bridge: hanging up would cut off a caller whom that leader
+// may already serve.
+func TestABridgeCallIsLeftToTheNextLeaderWithoutABridgeToo(t *testing.T) {
+	a := &bridgeARI{}
+	term, end := context.WithCancel(t.Context())
+	end()
+	handle, wait := Outbound{ARI: a}.Lanes(term)
+	for _, args := range [][]string{{"bridge"}, {"bridge-leg", uuid.NewV7().String()}, {"nothing Sauti knows"}} {
+		handle(Event{Type: EventStasisStart, ChannelID: args[0], Args: args})
+	}
+	wait()
+	if len(a.continued) != 0 || !slices.Equal(a.hungUp, []string{"nothing Sauti knows"}) {
+		t.Fatalf("handed over %v, hung up %v", a.continued, a.hungUp)
+	}
+}
+
 func channel(c <-chan string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for s := range c {

@@ -44,7 +44,7 @@ Calls wait longer for a responder; red calls may pass the 3-minute red escalatio
 4. Do **not** suspend dispatch to "clear the queue". Suspension stops alerts to responders altogether (O6). It is for an unsafe system, not for load.
 
 ### Many reports from one number
-Nothing is blocked, and nothing should be: a family or a village may share one phone, and each report is served as any other. In the hour after a new lookup key comes into use, one number counts as two, so the alert may come late.
+Nothing is blocked, and nothing should be: a family or a village may share one phone, and each report is served as any other. In the hour after a new lookup key comes into use, one number counts as two, so the alert may come late, or not at all if no more reports come.
 1. As `op_intake` on Sauti's servers, list the reports, one line for each number. The number itself is not shown:
 
    ```sql
