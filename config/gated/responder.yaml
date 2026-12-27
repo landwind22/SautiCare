@@ -33,7 +33,9 @@ menu:
   # "XXX" is a placeholder too: the longer marker overflows one USSD screen.
   report: {en: "New emergency", lg: "XXX"}
   no_alert: {en: "PENDING-RESPONDER Sauti: no active alert.", lg: "PENDING-TRANSLATION"}
-  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. To reach the caller, ring {number} and press 1.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
+  # Never "press 1" here: where no connection is on offer (none can be made, or
+  # the look-up failed), 1 answers the first emergency question.
+  accepted: {en: "PENDING-RESPONDER Accepted {ref}. Go to {landmark}, {ward}. To reach the caller, ring {number} and listen.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
   # Once the marker goes, there is room to repeat how to reach the caller here.
   assigned: {en: "PENDING-RESPONDER {ref}: {landmark}, {ward}.", lg: "PENDING-TRANSLATION {ref} {landmark} {ward}"}
   already_taken: {en: "PENDING-RESPONDER Already taken, thank you.", lg: "PENDING-TRANSLATION"}

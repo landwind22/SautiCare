@@ -272,40 +272,6 @@ func (q *Queries) EscalationAcknowledged(ctx context.Context, arg EscalationAckn
 	return items, nil
 }
 
-const findResumable = `-- name: FindResumable :many
-SELECT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
-WHERE s.phone_mac = ANY ($1::bytea[])
-  AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
-  AND i.updated_at >= clock_timestamp() - $2::int * interval '1 second'
-ORDER BY i.updated_at DESC
-LIMIT 1
-`
-
-type FindResumableParams struct {
-	Macs          [][]byte
-	WindowSeconds int32
-}
-
-func (q *Queries) FindResumable(ctx context.Context, arg FindResumableParams) ([]pgtype.UUID, error) {
-	rows, err := q.db.Query(ctx, findResumable, arg.Macs, arg.WindowSeconds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []pgtype.UUID
-	for rows.Next() {
-		var id pgtype.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getIncident = `-- name: GetIncident :one
 SELECT id, reference, channel, state, version, severity, logic_version,
        t1, t2, t3, t4, t5, t6, t7, escalated, flags, merged_into,
@@ -399,6 +365,42 @@ LIMIT 1
 // incident that takes escalations.
 func (q *Queries) IVRCallIncident(ctx context.Context, callID string) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, iVRCallIncident, callID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var incident_id pgtype.UUID
+		if err := rows.Scan(&incident_id); err != nil {
+			return nil, err
+		}
+		items = append(items, incident_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lastHeard = `-- name: LastHeard :many
+SELECT e.incident_id FROM op.incident_events e
+WHERE e.incident_id = ANY ($1::uuid[]) AND e.actor_kind = 'caller'
+GROUP BY e.incident_id
+HAVING max(e.recorded_at) >= clock_timestamp() - $2::int * interval '1 second'
+ORDER BY max(e.recorded_at) DESC
+`
+
+type LastHeardParams struct {
+	Ids           []pgtype.UUID
+	WindowSeconds int32
+}
+
+// Those of these incidents in which their caller did something within the window,
+// the latest first. What Sauti records (an escalation) is no news from the
+// caller: an old report would take in the answers about a new emergency.
+func (q *Queries) LastHeard(ctx context.Context, arg LastHeardParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, lastHeard, arg.Ids, arg.WindowSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +995,10 @@ func (q *Queries) OpenIncident(ctx context.Context, arg OpenIncidentParams) (Ope
 }
 
 const openIncidentForCaller = `-- name: OpenIncidentForCaller :many
-SELECT i.id FROM op.incidents i
+SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
+       (i.last_screen >= 8 OR NOT EXISTS (SELECT 1 FROM op.sessions own
+                                           WHERE own.incident_id = i.id AND own.phone_mac = ANY ($1::bytea[])))::boolean AS finished
+FROM op.incidents i
 WHERE i.state NOT IN ('closed', 'merged')
   AND EXISTS (SELECT 1 FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
                WHERE x.phone_mac = ANY ($1::bytea[]) AND (m.id = i.id OR m.merged_into = i.id))
@@ -1001,23 +1006,32 @@ ORDER BY i.updated_at DESC
 LIMIT 1
 `
 
+type OpenIncidentForCallerRow struct {
+	ID         pgtype.UUID
+	Unaccepted bool
+	Finished   bool
+}
+
 // The masked bridge (op_ivr): the newest open incident reported from these
 // numbers (its own, or the incident it was merged into), assigned or not. A
 // caller who reaches nobody on the bridge is handed to a coordinator with it
-// escalated (bridge_unanswered).
-func (q *Queries) OpenIncidentForCaller(ctx context.Context, macs [][]byte) ([]pgtype.UUID, error) {
+// escalated (bridge_unanswered). Dispatch begins before the last question, so a
+// report can wait for a helper and still be unfinished. It is finished for this
+// caller too if theirs was merged into it: they cannot go on with it (FindResumable),
+// whatever its own caller does.
+func (q *Queries) OpenIncidentForCaller(ctx context.Context, macs [][]byte) ([]OpenIncidentForCallerRow, error) {
 	rows, err := q.db.Query(ctx, openIncidentForCaller, macs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []OpenIncidentForCallerRow
 	for rows.Next() {
-		var id pgtype.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i OpenIncidentForCallerRow
+		if err := rows.Scan(&i.ID, &i.Unaccepted, &i.Finished); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1108,31 +1122,31 @@ func (q *Queries) RegisterResponderOnce(ctx context.Context, arg RegisterRespond
 	return registered, err
 }
 
-const reportWaits = `-- name: ReportWaits :many
-SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
-  FROM op.incidents WHERE id = $1::uuid
+const reportWaits = `-- name: ReportWaits :one
+SELECT EXISTS (
+    SELECT 1 FROM op.incidents i
+     WHERE i.id = $1::uuid AND i.state = 'dispatching'
+       AND ($2::boolean OR NOT EXISTS (
+           SELECT 1 FROM op.incident_events e
+            WHERE e.incident_id = i.id AND e.actor_kind = 'caller'
+              AND e.recorded_at >= clock_timestamp() - $3::int * interval '1 second'))
+)::boolean AS waits
 `
 
-// Whether an incident is a finished report that nobody has accepted: its
-// caller rings back because no help has come (ADR-0067), not to finish it.
-func (q *Queries) ReportWaits(ctx context.Context, id pgtype.UUID) ([]bool, error) {
-	rows, err := q.db.Query(ctx, reportWaits, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []bool
-	for rows.Next() {
-		var waits bool
-		if err := rows.Scan(&waits); err != nil {
-			return nil, err
-		}
-		items = append(items, waits)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+type ReportWaitsParams struct {
+	ID            pgtype.UUID
+	Finished      bool
+	WindowSeconds int32
+}
+
+// Whether nobody has accepted the report and its caller cannot go on with it.
+// finished is what was true before the caller rang back: a report that they
+// finish in this call has not waited.
+func (q *Queries) ReportWaits(ctx context.Context, arg ReportWaitsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reportWaits, arg.ID, arg.Finished, arg.WindowSeconds)
+	var waits bool
+	err := row.Scan(&waits)
+	return waits, err
 }
 
 const responderByPhone = `-- name: ResponderByPhone :many
@@ -1412,6 +1426,42 @@ func (q *Queries) UnacknowledgedEscalation(ctx context.Context, id pgtype.UUID) 
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unfinishedReports = `-- name: UnfinishedReports :many
+SELECT DISTINCT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
+WHERE s.phone_mac = ANY ($1::bytea[])
+  AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
+  AND i.updated_at >= clock_timestamp() - $2::int * interval '1 second'
+`
+
+type UnfinishedReportsParams struct {
+	Macs          [][]byte
+	WindowSeconds int32
+}
+
+// The unfinished reports of these numbers with something new in the window, from
+// the caller or from Sauti. Every caller waits for this query, and most have no
+// such report. So it leaves out op.incident_events (LastHeard): PostgreSQL plans
+// each month of it, and that takes longer every month.
+func (q *Queries) UnfinishedReports(ctx context.Context, arg UnfinishedReportsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, unfinishedReports, arg.Macs, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

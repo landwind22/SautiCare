@@ -46,8 +46,8 @@ type BridgeStore interface {
 	BridgeCallAnswered(ctx context.Context, id uuid.UUID) error
 	FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error
 	// OpenIncidentForCaller finds the newest open incident reported from a
-	// number, assigned or not.
-	OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error)
+	// number, assigned or not (zero: none).
+	OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error)
 	// Escalate records an incident.escalated event for reason, once per
 	// scope, and with every > 0 once per server-side window of that length.
 	Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error
@@ -288,8 +288,8 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 		// bridge never tells who is registered or who has reported
 		// (ADR-0028). 0 reaches a coordinator; an open report is escalated
 		// quietly, off this call's path, so the coordinator line rings.
-		if r.open != (uuid.UUID{}) {
-			go b.escalateQuietly(context.WithoutCancel(ctx), r.open)
+		if id := r.open.IncidentID; id != (uuid.UUID{}) {
+			go b.escalateQuietly(context.WithoutCancel(ctx), id)
 		}
 		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
@@ -338,7 +338,7 @@ type reach struct {
 	asResp   []dispatch.BridgeTarget // the callers of the incidents they hold an open assignment on
 	asCaller []dispatch.BridgeTarget // the responders assigned to the open incidents the number reported
 	self     uuid.UUID               // the responder, if the number is one
-	open     uuid.UUID               // with nobody to reach, the newest open incident the number reported
+	open     dispatch.OpenReport     // with nobody to reach, the newest open incident the number reported
 }
 
 // recognise finds what this number may reach. Nobody reaches themselves: an
@@ -385,7 +385,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 		}
 	}
 	if len(r.asResp) == 0 && len(r.asCaller) == 0 {
-		r.open, _, err = store.OpenIncidentForCaller(ctx, macs)
+		r.open, err = store.OpenIncidentForCaller(ctx, macs)
 	}
 	return r, err
 }

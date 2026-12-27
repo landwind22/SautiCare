@@ -80,13 +80,38 @@ FROM op.resume_session(
     sqlc.arg(idem_key)::text
 ) AS r(incident_id, reference, event_id, t1, created);
 
--- name: FindResumable :many
-SELECT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
+-- name: UnfinishedReports :many
+-- The unfinished reports of these numbers with something new in the window, from
+-- the caller or from Sauti. Every caller waits for this query, and most have no
+-- such report. So it leaves out op.incident_events (LastHeard): PostgreSQL plans
+-- each month of it, and that takes longer every month.
+SELECT DISTINCT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
-  AND i.updated_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'
-ORDER BY i.updated_at DESC
-LIMIT 1;
+  AND i.updated_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second';
+
+-- name: LastHeard :many
+-- Those of these incidents in which their caller did something within the window,
+-- the latest first. What Sauti records (an escalation) is no news from the
+-- caller: an old report would take in the answers about a new emergency.
+SELECT e.incident_id FROM op.incident_events e
+WHERE e.incident_id = ANY (sqlc.arg(ids)::uuid[]) AND e.actor_kind = 'caller'
+GROUP BY e.incident_id
+HAVING max(e.recorded_at) >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'
+ORDER BY max(e.recorded_at) DESC;
+
+-- name: ReportWaits :one
+-- Whether nobody has accepted the report and its caller cannot go on with it.
+-- finished is what was true before the caller rang back: a report that they
+-- finish in this call has not waited.
+SELECT EXISTS (
+    SELECT 1 FROM op.incidents i
+     WHERE i.id = sqlc.arg(id)::uuid AND i.state = 'dispatching'
+       AND (sqlc.arg(finished)::boolean OR NOT EXISTS (
+           SELECT 1 FROM op.incident_events e
+            WHERE e.incident_id = i.id AND e.actor_kind = 'caller'
+              AND e.recorded_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second'))
+)::boolean AS waits;
 
 -- name: SessionCount :one
 -- How many sessions, on either channel, have worked on the incident.
@@ -96,19 +121,19 @@ SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(i
 -- The masked bridge (op_ivr): the newest open incident reported from these
 -- numbers (its own, or the incident it was merged into), assigned or not. A
 -- caller who reaches nobody on the bridge is handed to a coordinator with it
--- escalated (bridge_unanswered).
-SELECT i.id FROM op.incidents i
+-- escalated (bridge_unanswered). Dispatch begins before the last question, so a
+-- report can wait for a helper and still be unfinished. It is finished for this
+-- caller too if theirs was merged into it: they cannot go on with it (FindResumable),
+-- whatever its own caller does.
+SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
+       (i.last_screen >= 8 OR NOT EXISTS (SELECT 1 FROM op.sessions own
+                                           WHERE own.incident_id = i.id AND own.phone_mac = ANY (sqlc.arg(macs)::bytea[])))::boolean AS finished
+FROM op.incidents i
 WHERE i.state NOT IN ('closed', 'merged')
   AND EXISTS (SELECT 1 FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
                WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[]) AND (m.id = i.id OR m.merged_into = i.id))
 ORDER BY i.updated_at DESC
 LIMIT 1;
-
--- name: ReportWaits :many
--- Whether an incident is a finished report that nobody has accepted: its
--- caller rings back because no help has come (ADR-0067), not to finish it.
-SELECT (state = 'dispatching' AND t2 IS NOT NULL AND last_screen >= 8)::boolean AS waits
-  FROM op.incidents WHERE id = sqlc.arg(id)::uuid;
 
 -- name: UnacknowledgedEscalation :many
 -- An incident's escalations no coordinator has acknowledged

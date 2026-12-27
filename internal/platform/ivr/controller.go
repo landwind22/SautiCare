@@ -87,7 +87,10 @@ type Options struct {
 	// Offers finds what waits for a caller's number before the emergency
 	// questions (Offers in this package; nil: nothing ever does).
 	Offers OffersFunc
-	// LookupFailures counts callers whose number could not be looked up.
+	// Beside is the work that Offers does beside the calls. Wait waits for it.
+	Beside *sync.WaitGroup
+	// LookupFailures counts callers whose number, or whose waiting report, could
+	// not be looked up.
 	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
 	// an offer was heard: they opened no report of their own.
 	LookupFailures, DroppedAtDoor *metrics.Counter
@@ -113,7 +116,8 @@ type item struct {
 type call struct {
 	ch        string
 	phone     pii.Phone
-	offered   Offer // being heard at the front door: no report yet
+	offered   Offer     // being heard at the front door: no report yet
+	offerEnds time.Time // when the questions begin at the latest
 	turn      intake.IVRTurn
 	digits    string
 	seq       int
@@ -331,11 +335,14 @@ func (c *Controller) UnrecordedHandOvers() int {
 	return len(c.escalating)
 }
 
-// Wait returns once every call's worker, and every hand-over escalation
-// still being retried, has finished.
+// Wait returns once every call's worker, every hand-over escalation still being
+// retried, and what the front door does beside its calls has finished.
 func (c *Controller) Wait() {
 	c.running.Wait()
 	c.retries.Wait()
+	if c.opt.Beside != nil {
+		c.opt.Beside.Wait()
+	}
 }
 
 // adoptGrace is how long after a (re)connect Adopt runs: a call whose
@@ -570,7 +577,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 			// The caller heard nothing: a failure, not silence (F-03).
 			c.log.Error("ivr prompt failed to play", "channel", st.ch, "playback", e.PlaybackID)
 			if st.offered != OfferNothing {
-				c.report(ctx, st)
+				c.undecided(ctx, st)
 				return
 			}
 			c.handOver(ctx, st)
@@ -583,7 +590,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		case st.turn.Prompt.End:
 			c.silentHangup(ctx, st) // the closing prompt's end was never reported
 		case st.offered != OfferNothing:
-			c.report(ctx, st)
+			c.undecided(ctx, st)
 		default:
 			c.noInput(ctx, st)
 		}
@@ -724,6 +731,7 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 	defer cancel()
 	if err := c.ari.Play(octx, st.ch, pb, sounds); errors.Is(err, ari.ErrNotInStasis) {
 		c.log.Warn("ivr call already left the application", "channel", st.ch)
+		c.leftAtDoor(st)
 		c.stopTimer(st)
 		st.ended = true
 		return
@@ -847,16 +855,23 @@ func (c *Controller) present(ctx context.Context, st *call) {
 // alone, never hung up on a coordinator (review R1). If Asterisk cannot be
 // asked, the call is hung up as before.
 func (c *Controller) silentHangup(ctx context.Context, st *call) {
-	octx, cancel := c.op(ctx)
-	chans, err := c.ari.ListChannels(octx)
-	cancel()
-	if err == nil && !slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.ch && ch.App == c.opt.App }) {
-		c.log.Warn("ivr call already left the application; not hung up", "channel", st.ch)
-		c.stopTimer(st)
-		st.ended = true
-		return
+	if !c.gone(ctx, st) {
+		c.hangup(ctx, st)
 	}
-	c.hangup(ctx, st)
+}
+
+// gone ends st if Asterisk says that the call is no longer in the application.
+func (c *Controller) gone(ctx context.Context, st *call) bool {
+	octx, cancel := c.op(ctx)
+	defer cancel()
+	chans, err := c.ari.ListChannels(octx)
+	if err != nil || slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.ch && ch.App == c.opt.App }) {
+		return false
+	}
+	c.log.Warn("ivr call already left the application", "channel", st.ch)
+	c.stopTimer(st)
+	st.ended = true
+	return true
 }
 
 func (c *Controller) hangup(ctx context.Context, st *call) bool {
@@ -884,6 +899,9 @@ func (c *Controller) stopTimer(st *call) {
 // the call's own worker, never touching the call from the timer goroutine.
 func (c *Controller) startTimer(st *call, after time.Duration) {
 	c.stopTimer(st)
+	if st.offered != OfferNothing {
+		after = min(after, time.Until(st.offerEnds)) // however late the events of its prompt come
+	}
 	gen, ch := st.timerGen, st.ch
 	st.timer = time.AfterFunc(after, func() {
 		c.enqueue(ch, item{ev: Event{Type: evNoInput, ChannelID: ch}, gen: gen})

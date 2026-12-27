@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sautihealth.com/sauti/internal/config"
+	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/pii"
@@ -93,9 +94,10 @@ func ivrParts(t *testing.T, r *intakeRig, wrap ...func(ivr.Intake) ivr.Intake) (
 	for _, w := range wrap {
 		in = w(in)
 	}
-	return func() *ivr.Controller {
-		return ivr.New(client, in, slog.New(logging.NewHandler(r.logs, slog.LevelDebug)), ivr.Options{NoInput: time.Minute, MaxReprompts: 1})
-	}, client, fake
+	store, log := opstore.New(pool), slog.New(logging.NewHandler(r.logs, slog.LevelDebug))
+	opt := ivr.Options{NoInput: time.Minute, MaxReprompts: 1,
+		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, &r.beside, nil, log)}
+	return func() *ivr.Controller { return ivr.New(client, in, log, opt) }, client, fake
 }
 
 // CodeRabbit (PR #13, C2): ivr-controller restarts mid-call. The new
@@ -215,6 +217,47 @@ func TestScenario5FinishOnIVR(t *testing.T) {
 		t.Fatal("a log line carries the caller's number")
 	}
 	r.noDrift(t)
+}
+
+// Dispatch begins before the last question (ADR-0010). A caller who was cut off
+// there and rings the free number goes on with the report within the resume
+// window. After it they begin a new one, and because nobody has accepted the
+// first, it rings the coordinator line: help never came, and they rang twice.
+func TestACallerCutOffAtTheLastQuestionRingsBack(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		later     time.Duration
+		incidents int
+		rings     int
+	}{"at once": {0, 1, 0}, "after nine minutes": {9 * time.Minute, 1, 0}, "after eleven minutes": {11 * time.Minute, 2, 1}} {
+		t.Run(name, func(t *testing.T) {
+			r := newIntakeRig(t)
+			walk(t, r.ussd.Dial("+256772123456"), "", "1", "1", "4", "3", "2", "1", "1")
+			first := r.only(t)
+			if first.LastScreen != 7 || first.T[2] == nil || first.State != incident.StateDispatching {
+				t.Fatalf("not cut off at the last question: %+v", first)
+			}
+			owner := r.c.Owner(t, pg.StoreOperational)
+			if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = recorded_at - $2 * interval '1 second' WHERE incident_id = $1", first.ID, tc.later.Seconds()); err != nil {
+				t.Fatal(err)
+			}
+			fake := startIVR(t, r)
+			fake.StartCall("chan-1", "+256772123456")
+			waitFor(t, "a question", func() bool { return len(fake.Plays("chan-1")) > 0 })
+			rings := func() (n int) {
+				if err := owner.QueryRow(ctx, `SELECT count(*) FROM op.incident_events WHERE incident_id = $1
+					AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, first.ID).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			r.beside.Wait() // it began before the question was asked
+			ids, err := r.ro.ListIncidentIDs(ctx)
+			if err != nil || len(ids) != tc.incidents || rings() != tc.rings {
+				t.Fatalf("%d incidents (%v), rung %d times; want %d and %d", len(ids), err, rings(), tc.incidents, tc.rings)
+			}
+		})
+	}
 }
 
 // F-74 (UX audit): a caller who presses 2 hears the whole call in Luganda, a
