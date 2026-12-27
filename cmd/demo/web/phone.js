@@ -106,7 +106,7 @@ export class BasicPhone {
     this.render();
   }
 
-  code() { return this.kind === "caller" ? this.ctx.codes().caller : this.ctx.codes().responder; }
+  code() { return this.ctx.codes().sauti; }
 
   setPhone(p) {
     if (this.p && p && this.p.id === p.id) return;
@@ -226,7 +226,6 @@ export class BasicPhone {
 
   render() {
     const p = this.p;
-    const codes = this.ctx.codes();
     this.name.textContent = p ? p.label : "…";
     this.number.textContent = p ? [p.ward, p.number].filter(Boolean).join(" · ") : "";
     this.root.setAttribute("aria-label", p ? p.label + "'s phone" : "Phone");
@@ -234,9 +233,7 @@ export class BasicPhone {
     const idle = this.mode === "idle";
     if (idle) {
       this.meta.textContent = "Ready";
-      this.text.textContent = this.kind === "caller"
-        ? "Dial " + codes.caller + "\nto report an emergency."
-        : "Dial " + codes.responder + "\nfor the responder menu.";
+      this.text.textContent = "Dial " + this.code() + (this.kind === "caller" ? "\nto report an emergency." : "\nfor your alerts.");
       this.label.textContent = "Number to dial";
     } else {
       this.meta.textContent = this.mode === "con" ? (this.push ? "USSD from Sauti" : "USSD") : "USSD, session ended";

@@ -41,8 +41,8 @@ export const SCENARIOS = [
       { kind: "answer", label: "Caller B is asked whether help has arrived: no", phone: "caller-b", ref: "ref", yes: false, timeoutMs: 60000 },
       { kind: "wait", label: "Waiting for Sauti to remind VHT 4 and Transporter 3", timeoutMs: 15000,
         until: (b, v) => didOf(b, v.ref, 0).includes("reminded VHT 4") && didOf(b, v.ref, 0).includes("reminded Transporter 3") },
-      { kind: "respond", label: "VHT 4 accepts on *384*2#", phone: "vht-4", ref: "ref", answer: "accept" },
-      { kind: "respond", label: "Transporter 3 accepts on *384*2#", phone: "transporter-3", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "VHT 4 accepts on *384*1#", phone: "vht-4", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "Transporter 3 accepts on *384*1#", phone: "transporter-3", ref: "ref", answer: "accept" },
       { kind: "answer", label: "Caller B is asked again: still no", phone: "caller-b", ref: "ref", yes: false, timeoutMs: 60000 },
       { kind: "wait", label: "Waiting for VHT 4 and Transporter 3 to be told the caller is waiting", timeoutMs: 15000,
         until: (b, v) => didOf(b, v.ref, 1).includes("told VHT 4") && didOf(b, v.ref, 1).includes("told Transporter 3") },
@@ -64,8 +64,8 @@ export const SCENARIOS = [
       { kind: "dial", label: "Caller A reports a red pregnancy emergency at Test School 1", phone: "caller-a", inputs: path("1", "2", "1", "3"), as: "ref" },
       { kind: "wait", label: "Waiting for the alerts to VHT 1 and Transporter 1", timeoutMs: 30000,
         until: (b, v) => byRef(b, v.ref) && pendingFor(byRef(b, v.ref), ["VHT 1", "Transporter 1"]) },
-      { kind: "respond", label: "Transporter 1 accepts on *384*2#", phone: "transporter-1", ref: "ref", answer: "accept" },
-      { kind: "respond", label: "VHT 1 accepts on *384*2#", phone: "vht-1", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "Transporter 1 accepts on *384*1#", phone: "transporter-1", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "VHT 1 accepts on *384*1#", phone: "vht-1", ref: "ref", answer: "accept" },
       // A basic phone answers *384*3#: send it, Test Health Centre 1, this
       // number, Test Ward 1, Test Church 1. A smartphone sends by itself.
       { kind: "share", label: "VHT 1 sends Transporter 1 where they are, their facility and number", phone: "vht-1", vht: "VHT 1", ref: "ref", keys: ["1", "1", "1", "1", "4"] },
@@ -93,8 +93,8 @@ export const SCENARIOS = [
       { kind: "dial", label: "Caller A reports a red injury in Test Ward 1", phone: "caller-a", inputs: path("1", "1", "1", "2"), as: "ref" },
       { kind: "wait", label: "Waiting for the alerts to VHT 1, VHT 2 and Transporter 1", timeoutMs: 30000,
         until: (b, v) => byRef(b, v.ref) && pendingFor(byRef(b, v.ref), ["VHT 1", "VHT 2", "Transporter 1"]) },
-      { kind: "respond", label: "VHT 1 accepts on *384*2#", phone: "vht-1", ref: "ref", answer: "accept" },
-      { kind: "respond", label: "Transporter 1 accepts on *384*2#", phone: "transporter-1", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "VHT 1 accepts on *384*1#", phone: "vht-1", ref: "ref", answer: "accept" },
+      { kind: "respond", label: "Transporter 1 accepts on *384*1#", phone: "transporter-1", ref: "ref", answer: "accept" },
       { kind: "wait", label: "Waiting for one acceptance per role on the board", timeoutMs: 30000,
         until: (b, v) => { const i = byRef(b, v.ref); return i && i.state === "assigned" && accepted(i, "vht") === 1 && accepted(i, "transporter") === 1; } },
     ],
@@ -112,7 +112,7 @@ export const SCENARIOS = [
     steps: [
       { kind: "dial", label: "Caller B reports a green injury in Test Ward 2", phone: "caller-b", inputs: path("2", "1", "2", "1"), as: "ref" },
       { kind: "wait", label: "Waiting for the alert to VHT 4", timeoutMs: 30000, until: (b, v) => byRef(b, v.ref) && pendingFor(byRef(b, v.ref), ["VHT 4"]) },
-      { kind: "respond", label: "VHT 4 declines on *384*2#", phone: "vht-4", ref: "ref", answer: "decline" },
+      { kind: "respond", label: "VHT 4 declines on *384*1#", phone: "vht-4", ref: "ref", answer: "decline" },
       { kind: "wait", label: "Waiting for a further VHT in a later wave", timeoutMs: 60000,
         until: (b, v) => {
           const i = byRef(b, v.ref);
@@ -242,7 +242,7 @@ async function ussd(deps, phone, body, keys) {
 // A decline that asks why takes the last reason, Other. It returns the
 // alert's reference and the closing screen.
 export async function answerAlert(deps, phone, ref, answer) {
-  let sc = await ussd(deps, phone, { phone, code: deps.codes.responder }, deps.codes.responder);
+  let sc = await ussd(deps, phone, { phone, code: deps.codes.sauti }, deps.codes.sauti);
   const shown = (REF.exec(sc.text) || [""])[0];
   if (sc.end || !shown || !sc.text.includes("1 Accept") || (ref && shown !== ref)) {
     throw new Error(`The menu on ${phone} did not offer the alert for ${ref || "an incident"}: "${sc.text}"`);
@@ -276,7 +276,7 @@ const STEP_WORDS = { arrived: "I have arrived", departed: "Patient picked up, le
 
 const RUN = {
   async dial(s, deps, vars) {
-    let sc = await ussd(deps, s.phone, { phone: s.phone, code: deps.codes.caller }, deps.codes.caller);
+    let sc = await ussd(deps, s.phone, { phone: s.phone, code: deps.codes.sauti }, deps.codes.sauti);
     for (const key of s.inputs) {
       if (sc.end) throw new Error(`The call ended before the answer ${key}: "${sc.text}"`);
       sc = await ussd(deps, s.phone, { session: sc.session, input: key }, key);

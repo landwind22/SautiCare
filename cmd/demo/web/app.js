@@ -51,7 +51,7 @@ const app = {
   lost: false, // the last state poll failed
   verifying: false, // an audit verification is in flight
   phones: [],
-  codes: { caller: "*384*1#", responder: "*384*2#", incident: "*384*3#" },
+  codes: { sauti: "*384*1#", incident: "*384*3#" },
   map: null, // the gazetteer, from /api/state
   timeoutMs: 90000, // an alert's answer window, from /api/state
   board: null,
@@ -125,15 +125,15 @@ function makeWidget(kind) {
 
 const HINTS = {
   caller: {
-    basic: () => `Dial ${app.codes.caller} and answer each screen. Any basic phone can do this: USSD needs no data and no airtime.`,
+    basic: () => `Dial ${app.codes.sauti} and answer each screen. Any basic phone can do this: USSD needs no data and no airtime.`,
     smart: () => "The Sauti app asks the same questions as USSD, through the same service, and fills in the ward and place from the phone's location.",
   },
   vht: {
-    basic: () => `Village Health Team members get alerts by SMS. Dial ${app.codes.responder} to accept or decline, then ${app.codes.incident} to send the transporter where you are and to record your arrival.`,
+    basic: () => `Village Health Team members get alerts by SMS. Dial ${app.codes.sauti} to accept or decline, then ${app.codes.incident} to send the transporter where you are and to record your arrival.`,
     smart: () => "Alerts arrive as notifications. Accepting sends the transporter your location, facility and number. See the way to the patient and record the arrival.",
   },
   transporter: {
-    basic: () => `Transporters get alerts by SMS. Dial ${app.codes.responder} to accept or decline, then ${app.codes.incident} to record the trip. The VHT's place and number come by SMS.`,
+    basic: () => `Transporters get alerts by SMS. Dial ${app.codes.sauti} to accept or decline, then ${app.codes.incident} to record the trip. The VHT's place and number come by SMS.`,
     smart: () => "Accept, see where the VHT and the patient are, then record the pickup and the arrival at the facility.",
   },
 };
@@ -518,7 +518,7 @@ async function pumpAutopilot() {
       try {
         const deps = { codes: app.codes, signal: new AbortController().signal, ussd: (phone, body, keys) => drive(phone, body, keys, undefined, false) };
         await answerAlert(deps, d.phone, d.ref, d.action);
-        if (gen === app.gen) apLog(`${d.responder} ${d.action === "accept" ? "accepted" : "declined"} ${d.ref} on ${app.codes.responder}.`);
+        if (gen === app.gen) apLog(`${d.responder} ${d.action === "accept" ? "accepted" : "declined"} ${d.ref} on ${app.codes.sauti}.`);
       } catch (err) {
         if (gen === app.gen) apLog(`${d.responder} did not answer ${d.ref}: ${err.message}`);
       } finally {

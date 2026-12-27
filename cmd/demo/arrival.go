@@ -309,7 +309,7 @@ func pressFor(inc boardIncident, phones []phone) pressed {
 			}
 			asked++
 			if p := byLabel[a.Responder]; p.e164 != "" {
-				out.sms = append(out.sms, outgoing{to: p.e164, text: fmt.Sprintf("PENDING-SMS Sauti %s: the caller is still waiting and nobody has taken this. Dial %s to accept.", inc.Reference, responderCode)})
+				out.sms = append(out.sms, outgoing{to: p.e164, text: fmt.Sprintf("PENDING-SMS Sauti %s: the caller is still waiting and nobody has taken this. Dial %s to accept.", inc.Reference, sautiCode)})
 				out.did = append(out.did, "reminded "+a.Responder)
 			}
 		}

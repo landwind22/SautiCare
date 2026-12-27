@@ -118,7 +118,7 @@ export class SmartPhone {
     this.render(true);
   }
 
-  code() { return this.kind === "caller" ? this.ctx.codes().caller : this.ctx.codes().responder; }
+  code() { return this.ctx.codes().sauti; }
   locked() { return this.p ? this.ctx.locked(this.p.id) : undefined; }
 
   setPhone(p) {

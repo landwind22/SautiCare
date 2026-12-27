@@ -27,7 +27,7 @@ func TestDemoStepsAfterAcceptance(t *testing.T) {
 	// call reports a red emergency of category cat at Test Clinic 1. A call
 	// of the same category nearby would merge into an open one (ADR-0022).
 	call := func(phone, cat string) string {
-		done := c.dialAndWalk(phone, callerCode, "1", "1", cat, "3", "2", "1", "2", "1")
+		done := c.dialAndWalk(phone, sautiCode, "1", "1", cat, "3", "2", "1", "2", "1")
 		ref := refOf.FindString(done.Text)
 		if !done.End || ref == "" {
 			t.Fatalf("closing screen %+v", done)
@@ -60,7 +60,7 @@ func TestDemoStepsAfterAcceptance(t *testing.T) {
 			}
 			return false
 		})
-		menu := c.dialAndWalk(phone, responderCode)
+		menu := c.dialAndWalk(phone, sautiCode)
 		if !strings.Contains(menu.Text, ref) || !strings.Contains(menu.Text, "1 Accept") {
 			t.Fatalf("%s menu %q", phone, menu.Text)
 		}

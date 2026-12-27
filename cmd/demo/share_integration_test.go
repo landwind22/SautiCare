@@ -73,7 +73,7 @@ func TestDemoVHTAndRiderAreToldAboutEachOther(t *testing.T) {
 	}
 	accept := func(phone, ref string) {
 		eventually(t, phone+"'s alert for "+ref, 30*time.Second, func() bool { return got(phone, ref+": RED") })
-		menu := c.dialAndWalk(phone, responderCode)
+		menu := c.dialAndWalk(phone, sautiCode)
 		if !strings.Contains(menu.Text, ref) {
 			t.Fatalf("%s menu %q", phone, menu.Text)
 		}
@@ -85,7 +85,7 @@ func TestDemoVHTAndRiderAreToldAboutEachOther(t *testing.T) {
 	}
 
 	// A red pregnancy emergency at Test School 1.
-	done := c.dialAndWalk("caller-a", callerCode, "1", "1", "2", "3", "2", "1", "3", "1")
+	done := c.dialAndWalk("caller-a", sautiCode, "1", "1", "2", "3", "2", "1", "3", "1")
 	ref := refOf.FindString(done.Text)
 	if !done.End || ref == "" {
 		t.Fatalf("closing screen %+v", done)
@@ -159,7 +159,7 @@ func TestDemoVHTAndRiderAreToldAboutEachOther(t *testing.T) {
 	walk("vht-1", "no open incident")
 
 	// Test Ward 2: VHT 4's smartphone shares before Transporter 3 accepts.
-	done = c.dialAndWalk("caller-b", callerCode, "1", "1", "2", "3", "2", "2", "1", "1")
+	done = c.dialAndWalk("caller-b", sautiCode, "1", "1", "2", "3", "2", "2", "1", "1")
 	ref2 := refOf.FindString(done.Text)
 	if ref2 == "" {
 		t.Fatalf("second call %+v", done)

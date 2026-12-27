@@ -312,7 +312,7 @@ func TestDemoScenario1OverHTTP(t *testing.T) {
 
 	// 1. The caller completes Tool 1: English, danger yes, injury, 18-59,
 	// no, Test Ward 1, its second landmark, this number.
-	done := c.dialAndWalk("caller-a", callerCode, "1", "1", "1", "3", "2", "1", "2", "1")
+	done := c.dialAndWalk("caller-a", sautiCode, "1", "1", "1", "3", "2", "1", "2", "1")
 	ref := regexp.MustCompile(`[0-9]{3} [0-9]{3} [0-9]{4}`).FindString(done.Text)
 	if !done.End || ref == "" {
 		t.Fatalf("closing screen %+v", done)
@@ -326,7 +326,7 @@ func TestDemoScenario1OverHTTP(t *testing.T) {
 	})
 
 	// 3. VHT 1 accepts on the responder menu.
-	menu := c.dialAndWalk("vht-1", responderCode)
+	menu := c.dialAndWalk("vht-1", sautiCode)
 	if !strings.Contains(menu.Text, ref) || !strings.Contains(menu.Text, "1 Accept") {
 		t.Fatalf("responder menu %q", menu.Text)
 	}
