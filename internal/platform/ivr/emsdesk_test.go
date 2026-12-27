@@ -259,12 +259,18 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 				t.Fatalf("%s: %d hang-ups and %d calls, want %d and %d", when, a.hangups(ch), len(a.originated), hangups, calls)
 			}
 		}
-		serve, err := Outbound{ARI: a, App: "sauti-alerts", Desk: d, Log: slog.New(slog.DiscardHandler)}.Adopt(t.Context())
+		out := Outbound{ARI: a, App: "sauti-alerts", Desk: d, Log: slog.New(slog.DiscardHandler)}
+		serve, err := out.Adopt(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		after(2 * DefaultDeskTalk) // others are served first, and the database is slow
 		round("before it is served", 0, 0)
+		a.failList = 1
+		if _, err := out.Adopt(t.Context()); err == nil {
+			t.Fatal("a look that failed is no error")
+		}
+		round("after a look that failed", 0, 0)
 		serve(t.Context())
 		for range 8 {
 			after(DefaultDeskTalk / 9)
@@ -280,16 +286,21 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 	})
 }
 
-// A found call that is over at once does not hold up the next ring.
+// A found call that is over at once, or before it is served, does not hold up
+// the next ring.
 func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
-	d, a, st := desk(t, gazetteer(t))
-	st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
-	ch := deskChannel(st.id, 1)
-	d.looked([]ari.Channel{{ID: ch}})
-	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
-	d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
-	if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
-		t.Fatalf("rang %d %v", n, err)
+	for _, served := range []bool{true, false} {
+		d, a, st := desk(t, gazetteer(t))
+		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
+		ch := deskChannel(st.id, 1)
+		d.looked([]ari.Channel{{ID: ch}})
+		if served {
+			d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
+		}
+		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
+		if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
+			t.Fatalf("served %v: rang %d %v", served, n, err)
+		}
 	}
 }
 
