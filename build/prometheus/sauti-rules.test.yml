@@ -490,6 +490,32 @@ tests:
               summary: The dispatch leader has not completed a successful pass within the stall limit.
               runbook: docs/runbooks/dispatch-worker-down.md
 
+  - name: a dispatch leader that stalled and stepped down pages, although its successor is healthy
+    input_series:
+      - series: 'sauti_dispatch_stalls_total{instance="dispatch-worker-a"}'
+        values: '0x4 1x40'
+      - series: 'sauti_dispatch_stalls_total{instance="dispatch-worker-b"}'
+        values: '0x45'
+      - series: 'sauti_dispatch_last_pass_age_seconds{instance="dispatch-worker-b"}'
+        values: '1x45'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SautiDispatchStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchPassStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchStalled
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: A dispatch leader's loop stalled, so it stepped down; incidents may have waited more than 2 minutes for an alert.
+              runbook: docs/runbooks/dispatch-worker-down.md
+      - eval_time: 40m
+        alertname: SautiDispatchStalled
+        exp_alerts: []
+
   - name: a dispatch wake overdue more than 2 minutes pages
     input_series:
       - series: 'sauti_dispatch_oldest_overdue_seconds{instance="dispatch-worker-a"}'

@@ -124,6 +124,9 @@ func run(log *slog.Logger) error {
 	admin.Handle("/readyz", health.Handler(nil, map[string]health.Check{
 		"operational_db": pool.Ping,
 		"dispatch_loop": func(context.Context) error {
+			if err := gauges.canTakeOver(); err != nil {
+				return err
+			}
 			return dispatchLoopReady(leading.Load(), built.Engine.LastPass(), time.Now())
 		},
 	}))
@@ -171,7 +174,7 @@ func run(log *slog.Logger) error {
 		leaderErr <- pg.RunAsLeader(ctx, pool, leaderKey, 5*time.Second, func(lctx context.Context) error {
 			leading.Store(true)
 			defer leading.Store(false)
-			return lead(lctx, gauges, func(lctx context.Context) error {
+			err := lead(lctx, gauges, built.Engine.LastProgress, func(lctx context.Context) error {
 				// The availability-expiry reminders (review focus 4) run with the
 				// leader, each period once.
 				go func() {
@@ -180,6 +183,10 @@ func run(log *slog.Logger) error {
 				}()
 				return built.Engine.Run(lctx, poll, batch, lease, onErr)
 			})
+			if s, ok := errors.AsType[*lifecycle.Stalled](err); ok {
+				log.Error("DISPATCH LOOP STALLED; this instance steps down for a standby", "after", stallLimit, "still_running", s.Running())
+			}
+			return err
 		})
 	}()
 
@@ -191,23 +198,44 @@ func run(log *slog.Logger) error {
 }
 
 // dispatchGauges let an alert tell a silent dispatch from a healthy one
-// (V-01): which instance leads, and whether the overdue age is fresh.
-type dispatchGauges struct{ leader, overdue, overdueReadOK *metrics.Gauge }
+// (V-01): which instance leads, whether the overdue age is fresh, and how often
+// a leader stalled. stalled is the last such term.
+type dispatchGauges struct {
+	leader, overdue, overdueReadOK *metrics.Gauge
+	stalls                         *metrics.Counter
+	stalled                        atomic.Pointer[lifecycle.Stalled]
+}
 
 func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
 	return &dispatchGauges{
 		leader:        reg.Gauge("sauti_dispatch_leader", "1 while this instance leads dispatch."),
 		overdue:       reg.Gauge("sauti_dispatch_oldest_overdue_seconds", "How late the most overdue dispatch wake is."),
 		overdueReadOK: reg.Gauge("sauti_dispatch_overdue_read_ok", "1 after a successful read of the overdue dispatch wakes, 0 after a failed one."),
+		stalls:        reg.Counter("sauti_dispatch_stalls_total", "Leader terms that ended because the dispatch loop had stalled."),
 	}
 }
 
 // lead runs one leader term with the leader gauge at 1, and 0 again however
-// the term ends.
-func lead(ctx context.Context, g *dispatchGauges, run func(context.Context) error) error {
+// the term ends. A term without progress for stallLimit ends (F-20), so that
+// the standby takes over.
+func lead(ctx context.Context, g *dispatchGauges, lastProgress func() time.Time, run func(context.Context) error) error {
 	g.leader.Set(1)
 	defer g.leader.Set(0)
-	return run(ctx)
+	err := lifecycle.StepDownOnStall(ctx, lastProgress, stallLimit, run)
+	if s, ok := errors.AsType[*lifecycle.Stalled](err); ok {
+		g.stalled.Store(s)
+		g.stalls.Add(1)
+	}
+	return err
+}
+
+// canTakeOver fails while a stalled loop that ignored its context is still
+// running: until it returns, pg.RunAsLeader does not campaign.
+func (g *dispatchGauges) canTakeOver() error {
+	if s := g.stalled.Load(); s != nil && s.Running() {
+		return errors.New("a stalled dispatch loop is still running: this instance cannot lead until it is restarted")
+	}
+	return nil
 }
 
 // overdueReader reads how late the most overdue dispatch wake is.
@@ -325,7 +353,8 @@ func (s simMessenger) Remind(_ context.Context, r dispatch.Reminder) (string, er
 }
 
 // stallLimit is how old the leader's last successful pass may be before it
-// reports not ready (review I8).
+// reports not ready (review I8), and its last progress before it steps down
+// (F-20).
 const stallLimit = 2 * time.Minute
 
 // dispatchLoopReady fails for a leader whose loop has not completed a pass

@@ -16,6 +16,7 @@ import (
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
@@ -124,7 +125,7 @@ func TestTheLeaderGaugeFollowsTheTerm(t *testing.T) {
 			}
 			running, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 			go func() {
-				done <- lead(t.Context(), g, func(context.Context) error { close(running); <-release; return result })
+				done <- lead(t.Context(), g, time.Now, func(context.Context) error { close(running); <-release; return result })
 			}()
 			<-running
 			if body := scrape(reg); !hasSample(body, "sauti_dispatch_leader 1") {
@@ -139,6 +140,33 @@ func TestTheLeaderGaugeFollowsTheTerm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// F-20: the term of a loop that hangs ends, even when the loop cannot be
+// stopped, and it is counted: the gauges of the next leader look healthy. The
+// instance is not ready until the loop has returned.
+func TestAStalledLoopEndsTheTerm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		g := newDispatchGauges(reg)
+		stuck, start := make(chan struct{}), time.Now()
+		err := lead(t.Context(), g, func() time.Time { return start }, func(context.Context) error { <-stuck; return nil })
+		stalled, ok := errors.AsType[*lifecycle.Stalled](err)
+		if took := time.Since(start); !ok || took < stallLimit || took > stallLimit+time.Minute {
+			t.Fatalf("the term ended after %v with %v, want a stall soon after %v", took, err, stallLimit)
+		}
+		if body := scrape(reg); !hasSample(body, "sauti_dispatch_leader 0") || !hasSample(body, "sauti_dispatch_stalls_total 1") {
+			t.Fatalf("after the stall:\n%s", body)
+		}
+		if g.canTakeOver() == nil {
+			t.Fatal("ready to take over with the stuck loop still running")
+		}
+		close(stuck)
+		<-stalled.Ended()
+		if err := g.canTakeOver(); err != nil {
+			t.Fatalf("after the loop has returned: %v", err)
+		}
+	})
 }
 
 type overdueFunc func(context.Context) (time.Duration, error)

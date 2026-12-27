@@ -100,6 +100,9 @@ type Engine struct {
 	sendTimeout time.Duration // each provider call (review I4)
 	workers     int           // provider calls in flight at once
 	lastPass    atomic.Int64  // unix nanoseconds of the last successful RunOnce
+	// progress keeps the monotonic clock: setting the host's clock must not
+	// look like a stall.
+	progress atomic.Pointer[time.Time]
 }
 
 // DefaultPassTimeout bounds one incident's pass; it is below the 30 s lease.
@@ -124,6 +127,23 @@ func (e *Engine) LastPass() time.Time {
 		return time.Unix(0, n)
 	}
 	return time.Time{}
+}
+
+// LastProgress is when Run last got somewhere (zero: never): a turn begun, an
+// incident planned, a send made, whether it succeeded or failed. The longest
+// step between two of them is one plan (passTimeout). So a slow pass and a
+// failing one both make progress; a stuck one does not, and its leader steps
+// down (ADR-0035).
+func (e *Engine) LastProgress() time.Time {
+	if at := e.progress.Load(); at != nil {
+		return *at
+	}
+	return time.Time{}
+}
+
+func (e *Engine) progressed() {
+	now := time.Now()
+	e.progress.Store(&now)
 }
 
 // EngineConfig wires an Engine.
@@ -528,6 +548,7 @@ func (e *Engine) newPipeline(ctx context.Context) *pipeline {
 		p.workers.Go(func() {
 			for f := range p.queue {
 				f()
+				e.progressed()
 			}
 		})
 	}
@@ -646,6 +667,7 @@ func (e *Engine) RunOnce(ctx context.Context, batch int, lease time.Duration, on
 			pctx, cancel := context.WithTimeout(ctx, e.passTimeout)
 			pl, err := e.plan(pctx, d)
 			cancel()
+			e.progressed()
 			if err != nil {
 				if ctx.Err() != nil {
 					interrupted = true
@@ -710,6 +732,7 @@ func (e *Engine) CheckStoppingRule(ctx context.Context) (bool, error) {
 // batch was claimed, otherwise after poll.
 func (e *Engine) Run(ctx context.Context, poll time.Duration, batch int, lease time.Duration, onErr func(uuid.UUID, error)) error {
 	for {
+		e.progressed()
 		n, err := e.RunOnce(ctx, batch, lease, onErr)
 		if err != nil && ctx.Err() == nil {
 			onErr(uuid.UUID{}, err)

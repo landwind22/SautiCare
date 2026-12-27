@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/devkeys"
+	"sautihealth.com/sauti/internal/platform/lifecycle"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/auditstore"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
@@ -284,6 +286,69 @@ func TestRelayLeaderRecampaignsAfterLockLoss(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunAsLeader did not return after shutdown")
 	}
+}
+
+// F-20: a leader whose loop hangs, and ignores its context as well, gives way to
+// the standby. Its process lives on, never runs a second loop beside the stuck
+// one, and leads again once that one has returned and the lock is free.
+func TestAStalledLeaderGivesWayAndCampaignsAgain(t *testing.T) {
+	const key, retry, limit = 7347996, 50 * time.Millisecond, 300 * time.Millisecond
+	c := pgtest.Cluster(t)
+	ctx, cancel := context.WithCancel(pgtest.Context(t))
+	p, err := pg.Connect(ctx, c.DSN(pg.StoreOperational, "op_relay"), "test", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck, terms, returned := make(chan struct{}), make(chan int, 8), make(chan error, 1)
+	release := sync.OnceFunc(func() { close(stuck) })
+	defer func() { release(); cancel(); p.Close() }()
+	term := 0
+	go func() {
+		returned <- pg.RunAsLeader(ctx, p, key, retry, func(lctx context.Context) error {
+			term++
+			terms <- term
+			if term > 1 {
+				<-lctx.Done()
+				return lctx.Err()
+			}
+			return lifecycle.StepDownOnStall(lctx, func() time.Time { return time.Time{} }, limit,
+				func(context.Context) error { <-stuck; return nil })
+		})
+	}()
+	next := func(what string) {
+		t.Helper()
+		select {
+		case <-terms:
+		case err := <-returned:
+			t.Fatalf("RunAsLeader returned (%v) before %s", err, what)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s", what)
+		}
+	}
+	next("first term")
+	sctx, stopStandby := context.WithCancel(ctx)
+	led, standby := make(chan struct{}), make(chan error, 1)
+	go func() {
+		standby <- pg.RunAsLeader(sctx, p, key, retry, func(lctx context.Context) error {
+			close(led)
+			<-lctx.Done()
+			return lctx.Err()
+		})
+	}()
+	select {
+	case <-led:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the standby did not take over from the stalled leader")
+	}
+	stopStandby()
+	<-standby
+	select {
+	case <-terms:
+		t.Fatal("a second loop runs beside the stuck one")
+	case <-time.After(10 * retry):
+	}
+	release()
+	next("second term, after the stuck loop returned")
 }
 
 // CodeRabbit PR #3: if the unlock after fn fails, the lock connection is

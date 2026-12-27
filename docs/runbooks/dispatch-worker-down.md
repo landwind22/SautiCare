@@ -25,6 +25,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 - `SautiDispatchLeaderMissing` (`build/prometheus/sauti-rules.yml`): `sum(sauti_dispatch_leader) != 1 or absent(sauti_dispatch_leader)` for 1 minute. `sauti_dispatch_leader` is 1 on the instance whose leader term is running and 0 on a standby, so the sum is 0 with no leader, 2 with two, and absent when no dispatch-worker is scraped. `sauti_dispatch_last_pass_age_seconds` cannot tell: it is 0 on a standby.
 - `SautiDispatchOverdueUnreadable`: `min(sauti_dispatch_overdue_read_ok) < 1` for 2 minutes. Each instance reads the overdue wakes every 5 seconds. After a failed read, `sauti_dispatch_overdue_read_ok` is 0, `sauti_dispatch_oldest_overdue_seconds` keeps its last value, and the log shows `overdue dispatch not read`. The overdue age is stale, so use the backlog query instead.
 - `SautiDispatchPassStale`: `max(sauti_dispatch_last_pass_age_seconds) > 120` for 1 minute. The leader has not completed a successful pass inside the stall limit.
+- `SautiDispatchStalled`: `sauti_dispatch_stalls_total` rose in the last 30 minutes. The leader's loop hung: no turn, plan or send ended for 2 minutes. The leader stepped down, and a standby takes over within about 15 seconds ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The new leader's gauges look healthy, so use Diagnosis step 8.
 - `SautiDispatchOverdueHigh`: `max(sauti_dispatch_oldest_overdue_seconds) > 120` for 2 minutes. Pair this with `SautiDispatchOverdueUnreadable`: a high overdue age is trusted only while the last read succeeded.
 
 ## Impact
@@ -57,6 +58,16 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
      FROM op.alert_attempts x JOIN op.alerts a ON a.id = x.alert_id
     WHERE x.status = 'claimed' AND x.claimed_at < now() - interval '1 minute';
    ```
+8. After `SautiDispatchStalled`: on each host, run `curl -s 127.0.0.1:9102/readyz`. If `dispatch_loop` says that a stalled loop is still running, that instance cannot lead until it is restarted. The log line `DISPATCH LOOP STALLED` gives the time. Then run the queries of steps 2 and 7: they show who is still without an alert.
+9. Does the lock belong to a host that is gone? PostgreSQL probes every session and closes one whose host is lost within about 11 seconds, so this should not last. To check, run this as a role with `pg_read_all_stats`:
+
+   ```sql
+   SELECT l.pid, a.usename, a.client_addr, now() - a.state_change AS quiet
+     FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+    WHERE l.locktype = 'advisory' AND l.objid = 7347004 AND l.granted;
+   ```
+
+   A live leader uses this session every 5 seconds. If `quiet` is more than 30 seconds, the process is lost or frozen: use Mitigation step 7.
 
 ## Mitigation
 1. **First, tell the coordinators** (by voice, ISP §5.6) that automatic dispatch is down. They alert responders by phone, from the console's incident list, until it is back. The console shows no responder's number, and where coordinators get the numbers is still open ([P-12](../reference/open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down)). If the store itself is down, there is no list to load: use the steps below.
@@ -65,6 +76,8 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 4. If the operational database failed over, the pool reconnects by itself. Leases expire after 30 s and the work is retried.
 5. If two instances show `sauti_dispatch_leader 1` for more than a minute, one has lost its lock without noticing yet. Restart the instance whose backend does not hold lock 7347004 (Diagnosis step 3).
 6. Never insert or update `op.alerts`, `op.assignments` or `op.dispatch_timers` by hand.
+7. If the lock's session has been quiet for more than 30 seconds (Diagnosis step 9), end it as a role with `pg_signal_backend`: `SELECT pg_terminate_backend(<pid>);`. A standby leads within 5 seconds. A frozen process that wakes up later finds its lock gone and stops its work.
+8. If a stalled loop is still running (Diagnosis step 8), restart that instance, so that there is a standby again.
 
 ### If the operational store is down
 The console, intake and this worker share the store, so the incident list and the backlog query do not work either. No approved procedure for manual dispatch covers this case yet (P-12), and these steps have not been drilled. They use only what works without the store:
