@@ -126,4 +126,4 @@ $$;
 
 -- 4. A new outbound leader escalates the incident of a bridge call that the
 --    last one left behind.
-GRANT SELECT (id, incident_id) ON op.bridge_calls TO op_ivr;
+GRANT SELECT (id, incident_id, answered_at, ended_at) ON op.bridge_calls TO op_ivr;
