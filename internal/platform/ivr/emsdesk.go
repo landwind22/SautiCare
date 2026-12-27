@@ -79,6 +79,13 @@ type DeskCalls struct {
 	found map[string]bool
 }
 
+// waitsNoLonger is for a found call that is served now, or that has ended.
+func (d *DeskCalls) waitsNoLonger(ch string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.found, ch)
+}
+
 // looked keeps RunOnce from ending a found call that is about to be served.
 func (d *DeskCalls) looked(found []ari.Channel) {
 	d.mu.Lock()
@@ -116,8 +123,10 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	if c.Retry < c.Ring+c.Talk+deskMargin {
 		return nil, fmt.Errorf("ivr: desk calls need at least %s between two calls", c.Ring+c.Talk+deskMargin)
 	}
-	return &DeskCalls{c: c, live: &menuCalls{ari: c.ARI, log: c.Log, kind: "912 desk", tag: "d", opTimeout: c.OpTimeout, limit: c.Talk, fixed: true,
-		calls: map[string]*menuCall{}}}, nil
+	d := &DeskCalls{c: c}
+	d.live = &menuCalls{ari: c.ARI, log: c.Log, kind: "912 desk", tag: "d", opTimeout: c.OpTimeout, limit: c.Talk, fixed: true,
+		freed: d.waitsNoLonger, calls: map[string]*menuCall{}}
+	return d, nil
 }
 
 // RunOnce rings about every incident that is due. The flag is recorded before
@@ -230,11 +239,7 @@ func (d *DeskCalls) Handle(ctx context.Context, e Event) {
 		d.live.handle(ctx, e)
 		return
 	}
-	defer func() { // from here on, live tells whether the call is served
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		delete(d.found, e.ChannelID)
-	}()
+	defer d.waitsNoLonger(e.ChannelID) // from here on, live tells whether the call is served
 	id, err := uuid.UUID{}, errors.New("no incident")
 	if len(e.Args) == 2 {
 		id, err = uuid.Parse(e.Args[1])

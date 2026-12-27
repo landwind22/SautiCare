@@ -75,7 +75,7 @@ func (o Outbound) Adopt(ctx context.Context) (serve func(stream context.Context)
 	if o.Coordinator != nil {
 		o.Coordinator.looked(chans, err == nil)
 	}
-	if o.Desk != nil {
+	if o.Desk != nil && err == nil { // else the calls found before still wait
 		o.Desk.looked(chans)
 	}
 	if err != nil {
@@ -560,9 +560,8 @@ func (k *CoordinatorCalls) looked(found []ari.Channel, ok bool) {
 	}
 	k.unknown = time.Time{}
 	for _, ch := range found {
-		_, held := k.busy[ch.ID]
-		if ch.Arg(0) == "escalation" && ch.Arg(5) != backupArg && !held && !served[ch.ID] {
-			k.busy[ch.ID] = time.Time{}
+		if ch.Arg(0) == "escalation" && ch.Arg(5) != backupArg && !served[ch.ID] {
+			k.busy[ch.ID] = time.Time{} // answered: it holds its line for longer than it would ring
 		}
 	}
 }
