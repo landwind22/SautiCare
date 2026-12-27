@@ -142,7 +142,7 @@ Each entry gives the source IDs, the surfaces, the evidence on `main`, a short u
 - **Story:** A Site A server loses power. Its backends hold the locks until the kernel gives up, about two hours. Calls are recorded on the other site, but no responder is alerted and no coordinator is rung.
 - **Standard:** PostgreSQL 18, connection settings (`tcp_keepalives_*`, `tcp_user_timeout`): https://www.postgresql.org/docs/18/runtime-config-connection.html · advisory locks: https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS
 - **Decision:** UX-2: client keepalive and user-timeout settings on every pool and on the lock connection, with a takeover test through a black-holed proxy. The server settings and HAProxy timeouts are P0 (R-13).
-- **Status (2026-12-27):** implemented ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The probes run on PostgreSQL's side, because a client that is gone cannot probe. HAProxy's timeouts stay P0 (R-13).
+- **Status (2026-12-27):** implemented ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The probes run on PostgreSQL's side, because a client that is gone cannot probe. The test checks the settings. The takeover is a drill with a real power cut, P0 (R-13), as are HAProxy's timeouts.
 
 ### F-24 · High · (a) · A voice alert speaks an alert that is already stood down, lapsed or declined, and can overwrite a decline
 - **Sources:** RS-2. **Surfaces:** voice alerts.

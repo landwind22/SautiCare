@@ -18,6 +18,7 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
 * Deploy pipeline output from `sautictl migrate --store <store> --dsn <owner DSN>`.
 * Error text `migrate: applied migration file has changed: <store>/<version>`.
 * Error text `canceling statement due to lock timeout (SQLSTATE 55P03) (tried 4 times; in its way was pid <n> (<application>))`: another session held a table that the file needs. It may have let go since.
+* Error text `deadlock detected (SQLSTATE 40P01) (tried 4 times; …)`: PostgreSQL ended the migration each time, because it and another session waited for each other. Follow item 8.
 
 ## Impact
 
@@ -59,15 +60,15 @@ Migrations are forward-only and checksummed (ADR-0010). Each store applies `db/<
    ```
 
    If the count is not 0, stop the release and treat those incidents as in item 6, by an approved correction under a deviation record.
-8. Lock timeout: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits, as a role with `pg_read_all_stats`:
+8. Lock timeout or deadlock: the file was rolled back and the files before it are kept, so run the migration again. The session that the error names was in the way then, and may be at other work now. If the second run fails too, see who is in the way while a run waits. Connect to the database that is being migrated, as a role with `pg_read_all_stats`. Do not use an explicit transaction for the two statements of this item: it would show the first answer again.
 
    ```sql
-   SELECT a.pid, a.application_name, a.client_addr, a.state, a.xact_start
+   SELECT m.pid AS waits, left(m.query, 80) AS for_this, a.pid, a.application_name, a.client_addr, a.state, a.xact_start
      FROM pg_stat_activity m, unnest(pg_blocking_pids(m.pid)) AS b(pid) JOIN pg_stat_activity a USING (pid)
-    WHERE m.application_name = 'sautictl' AND m.wait_event_type = 'Lock';
+    WHERE m.application_name = 'sautictl' AND m.datname = current_database() AND m.wait_event_type = 'Lock';
    ```
 
-   Ask the owner of that session to end its transaction. If nobody answers and it is `idle in transaction`, end it as a role with `pg_signal_backend`. This ends it only while it is still in the same transaction, with `<n>` and `<xact_start>` from the query:
+   Other work of `sautictl`, such as `gazetteer load`, can wait too: go on only with the row whose `for_this` is your migration. Ask the owner of the session in its way to end its transaction. If nobody answers and it is `idle in transaction`, end it as a role with `pg_signal_backend`, with `<n>` and `<xact_start>` from the query. PostgreSQL looks at the session first and ends it a moment later. If it begins another transaction in that moment, it loses that one:
 
    ```sql
    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
