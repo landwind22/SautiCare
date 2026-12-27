@@ -297,6 +297,7 @@ type lostCallARI struct {
 	moved chan string
 }
 
+func (lostCallARI) StopPlayback(context.Context, string) error { return nil }
 func (a lostCallARI) ListChannels(context.Context) ([]ari.Channel, error) {
 	return []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge"}}, nil
 }

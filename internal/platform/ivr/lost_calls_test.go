@@ -48,6 +48,9 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	if want := []string{"bridge-" + ringing.String()}; !slices.Equal(a.destroyed, want) || len(a.hungUp) != 0 {
 		t.Fatalf("destroyed %v, hung up %v", a.destroyed, a.hungUp)
 	}
+	if !slices.Contains(a.stopped, "talking-ringing") {
+		t.Fatalf("stopped %v: two people may talk over the ringing tone", a.stopped)
+	}
 	// One of the two hangs up: the other is hung up, and the call is logged.
 	b.Handle(context.Background(), Event{Type: EventStasisEnd, ChannelID: "leg-of-talking"})
 	if !slices.Equal(a.hungUp, []string{"talking"}) || !slices.Contains(a.destroyed, "bridge-"+talking.String()) {
@@ -59,6 +62,40 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	// A second look moves nobody twice.
 	if err := b.Adopt(context.Background()); err != nil || len(a.continued) != 2 {
 		t.Fatalf("a second adoption: %v %v", a.continued, err)
+	}
+}
+
+// The caller waits while the other phone rings, and hears a tone that has no
+// end. Asterisk takes the hand-over only when the tone has stopped, but says
+// yes at once: the next leader must stop a tone that it did not start.
+func TestACallerWhoHearsRingingIsReallyHandedOver(t *testing.T) {
+	for name, fails := range map[string]int{"Asterisk stops the tone": 0, "at the second request": 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				resp := uuid.NewV7()
+				st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+					byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+				old, a, _ := bridgeRig(t, st, 30*time.Second)
+				dialIn(old, "in-1", responderNum)
+				if !slices.Contains(a.lastSounds("in-1"), ari.RingbackTone) {
+					t.Fatalf("the caller hears %v", a.lastSounds("in-1"))
+				}
+				old.Forget()
+				next, err := NewBridge(old.c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.channels, a.failStops = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}, fails
+				if err := next.Adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if want := []string{"in-1→" + FallbackContext}; !slices.Equal(a.moved(), want) {
+					t.Fatalf("handed over %v, want %v", a.moved(), want)
+				}
+			})
+		})
 	}
 }
 
