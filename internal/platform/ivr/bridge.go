@@ -311,9 +311,7 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 // incidents).
 func (b *Bridge) proceed(ctx context.Context, st *bridgeCall, targets []dispatch.BridgeTarget, by string) {
 	st.targets, st.by, st.tries = targets, by, 0
-	if slices.Contains(b.c.Languages, targets[0].Language) { // a responder's own targets have none
-		st.lang = targets[0].Language // the newest of their reports with a helper
-	}
+	b.speakAs(st, targets[0]) // the newest of their reports with a helper
 	switch {
 	case len(targets) == 1:
 		st.choosing = ""
@@ -324,6 +322,14 @@ func (b *Bridge) proceed(ctx context.Context, st *bridgeCall, targets []dispatch
 	default:
 		st.choosing = "last4"
 		b.ask(ctx, st, choicePrompt["last4"]...)
+	}
+}
+
+// speakAs takes the language of the report that t is about. The targets of a
+// responder have none: they hear the configured one.
+func (b *Bridge) speakAs(st *bridgeCall, t dispatch.BridgeTarget) {
+	if slices.Contains(b.c.Languages, t.Language) {
+		st.lang = t.Language
 	}
 }
 
@@ -541,7 +547,8 @@ func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 // connect logs the bridge call, puts the caller in a mixing bridge with a
 // hold prompt and calls the other party, showing Sauti's number.
 func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeTarget) {
-	b.disarm(st) // the choice is made
+	b.disarm(st)     // the choice is made
+	b.speakAs(st, t) // perhaps not the report whose language the choice was asked in
 	octx, cancel := b.op(ctx)
 	defer cancel()
 	id, err := b.c.Store.BeginBridgeCall(octx, t.IncidentID, st.by)

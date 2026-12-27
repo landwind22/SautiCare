@@ -314,6 +314,7 @@ stores:
                     - calls
                     - last_call_at
                     - acknowledged_at
+                    - rung_seq
             dispatch_control:
                 category: PENDING-DPO
                 dpo_status: pending

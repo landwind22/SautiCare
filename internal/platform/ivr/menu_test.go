@@ -138,6 +138,20 @@ func TestAKeyThatWaitsWhenTheMenuEndsStillCounts(t *testing.T) {
 	})
 }
 
+// The end of a call that Sauti hung up on is never reported. The call is
+// forgotten after a while, with no second hang-up.
+func TestACallThatSautiEndedIsForgotten(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		for r.ari.hangups(r.ch) == 0 {
+			after(time.Second)
+		}
+		after(menuWait)
+		if n := len(r.live().calls); n != 0 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("%d calls held, %d hang-ups", n, r.ari.hangups(r.ch))
+		}
+	})
+}
+
 // F-29: a silent call frees the coordinator line for the next escalation.
 func TestASilentCallFreesTheCoordinatorLine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
