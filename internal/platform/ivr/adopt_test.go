@@ -23,6 +23,15 @@ type foundRig struct {
 	recorded func() int      // how often key 1 was recorded
 }
 
+// adopt finds the calls that nobody serves, and serves them.
+func adopt(ctx context.Context, o Outbound) error {
+	serve, err := o.Adopt(ctx)
+	if err == nil {
+		serve(ctx)
+	}
+	return err
+}
+
 // foundRigs runs f for each kind of call with a menu (ADR-0069).
 func foundRigs(t *testing.T, f func(t *testing.T, r foundRig)) {
 	t.Helper()
@@ -95,7 +104,7 @@ func TestAnAnsweredCallIsServedByTheNextLeader(t *testing.T) {
 	foundRigs(t, func(t *testing.T, r foundRig) {
 		next := r.process()
 		for range 2 {
-			if err := next.Adopt(t.Context()); err != nil {
+			if err := adopt(t.Context(), next); err != nil {
 				t.Fatal(err)
 			}
 			next.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: r.ch, Args: r.ari.channels[0].Args})
@@ -117,12 +126,12 @@ func TestALeaderServesTheCallsItLeftBehind(t *testing.T) {
 	foundRigs(t, func(t *testing.T, r foundRig) {
 		p := r.process()
 		term, end := context.WithCancel(t.Context())
-		if err := p.Adopt(term); err != nil {
+		if err := adopt(term, p); err != nil {
 			t.Fatal(err)
 		}
 		end()
 		p.Forget()
-		if err := p.Adopt(t.Context()); err != nil { // in the same moment
+		if err := adopt(t.Context(), p); err != nil { // in the same moment
 			t.Fatal(err)
 		}
 		if played, _ := r.ari.names(); len(played) != 3 || played[1] == played[2] {
@@ -143,14 +152,14 @@ func TestWhatTheLastLeaderRecordedIsNotAskedAgain(t *testing.T) {
 		if last.Alerts != nil {
 			return // TestAnAlertThatHasItsAnswerIsNotSaidAsLive
 		}
-		if err := last.Adopt(t.Context()); err != nil {
+		if err := adopt(t.Context(), last); err != nil {
 			t.Fatal(err)
 		}
 		last.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
 		last.Forget()
 		said := r.ari.played()
 		next := r.process()
-		if err := next.Adopt(t.Context()); err != nil {
+		if err := adopt(t.Context(), next); err != nil {
 			t.Fatal(err)
 		}
 		if p := r.ari.played(); len(p) != len(said)+1 || !slices.Equal(p[len(said)], said[len(said)-1]) || slices.Equal(p[len(said)], r.first) {
@@ -159,6 +168,27 @@ func TestWhatTheLastLeaderRecordedIsNotAskedAgain(t *testing.T) {
 		r.ari.finish(t, next, r.ch)
 		if r.recorded() != 1 || r.ari.hangups(r.ch) != 1 {
 			t.Fatalf("recorded %d, hung up %d", r.recorded(), r.ari.hangups(r.ch))
+		}
+	})
+}
+
+// The event stream drops while found calls are being served. The rest of them
+// wait for the next look: the leader has to take the stream again first.
+func TestFoundCallsWaitForTheNextLookWhenTheStreamDrops(t *testing.T) {
+	foundRigs(t, func(t *testing.T, r foundRig) {
+		o := r.process()
+		serve, err := o.Adopt(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, drop := context.WithCancel(t.Context())
+		drop()
+		serve(stream)
+		if n := len(r.ari.played()); n != 1 {
+			t.Fatalf("%d messages without a stream, want only the last leader's", n)
+		}
+		if err := adopt(t.Context(), o); err != nil || len(r.ari.played()) != 2 {
+			t.Fatalf("%v, %d messages after the next look", err, len(r.ari.played()))
 		}
 	})
 }
@@ -177,10 +207,10 @@ func TestOnlyAnsweredOutboundCallsAreServed(t *testing.T) {
 		{ID: "nobody-knows", App: "sauti-alerts", Args: []string{"forward", id, "hc_test_1"}, Up: true},
 	}
 	o := Outbound{ARI: a, App: "sauti-alerts", Log: slog.New(slog.DiscardHandler)} // calls no health centre
-	if err := o.Adopt(t.Context()); err == nil || len(a.hungUp) != 0 {
+	if err := adopt(t.Context(), o); err == nil || len(a.hungUp) != 0 {
 		t.Fatalf("%v, hung up %v", err, a.hungUp)
 	}
-	if err := o.Adopt(t.Context()); err != nil || !slices.Equal(a.hungUp, []string{"nobody-knows"}) {
+	if err := adopt(t.Context(), o); err != nil || !slices.Equal(a.hungUp, []string{"nobody-knows"}) {
 		t.Fatalf("%v, hung up %v", err, a.hungUp)
 	}
 }
@@ -198,7 +228,7 @@ func TestTheNextLeaderKnowsBothTiersOfAnEscalation(t *testing.T) {
 		args := []string{"escalation", inc.String(), "9", reasonPairs([]string{"no_eligible_responder"}, []string{"vht"}), "1234567894"}
 		a.channels = []ari.Channel{{ID: "line", App: "sauti-alerts", Args: args, Up: true},
 			{ID: "second", App: "sauti-alerts", Args: append(slices.Clone(args), backupArg), Up: true}}
-		if err := (Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}).Adopt(t.Context()); err != nil {
+		if err := adopt(t.Context(), Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}); err != nil {
 			t.Fatal(err)
 		}
 		if n, _ := k.RunOnce(t.Context()); n != 0 {
@@ -231,7 +261,7 @@ func TestAnEscalationAcknowledgedBeforeIsNotSaidAsOpen(t *testing.T) {
 				}
 				a.channels = []ari.Channel{{ID: "line", App: "sauti-alerts", Up: true,
 					Args: []string{"escalation", inc.String(), "9", reasonPairs([]string{"no_eligible_responder"}, []string{"vht"}), "1234567894"}}}
-				if err := (Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}).Adopt(t.Context()); err != nil {
+				if err := adopt(t.Context(), Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}); err != nil {
 					t.Fatal(err)
 				}
 				closing := []string{"sauti/en/escalation-acknowledged"}
@@ -263,7 +293,7 @@ func TestALineThatMayBeInUseIsNotRungAtOnce(t *testing.T) {
 				o := Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}
 				began := time.Now()
 				for range 100 {
-					adopted := o.Adopt(t.Context()) == nil
+					adopted := adopt(t.Context(), o) == nil
 					n, _ := k.RunOnce(t.Context())
 					if waited := time.Since(began); (n == 1) != (adopted || waited >= lineUnknownFor) {
 						t.Fatalf("rang %d after %s, Asterisk has answered: %v", n, waited, adopted)
@@ -341,7 +371,7 @@ func TestACallListedJustBeforeItsEndHoldsNoLine(t *testing.T) {
 		for a.hangups("out-1") == 0 { // the last moment of its silence
 			after(time.Second)
 		}
-		if err := o.Adopt(t.Context()); err != nil {
+		if err := adopt(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
 		if n, _ := k.RunOnce(t.Context()); n != 1 {
@@ -370,7 +400,7 @@ func TestACallFoundWhileItsEventIsHandledIsServedOnce(t *testing.T) {
 		o.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "fwd-1", Args: args})
 	}()
 	<-reading // the event's handling asks the database
-	if err := o.Adopt(t.Context()); err != nil {
+	if err := adopt(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
 	<-served

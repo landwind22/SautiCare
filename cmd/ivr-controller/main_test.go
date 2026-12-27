@@ -556,12 +556,13 @@ func (nopForwards) ForwardAcknowledged(context.Context, uuid.UUID, string) (bool
 }
 
 func (nopForwards) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
+	time.Sleep(2 * time.Second) // a slow database
 	return dispatch.MessageFacts{Reference: "1234567894"}, nil
 }
 
-// ADR-0069: a new term serves the answered calls that nobody serves, before it
-// places any, and for as long as it lasts: also once the event stream has
-// dropped and come back.
+// ADR-0069: a new term looks for the answered calls that nobody serves before it
+// places any, and places new ones while it serves them. It serves them for as
+// long as it lasts: also once the event stream has dropped and come back.
 func TestANewTermServesTheAnsweredCallsLeftBehind(t *testing.T) {
 	for _, fails := range []int32{0, 2} {
 		synctest.Test(t, func(t *testing.T) {
@@ -574,16 +575,25 @@ func TestANewTermServesTheAnsweredCallsLeftBehind(t *testing.T) {
 			}
 			var up atomic.Bool
 			up.Store(true)
-			atFirst := make(chan int, 10)
-			loop := func(c context.Context) error { atFirst <- a.played(); <-c.Done(); return nil }
+			type first struct {
+				looked bool
+				said   int
+				after  time.Duration
+			}
+			began, atFirst := time.Now(), make(chan first, 10)
+			loop := func(c context.Context) error {
+				atFirst <- first{a.fail.Load() < fails, a.played(), time.Since(began)}
+				<-c.Done()
+				return nil
+			}
 			term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
 				&outboundStatus{connected: up.Load}, ivr.Outbound{ARI: a, App: "sauti-alerts", Forwards: f, Log: slog.New(slog.DiscardHandler)}, loop)
 			lctx, end := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() { done <- term(lctx) }()
 			time.Sleep(15 * time.Second)
-			if n := <-atFirst; fails == 0 && n != 1 {
-				t.Errorf("%d messages said when the first loop began, want 1", n)
+			if got := <-atFirst; got != (first{looked: true}) {
+				t.Errorf("the first loop began with %+v, want it at once and after the look", got)
 			}
 			if a.played() != 1 {
 				t.Fatalf("%d messages after 15 s, want 1", a.played())

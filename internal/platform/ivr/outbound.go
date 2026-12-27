@@ -53,19 +53,20 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 	}
 }
 
-// Adopt serves the answered calls that nobody serves: the last leader placed
+// Adopt finds the answered calls that nobody serves: the last leader placed
 // them and has gone, or they were answered while the event stream was down.
-// Else the person would hear nothing, and their keys would do nothing. What
-// they have heard is not known, so the call begins again. A call that this
-// process serves is left as it is. The bridge has an Adopt of its own. ctx is
-// the term's: the calls' timers live as long. An error means that Adopt has to
-// run again.
-func (o Outbound) Adopt(ctx context.Context) error {
+// Else the person would hear nothing, and their keys would do nothing. It holds
+// the lines they are on, so new calls may be placed once it returns. serve then
+// begins each call again, because what the person has heard is not known, until
+// stream ends. A call that this process serves is left as it is. The bridge has
+// an Adopt of its own. ctx is the term's: the calls' timers live as long. An
+// error means that Adopt has to run again.
+func (o Outbound) Adopt(ctx context.Context) (serve func(stream context.Context), err error) {
 	lister, ok := o.ARI.(interface {
 		ListChannels(ctx context.Context) ([]ari.Channel, error)
 	})
 	if !ok {
-		return nil
+		return func(context.Context) {}, nil
 	}
 	chans, err := bounded(ctx, hangupTimeout, lister.ListChannels)
 	chans = slices.DeleteFunc(chans, func(ch ari.Channel) bool {
@@ -76,16 +77,29 @@ func (o Outbound) Adopt(ctx context.Context) error {
 	}
 	if err != nil {
 		o.Log.Error("answered calls not looked for; trying again", "err", err)
-		return err
+		return nil, err
 	}
-	var all sync.WaitGroup // one slow call holds up no call of another kind
+	if o.Desk != nil {
+		o.Desk.looked(chans)
+	}
+	kinds := map[string][]ari.Channel{}
 	for _, ch := range chans {
-		all.Go(func() {
-			o.Handle(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args, Found: true})
-		})
+		kinds[ch.Arg(0)] = append(kinds[ch.Arg(0)], ch)
 	}
-	all.Wait()
-	return nil
+	return func(stream context.Context) {
+		var all sync.WaitGroup // one slow call holds up no call of another kind
+		for _, calls := range kinds {
+			all.Go(func() {
+				for _, ch := range calls {
+					if stream.Err() != nil {
+						return // the next look finds the rest
+					}
+					o.Handle(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args, Found: true})
+				}
+			})
+		}
+		all.Wait()
+	}, nil
 }
 
 // Forget leaves the answered calls to the next leader, at the end of a term.

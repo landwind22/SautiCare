@@ -201,13 +201,60 @@ func TestAPromptThatFailedIsNotPlayedAgain(t *testing.T) {
 	menuRigs(t, func(t *testing.T, r menuRig) {
 		r.ari.refuseHangup(r.ch, true)
 		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[0], PlaybackState: playbackFailed})
-		after(2 * hangupRetry)
+		after(hangupRetry)
+		r.press(t, "3")
+		after(hangupRetry)
 		r.ari.refuseHangup(r.ch, false)
 		after(hangupRetry)
 		if len(r.ari.played()) != 1 || r.ari.hangups(r.ch) != 1 {
 			t.Fatalf("plays %d hangups %d", len(r.ari.played()), r.ari.hangups(r.ch))
 		}
 	})
+}
+
+// Asterisk refuses to end a silent call, and then somebody presses 3. When the
+// call is silent again, its end is tried for as long as the first time.
+func TestAKeyGivesTheHangUpAllItsTriesAgain(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		silence := func() {
+			for range 1 + menuReplays {
+				r.ari.finish(t, r.calls, r.ch)
+				after(menuWait)
+			}
+		}
+		r.ari.refuseHangup(r.ch, true)
+		silence()
+		for began := time.Now(); time.Since(began) < hangupGiveUp; silence() {
+			r.press(t, "3")
+		}
+		r.ari.refuseHangup(r.ch, false)
+		after(hangupRetry)
+		if n := r.ari.hangups(r.ch); n != 1 {
+			t.Fatalf("%d hang-ups, want 1", n)
+		}
+	})
+}
+
+// Key 1 still counts on a call whose message could not be played, and also when
+// it is refused, the call ends.
+func TestKeyOneCountsOnACallWhosePromptFailed(t *testing.T) {
+	for _, refused := range []error{nil, errors.New("store down")} {
+		menuRigs(t, func(t *testing.T, r menuRig) {
+			r.ari.refuseHangup(r.ch, true)
+			r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[0], PlaybackState: playbackFailed})
+			r.ari.refuseHangup(r.ch, false)
+			r.refuse(refused)
+			r.press(t, "1")
+			after(menuPromptMax + 2*menuWait)
+			said, acked := 2, 1 // the menu and the closing words
+			if refused != nil {
+				said, acked = 1, 0
+			}
+			if len(r.ari.played()) != said || r.acked() != acked || r.ari.hangups(r.ch) != 1 {
+				t.Fatalf("refused %v: plays %d, acknowledged %d, hangups %d", refused, len(r.ari.played()), r.acked(), r.ari.hangups(r.ch))
+			}
+		})
+	}
 }
 
 // F-29: a silent call frees the coordinator line for the next escalation.
@@ -361,6 +408,15 @@ func TestTheOldLeaderHangsUpOnlyAnAcknowledgedCall(t *testing.T) {
 		r.ari.failPlay = true
 		r.calls.Handle(grace, Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
 		if r.acked() != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("acknowledged %d hangups %d", r.acked(), r.ari.hangups(r.ch))
+		}
+	})
+	menuRigs(t, func(t *testing.T, r menuRig) { // the incident is over: no leader has anything to say
+		term, end := context.WithCancel(t.Context())
+		end()
+		r.refuse(incident.ErrIllegalTransition)
+		r.calls.Handle(context.WithValue(context.WithoutCancel(term), termKey{}, term), Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
+		if r.acked() != 0 || r.ari.hangups(r.ch) != 1 {
 			t.Fatalf("acknowledged %d hangups %d", r.acked(), r.ari.hangups(r.ch))
 		}
 	})

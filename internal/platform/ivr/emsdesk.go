@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -13,6 +14,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 )
 
@@ -70,6 +72,29 @@ type DeskCalls struct {
 	// live ends each call after Talk, whatever is pressed: the next one relies
 	// on it.
 	live *menuCalls
+
+	mu sync.Mutex
+	// found are the answered calls that Asterisk named last (Outbound.Adopt),
+	// and until when each may wait to be served.
+	found map[string]time.Time
+}
+
+// looked keeps RunOnce from ending a found call that is about to be served.
+func (d *DeskCalls) looked(found []ari.Channel) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.found = map[string]time.Time{}
+	for _, ch := range found {
+		d.found[ch.ID] = time.Now().Add(d.c.Talk)
+	}
+}
+
+// serves reports whether this process serves the call, or is about to.
+func (d *DeskCalls) serves(ch string) bool {
+	d.mu.Lock()
+	until := d.found[ch]
+	d.mu.Unlock()
+	return time.Now().Before(until) || d.live.serves(ch)
 }
 
 // NewDeskCalls validates the wiring.
@@ -150,11 +175,14 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf("ems-desk-%s-%d", id, n) }
 
 // over reports whether the call before is gone from the exchange. One that is
-// still open is past its time: a crash lost its timer, or a hang-up failed. It
-// is ended here, and the next round looks again. Without an answer from the
+// still open and that nobody serves is past its time: a crash lost its timer, or
+// a hang-up failed. It is ended here, and the next round looks again. Without an answer from the
 // exchange nobody is rung twice, and nobody is called silent.
 func (d *DeskCalls) over(ctx context.Context, x opstore.DeskCall) bool {
 	ch := deskChannel(x.IncidentID, x.Calls)
+	if d.serves(ch) {
+		return false // found late, and begun again: it ends within Talk
+	}
 	live, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (bool, error) { return d.c.ARI.ChannelExists(c, ch) })
 	switch {
 	case err != nil:
@@ -202,6 +230,11 @@ func (d *DeskCalls) Handle(ctx context.Context, e Event) {
 		d.live.handle(ctx, e)
 		return
 	}
+	defer func() { // from here on, live tells whether the call is served
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.found, e.ChannelID)
+	}()
 	id, err := uuid.UUID{}, errors.New("no incident")
 	if len(e.Args) == 2 {
 		id, err = uuid.Parse(e.Args[1])
