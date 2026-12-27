@@ -329,12 +329,12 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 	o := ivr.Options{NoInput: 15 * time.Second, MaxReprompts: 2, MaxNoMatch: 3,
 		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
 		OnEscalationLost: func() { lost.Add(1) },
-		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
+		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up, or whose waiting report could not ring the coordinator line."),
 		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
 		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
 		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
-		o.Offers = ivr.Offers(store, ids, resume, log)
+		o.Offers = ivr.Offers(store, ids, resume, o.LookupFailures, log)
 	}
 	return o
 }

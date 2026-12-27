@@ -168,6 +168,22 @@ func TestACallDroppedAtTheDoorIsCounted(t *testing.T) {
 	}
 }
 
+// The caller hangs up while Sauti looks them up, so Asterisk refuses the prompt.
+func TestACallThatLeavesBeforeTheOfferPlaysIsCounted(t *testing.T) {
+	s := &scripted{prompts: prompts()}
+	c, a, reg := doorController(s, offering(OfferConnection, nil))
+	c.ari = goneAtPlay{a}
+	send(t, c, arrive(callerNum))
+	send(t, c, Event{Type: EventStasisEnd, ChannelID: "ch1"})
+	if got, _ := reg.Value("dropped"); got != 1 || !s.phone.IsZero() || len(s.handedOver()) != 0 {
+		t.Errorf("%v counted, want 1; reported for %v, handed over %v", got, s.phone, s.handedOver())
+	}
+}
+
+type goneAtPlay struct{ *fakeARI }
+
+func (goneAtPlay) Play(context.Context, string, string, []string) error { return ari.ErrNotInStasis }
+
 // A connection Asterisk refuses goes to a coordinator, live and on the
 // incident it was about, and is hung up only if that is refused too.
 func TestARefusedConnectionGoesToACoordinator(t *testing.T) {
@@ -221,16 +237,16 @@ func TestOffers(t *testing.T) {
 		"a responder with nothing":        {&bridgeStore{responders: isResponder}, responderNum, OfferNothing},
 		"a report with nobody assigned":   {&bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}}, callerNum, OfferNothing},
 		"an alert, and a report that cannot be looked up": {&bridgeStore{responders: isResponder, alertWaits: true,
-			open: map[string]uuid.UUID{responderNum: uuid.NewV7()}, failReportWaits: true}, responderNum, OfferAlert},
+			open: map[string]uuid.UUID{responderNum: uuid.NewV7()}, failReportWaits: 2}, responderNum, OfferAlert},
 		"an unknown number": {&bridgeStore{alertWaits: true}, callerNum, OfferNothing},
 		"a withheld number": {&bridgeStore{failLookup: true}, "anonymous", OfferNothing},
 	} {
-		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
+		got, about, err := Offers(tc.store, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), tc.from)
 		if err != nil || got != tc.want || (got == OfferConnection) != (about == mine.IncidentID) {
 			t.Errorf("%s: %v about %v, %v; want %v", name, got, about, err, tc.want)
 		}
 	}
-	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
+	if _, _, err := Offers(&bridgeStore{failLookup: true}, bridgeKeys{}, resumeWindow, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil {
 		t.Error("a failed lookup is not reported")
 	}
 }
@@ -239,22 +255,42 @@ const resumeWindow = 10 * time.Minute
 
 // A caller who rings back because nobody has accepted their report is asked
 // the questions, and their report rings the coordinator line, once per window
-// with the bridge's own. One who rings back to finish a report does not.
+// with the bridge's own. One who rings back to finish a report does not. A
+// report that runs out just before the questions look at it is not forgotten,
+// nor is one that the call's own short look could not see.
 func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
-	for _, waits := range []bool{true, false} {
+	for name, tc := range map[string]struct {
+		store  *bridgeStore
+		waits  bool
+		failed float64
+	}{
+		"too old to go on with":            {&bridgeStore{heard: resumeWindow + time.Second}, true, 0},
+		"runs out as the call begins":      {&bridgeStore{heard: resumeWindow - time.Second}, true, 0},
+		"the caller can go on with it":     {&bridgeStore{heard: resumeWindow - time.Minute}, false, 0},
+		"the database is slow":             {&bridgeStore{heard: resumeWindow + time.Second, slowReportWaits: 2 * offerWithin}, true, 0},
+		"it is slow, and they can go on":   {&bridgeStore{heard: resumeWindow - time.Second, slowReportWaits: 2 * offerWithin}, false, 0},
+		"no look succeeds":                 {&bridgeStore{heard: resumeWindow + time.Second, failReportWaits: 2}, false, 1},
+		"the escalation cannot be written": {&bridgeStore{heard: resumeWindow + time.Second, failRaises: 1}, false, 1},
+	} {
 		synctest.Test(t, func(t *testing.T) {
-			id := uuid.NewV7()
-			st := &bridgeStore{open: map[string]uuid.UUID{callerNum: id}, reportWaits: waits}
-			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
+			id, st, reg := uuid.NewV7(), tc.store, metrics.NewRegistry()
+			st.open = map[string]uuid.UUID{callerNum: id}
+			ctx, cancel := context.WithTimeout(t.Context(), offerWithin) // as offer asks
+			defer cancel()
+			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != OfferNothing {
 				t.Fatalf("offered %v %v", got, err)
 			}
+			time.Sleep(2 * doorOpTimeout)
 			synctest.Wait()
 			var want []string
-			if waits {
+			if tc.waits {
 				want = []string{id.String() + " " + incident.ReasonBridgeUnanswered + " " + quietScope + " every " + quietWindow.String()}
 			}
 			if !slices.Equal(st.escalated, want) {
-				t.Errorf("waits %v: escalated %v, want %v", waits, st.escalated, want)
+				t.Errorf("%s: escalated %v, want %v", name, st.escalated, want)
+			}
+			if got, _ := reg.Value("failed"); got != tc.failed {
+				t.Errorf("%s: %v failures counted, want %v", name, got, tc.failed)
 			}
 		})
 	}

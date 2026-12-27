@@ -313,18 +313,27 @@ type bridgeStore struct {
 	finished        map[uuid.UUID]string
 	open            map[string]uuid.UUID // MAC sum → the open incident reported from it
 	alertWaits      bool                 // the responder's menu can answer an alert
-	reportWaits     bool                 // a report that nobody has accepted, and that its caller cannot go on with
-	failReportWaits bool
-	escalated       []string // "<incident> <reason> <scope>"
+	heard           time.Duration        // how long ago the caller of an unfinished report was last heard
+	failReportWaits int                  // how many looks at a report fail first
+	slowReportWaits time.Duration        // how long each look takes
+	escalated       []string             // "<incident> <reason> <scope>"
 }
 
 func (s *bridgeStore) AlertWaits(context.Context, uuid.UUID) (bool, error) { return s.alertWaits, nil }
 
-func (s *bridgeStore) ReportWaits(_ context.Context, _ uuid.UUID, resume time.Duration) (bool, error) {
-	if s.failReportWaits {
+func (s *bridgeStore) ReportWaits(ctx context.Context, _ uuid.UUID, resume time.Duration) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return true, ctx.Err()
+	case <-time.After(s.slowReportWaits):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failReportWaits > 0 {
+		s.failReportWaits--
 		return true, errors.New("db down")
 	}
-	return s.reportWaits && resume == resumeWindow, nil
+	return s.heard > resume, nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {

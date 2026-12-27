@@ -87,7 +87,8 @@ type Options struct {
 	// Offers finds what waits for a caller's number before the emergency
 	// questions (Offers in this package; nil: nothing ever does).
 	Offers OffersFunc
-	// LookupFailures counts callers whose number could not be looked up.
+	// LookupFailures counts callers whose number, or whose waiting report, could
+	// not be looked up.
 	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
 	// an offer was heard: they opened no report of their own.
 	LookupFailures, DroppedAtDoor *metrics.Counter
@@ -724,6 +725,7 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 	defer cancel()
 	if err := c.ari.Play(octx, st.ch, pb, sounds); errors.Is(err, ari.ErrNotInStasis) {
 		c.log.Warn("ivr call already left the application", "channel", st.ch)
+		c.leftAtDoor(st)
 		c.stopTimer(st)
 		st.ended = true
 		return

@@ -75,8 +75,8 @@ type DoorStore interface {
 // the questions like anyone else, so the line does not say that they reported.
 // Off the call's path, their report rings the coordinator line, as it does
 // for a caller on the bridge. resume is how long a caller can go on with an
-// unfinished report.
-func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, log *slog.Logger) OffersFunc {
+// unfinished report, and failed counts the reports that could not ring.
+func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
 		if err != nil {
@@ -87,11 +87,17 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, log *slog.Lo
 		}
 		if r.open != (uuid.UUID{}) {
 			// Asked before the questions: this call may finish the report, and then
-			// it would seem to have waited.
-			if waits, err := store.ReportWaits(ctx, r.open, resume); err != nil {
-				log.Error("ivr repeat call not looked up", "incident", r.open, "err", err)
-			} else if waits {
-				go escalateWaiting(context.WithoutCancel(ctx), store, log, r.open)
+			// it would seem to have waited. The questions ask the store again whether
+			// the report can go on. One that runs out in between counts as waiting:
+			// the coordinator rings once too often, never not at all.
+			waits, err := store.ReportWaits(ctx, r.open, resume-doorOpTimeout)
+			if err != nil || waits {
+				go func() {
+					if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, waits && err == nil, resume); err != nil {
+						count(failed)
+						log.Error("ivr repeat call not escalated", "incident", r.open, "err", err)
+					}
+				}()
 			}
 		}
 		if r.self == (uuid.UUID{}) {
@@ -104,12 +110,17 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, log *slog.Lo
 	}
 }
 
-func escalateWaiting(ctx context.Context, store DoorStore, log *slog.Logger, id uuid.UUID) {
+// escalateWaiting rings the coordinator line about a report that waits. If the
+// caller's own lookup could not tell in its short time, it is asked again here.
+func escalateWaiting(ctx context.Context, store DoorStore, id uuid.UUID, sure bool, resume time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
 	defer cancel()
-	if err := store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow); err != nil {
-		log.Error("ivr repeat call not escalated", "incident", id, "err", err)
+	if !sure {
+		if waits, err := store.ReportWaits(ctx, id, resume); err != nil || !waits {
+			return err
+		}
 	}
+	return store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 }
 
 // offer looks the caller up, plays what waits for them and reports whether

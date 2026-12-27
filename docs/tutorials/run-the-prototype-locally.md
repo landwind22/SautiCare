@@ -174,11 +174,11 @@ Then:
    `PENDING-SMS Sauti 284 262 7491: RED Injury or accident. Dial *384*1# to accept or decline.`
    The board shows the incident as **RED** with its timeline. On the map, a red pin marked `R` appears at Test Clinic 1, with a dashed blue line from each of the five responders: their alerts wait for an answer. The **Activity** feed lists each step, such as `intake-gw` "Triaged RED by rule red-danger-sign" and `dispatch-worker` "Alert to VHT 1: ring 1, wave 1", and notes when `outbox-relay` sealed each event into the audit ledger.
 2. **VHT 1 accepts.** Open **VHT 1** and dial `*384*1#`. The menu shows `PENDING-RESPONDER Sauti 284 262 7491: RED Injury or accident` with `1 Accept`, `2 Decline`, `3 Availability` and `4 New emergency`. Press `1`:
-   `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. To reach the caller, ring 0800-XXX-XXX and listen to the choices.`
+   `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. To reach the caller, ring 0800-XXX-XXX and listen.`
    The responder never sees the caller's number. Sauti's toll-free number connects the two.
 3. **The first acceptance wins, for each role.** A few seconds later, VHT 2 and VHT 3 get `PENDING-SMS Sauti 284 262 7491: no longer needed. Thank you.`, and their `*384*1#` menu shows `PENDING-RESPONDER Sauti: no active alert.` with only `3 Availability` and `4 New emergency`. Caller A's inbox gets `PENDING-SMS Sauti 284 262 7491: help is on the way.` The transporters keep their alerts: a transporter accepts separately.
 4. **Transporter 1 accepts.** Open **Transporter 1**, dial `*384*1#` and press `1`. The menu is the same as VHT 1's, and the answer is:
-   `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. To reach the caller, ring 0800-XXX-XXX and listen to the choices.`
+   `PENDING-RESPONDER Accepted 284 262 7491. Go to Test Clinic 1, Test Ward 1. To reach the caller, ring 0800-XXX-XXX and listen.`
    Transporter 2 then gets `PENDING-SMS Sauti 284 262 7491: no longer needed. Thank you.` The live queue shows the incident as **Help assigned**, with VHT 1 and Transporter 1 accepted and the other three alerts stood down. On the map, the two acceptances are solid green lines and the stood-down alerts thin grey ones. In the incident's detail, **Wave 1** lists each alerted responder with their outcome and how long it took, and the timeline bar shows the intervals from the call to the acceptance. **Call to acceptance** at the top now shows that time.
 5. **Find the incident from the map.** Click the red pin, or press Tab until it has focus and press Enter. The queue selects the incident and shows it in full. Pointing at a row lights its pin on the map.
 
