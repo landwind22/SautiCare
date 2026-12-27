@@ -494,11 +494,11 @@ func (b *Bridge) ask(ctx context.Context, st *bridgeCall, sounds ...string) {
 }
 
 // arm starts the call's wait again, ending d from now. It runs under b.mu,
-// and so does the timer's work (noInput).
+// and so does the timer's work (noInput). ctx is the leader's term.
 func (b *Bridge) arm(ctx context.Context, st *bridgeCall, d time.Duration) {
 	b.disarm(st)
-	gen, bg := st.waitGen, context.WithoutCancel(ctx) // the wait outlives the event
-	st.wait = time.AfterFunc(d, func() { b.noInput(bg, st, gen) })
+	gen := st.waitGen
+	st.wait = time.AfterFunc(d, func() { b.noInput(ctx, st, gen) })
 }
 
 // disarm stops the call's wait; a timer already firing finds its generation
@@ -518,7 +518,7 @@ func (b *Bridge) disarm(st *bridgeCall) {
 func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if st.waitGen != gen {
+	if st.waitGen != gen || ctx.Err() != nil { // after its term the next leader owns the call (Forget)
 		return
 	}
 	st.wait = nil
@@ -527,8 +527,8 @@ func (b *Bridge) noInput(ctx context.Context, st *bridgeCall, gen int) {
 		b.toCoordinator(ctx, st)
 	case st.hangupOn != "":
 		_ = b.hangup(ctx, st.inbound)
-	case !st.done && st.answered:
-		b.quiet(ctx, st)
+	case !st.done && st.answered && st.current != "":
+		go b.quietAgain(ctx, st, st.current)
 	case !st.done && st.choosing != "":
 		octx, cancel := b.op(ctx)
 		defer cancel()
@@ -588,7 +588,7 @@ func (b *Bridge) connect(ctx context.Context, st *bridgeCall, t dispatch.BridgeT
 	}
 	st.leg = leg
 	b.calls[leg] = st
-	st.timer = time.AfterFunc(b.c.NoAnswerAfter, func() { b.noAnswer(context.WithoutCancel(ctx), st) })
+	st.timer = time.AfterFunc(b.c.NoAnswerAfter, func() { b.noAnswer(ctx, st) })
 	b.c.Log.Info("bridge call placed", "bridge_call", id, "incident", t.IncidentID, "by", st.by)
 }
 
@@ -645,8 +645,8 @@ func (b *Bridge) legAnswered(ctx context.Context, e Event) {
 	b.logAnswer(ctx, st)
 }
 
-// logAnswer records the answer. The log takes no "connected" end without it,
-// so a record that fails is tried again when the call ends.
+// logAnswer records the answer. A record that fails is tried again when the
+// call ends (finish).
 func (b *Bridge) logAnswer(ctx context.Context, st *bridgeCall) {
 	if _, err := bounded(context.WithoutCancel(ctx), b.c.OpTimeout, func(c context.Context) (struct{}, error) {
 		return struct{}{}, b.c.Store.BridgeCallAnswered(c, st.id)
@@ -671,9 +671,6 @@ func (b *Bridge) ended(ctx context.Context, st *bridgeCall, ch string) {
 	result := dispatch.BridgeNoAnswer
 	if st.answered {
 		result = dispatch.BridgeConnected
-		if !st.logged {
-			b.logAnswer(ctx, st)
-		}
 	}
 	b.teardown(ctx, st, result)
 	if other := map[bool]string{true: st.leg, false: st.inbound}[ch == st.inbound]; other != "" {
@@ -685,7 +682,7 @@ func (b *Bridge) ended(ctx context.Context, st *bridgeCall, ch string) {
 func (b *Bridge) noAnswer(ctx context.Context, st *bridgeCall) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if st.done || st.answered {
+	if st.done || st.answered || ctx.Err() != nil {
 		return
 	}
 	st.done = true
@@ -748,8 +745,14 @@ func (b *Bridge) escalate(ctx context.Context, st *bridgeCall, id uuid.UUID) err
 }
 
 // fail ends a bridge call that could not be placed: a coordinator takes the
-// caller (rule 14), and an answered other party is not left in silence.
+// caller (rule 14), and an answered other party is not left in silence. What
+// failed because the term ended is left alone: the next leader finds both
+// (Adopt), and may already have put them through.
 func (b *Bridge) fail(ctx context.Context, st *bridgeCall, err error) {
+	if ctx.Err() != nil {
+		b.c.Log.Warn("bridge call left to the next leader", "bridge_call", st.id, "err", err)
+		return
+	}
 	b.c.Log.Error("bridge call failed", "bridge_call", st.id, "err", err)
 	if st.timer != nil {
 		st.timer.Stop()
@@ -768,7 +771,7 @@ func (b *Bridge) fail(ctx context.Context, st *bridgeCall, err error) {
 func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 	st.done = true
 	b.disarm(st)
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	// Asterisk says yes to a hand-over at once, but does it only when nothing
 	// plays any more, and the ringing tone has no end.
@@ -784,6 +787,8 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		delete(b.calls, st.inbound)
 	case err == nil:
 		st.stranded = 0
+	case ctx.Err() != nil:
+		b.c.Log.Warn("bridge hand-over left to the next leader", "channel", st.inbound, "err", err)
 	default:
 		if st.stranded++; st.stranded >= handOverTries {
 			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
@@ -804,7 +809,7 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 // the caller be talking to a coordinator. It reports whether the call is over
 // for this process.
 func (b *Bridge) hangUpStranded(ctx context.Context, st *bridgeCall) bool {
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	chans, err := b.c.ARI.ListChannels(octx)
 	if err != nil {
@@ -844,15 +849,16 @@ const bridgePrefix = "bridge-"
 
 // AdoptLost runs Adopt once after the event stream (re)connects, and again
 // until Asterisk answers. It is one of the outbound leader's loops, which
-// start again with the stream.
-func (b *Bridge) AdoptLost(ctx context.Context) error {
+// start again with the stream. The calls that it adopts belong to the term:
+// their tries go on after stream has ended.
+func (b *Bridge) AdoptLost(term, stream context.Context) error {
 	for wait := adoptGrace; ; wait = readoptAfter {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-stream.Done():
+			return stream.Err()
 		case <-time.After(wait):
 		}
-		err := b.Adopt(ctx)
+		err := b.Adopt(term)
 		if err == nil {
 			return nil
 		}
@@ -967,7 +973,7 @@ func (b *Bridge) recordLeft(ctx context.Context, st *bridgeCall) error {
 		}
 	}
 	result := dispatch.BridgeFailed
-	if left.Answered {
+	if st.logged = left.Answered; st.logged {
 		result = dispatch.BridgeConnected
 	}
 	b.teardown(ctx, st, result)
@@ -979,10 +985,10 @@ func (b *Bridge) recordLeft(ctx context.Context, st *bridgeCall) error {
 func (b *Bridge) teardown(ctx context.Context, st *bridgeCall, result string) {
 	bg := context.WithoutCancel(ctx)
 	if st.id != (uuid.UUID{}) {
-		if _, err := bounded(bg, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-			return struct{}{}, b.c.Store.FinishBridgeCall(c, st.id, result)
-		}); err != nil {
-			b.c.Log.Error("bridge call end not logged", "bridge_call", st.id, "err", err)
+		answer := result == dispatch.BridgeConnected && !st.logged
+		if err := b.finish(bg, st.id, answer, result); err != nil {
+			b.c.Log.Error("bridge call end not logged; trying again", "bridge_call", st.id, "err", err)
+			go b.finishLater(bg, st.id, answer, result)
 		}
 		delete(b.byID, st.id)
 	}
@@ -990,10 +996,46 @@ func (b *Bridge) teardown(ctx context.Context, st *bridgeCall, result string) {
 		delete(b.calls, st.leg)
 	}
 	if st.bridgeID != "" {
-		if _, err := bounded(bg, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
+		if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
 			return struct{}{}, b.c.ARI.DestroyBridge(c, st.bridgeID)
 		}); err != nil {
 			b.c.Log.Warn("bridge not destroyed", "bridge_call", st.id, "err", err)
+		}
+	}
+}
+
+// finish logs how a bridge call ended. The log takes no "connected" without the
+// answer, so that goes first if it is not there yet. A repeat changes nothing.
+func (b *Bridge) finish(ctx context.Context, id uuid.UUID, answer bool, result string) error {
+	if answer {
+		if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
+			return struct{}{}, b.c.Store.BridgeCallAnswered(c, id)
+		}); err != nil {
+			return err
+		}
+	}
+	_, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
+		return struct{}{}, b.c.Store.FinishBridgeCall(c, id, result)
+	})
+	return err
+}
+
+// finishFor is how long the end of a call is tried again while the database
+// does not take it: a failover is over by then.
+const finishFor = 10 * time.Minute
+
+// finishLater keeps trying finish, off the call's path.
+func (b *Bridge) finishLater(ctx context.Context, id uuid.UUID, answer bool, result string) {
+	until := time.Now().Add(finishFor) // a local timer, not a recorded time
+	for {
+		time.Sleep(readoptAfter)
+		err := b.finish(ctx, id, answer, result)
+		if err == nil {
+			return
+		}
+		if time.Now().After(until) {
+			b.c.Log.Error("bridge call end lost", "bridge_call", id, "result", result, "err", err)
+			return
 		}
 	}
 }
@@ -1003,13 +1045,17 @@ func (b *Bridge) closing(ctx context.Context, st *bridgeCall, sound string) {
 	defer cancel()
 	_ = b.cut(octx, st)
 	st.plays++
-	st.hangupOn = endAfter(octx, b.c.ARI, st.inbound, fmt.Sprintf("%s-b%d", st.inbound, st.plays), []string{base(st.lang) + sound})
-	st.current = st.hangupOn
-	if st.hangupOn != "" {
-		// The hang-up follows the prompt's end event; should that be lost,
-		// the call still ends.
-		b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
+	pb := fmt.Sprintf("%s-b%d", st.inbound, st.plays)
+	if err := b.c.ARI.Play(octx, st.inbound, pb, []string{base(st.lang) + sound}); err != nil {
+		if !errors.Is(err, ari.ErrNotInStasis) {
+			_ = b.hangup(ctx, st.inbound)
+		}
+		return
 	}
+	st.hangupOn, st.current = pb, pb
+	// The hang-up follows the prompt's end event; should that be lost, the
+	// call still ends.
+	b.arm(ctx, st, b.c.PromptMax+b.c.NoInput)
 }
 
 // play plays media to the calling party in place of what they hear now: the
@@ -1060,8 +1106,28 @@ func (b *Bridge) quiet(ctx context.Context, st *bridgeCall) {
 	}
 }
 
+// quietAgain is the next try. Asterisk is asked without the lock: it may be
+// slow, and the other calls must not wait for a tone.
+func (b *Bridge) quietAgain(ctx context.Context, st *bridgeCall, pb string) {
+	octx, cancel := b.op(ctx)
+	defer cancel()
+	err := b.c.ARI.StopPlayback(octx, pb)
+	if err == nil || errors.Is(err, ari.ErrNotInStasis) {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if st.done || st.current != pb {
+		return // the call or the tone has ended meanwhile
+	}
+	b.c.Log.Warn("ringing tone still not stopped; trying again", "bridge_call", st.id, "err", err)
+	b.arm(ctx, st, readoptAfter)
+}
+
+// hangup is asked for within the term only, like every request that ends or
+// moves a call: after it the next leader may have put the person through.
 func (b *Bridge) hangup(ctx context.Context, ch string) error {
-	octx, cancel := b.op(context.WithoutCancel(ctx))
+	octx, cancel := b.op(ctx)
 	defer cancel()
 	return b.c.ARI.Hangup(octx, ch)
 }

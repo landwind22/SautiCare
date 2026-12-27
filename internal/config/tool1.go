@@ -107,12 +107,24 @@ var renderPlaceholders = strings.NewReplacer("{ref}", "", "{first_aid}", "")
 // Texts lists every catalogue text as name/lang/text triples.
 func (t Tool1) Texts() [][3]string {
 	var out [][3]string
+	t.each(func(name, lang, text string) string {
+		out = append(out, [3]string{name, lang, text})
+		return text
+	})
+	return out
+}
+
+// each gives f every catalogue text, and puts what f returns in its place.
+func (t *Tool1) each(f func(name, lang, text string) string) {
 	add := func(name string, tx Text) {
 		for _, lang := range slices.Sorted(mapKeys(tx)) {
-			out = append(out, [3]string{name, lang, tx[lang]})
+			// Texts only reads, and so may two goroutines.
+			if text := f(name, lang, tx[lang]); text != tx[lang] {
+				tx[lang] = text
+			}
 		}
 	}
-	out = append(out, [3]string{"language.prompt", "*", t.Language.Prompt})
+	t.Language.Prompt = f("language.prompt", "*", t.Language.Prompt)
 	addOptions := func(name string, opts []Option) {
 		for _, o := range opts {
 			add(name+"."+o.Value, o.Label)
@@ -145,7 +157,6 @@ func (t Tool1) Texts() [][3]string {
 	for _, k := range slices.Sorted(mapKeys(t.Messages.FirstAid)) {
 		add("messages.first_aid."+k, t.Messages.FirstAid[k])
 	}
-	return out
 }
 
 func mapKeys[V any](m map[string]V) func(func(string) bool) {

@@ -240,10 +240,12 @@ func TestLugandaEngIsAcceptedAsNgApostrophe(t *testing.T) {
 	m := newMachine(t)
 	p := fresh()
 	p.Language, p.Danger, p.Category, p.AgeBand, p.SpecificDanger, p.Ward, p.LastScreen = "lg", "no", "trauma", "age_18_59", "no", "w01", 6
-	for typed, kept := range map[string]string{"Eŋŋanda": "Eng'ng'anda", "Ŋŋoma’s": "Ng'ng'oma's",
+	for typed, kept := range map[string]string{"Eŋŋanda": "Eng'ng'anda", "Ŋŋoma’s": "Ng'ng'oma's", "Ng‘oma": "Ng'oma",
 		strings.Repeat("ŋ", 20): strings.Repeat("ng'", 20)} {
 		if out := answer(t, m, &p, KindLandmarkText, typed, true); out.Answer == nil || out.FreeText != kept {
 			t.Errorf("%q: %+v", typed, out)
+		} else if location.Normalise(out.FreeText) != location.Normalise(typed) {
+			t.Errorf("%q does not match an alias in the same spelling: %q and %q", typed, location.Normalise(out.FreeText), location.Normalise(typed))
 		}
 		p.Landmark, p.LastScreen = "", 6
 	}

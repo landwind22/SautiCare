@@ -461,9 +461,6 @@ func adoptLost(stream, term context.Context, out ivr.Outbound) {
 func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outboundStatus, out ivr.Outbound,
 	loops ...func(context.Context) error) func(context.Context) error {
 	connected := st.connected
-	if out.Bridge != nil {
-		loops = append(loops, out.Bridge.AdoptLost)
-	}
 	return func(lctx context.Context) error {
 		st.leading.Store(true)
 		defer st.leading.Store(false)
@@ -518,6 +515,9 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			}
 			for _, l := range loops {
 				wg.Go(func() { _ = l(rctx) })
+			}
+			if out.Bridge != nil {
+				wg.Go(func() { _ = out.Bridge.AdoptLost(lctx, rctx) })
 			}
 			for connected() && lctx.Err() == nil {
 				select {

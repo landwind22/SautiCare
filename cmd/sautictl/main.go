@@ -46,6 +46,7 @@ import (
 	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/demo"
@@ -561,19 +562,40 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 	if *dsn == "" {
 		return errors.New("--dsn or SAUTI_DSN (op_console) is required")
 	}
-	if err := confirm(*yes, "split", fmt.Sprintf("Splitting %s from %s sends helpers to it as an emergency of its own.", ids[1], ids[0])); err != nil {
-		return err
-	}
 	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	if err := opstore.New(pool).SplitIncident(ctx, ids[0], ids[1], ids[2]); err != nil {
+	store := opstore.New(pool)
+	merged, err := lastMerge(ctx, store, ids[1])
+	if err != nil {
+		return err
+	}
+	if err := confirm(*yes, "split", fmt.Sprintf("%s was merged at %s. Splitting it from %s sends helpers to it as an emergency of its own.",
+		ids[1], merged.RecordedAt.Format(time.RFC3339), ids[0])); err != nil {
+		return err
+	}
+	if err := store.ConsoleSplitIncidentChecked(ctx, ids[0], ids[1], merged.Seq, ids[2]); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "split %s from %s (logged with staff %s)\n", ids[1], ids[0], ids[2])
 	return nil
+}
+
+// lastMerge is the merge that a split of the incident undoes. The split names
+// it, so that a merge which comes while somebody confirms is left alone.
+func lastMerge(ctx context.Context, store *opstore.Store, member uuid.UUID) (incident.Event, error) {
+	events, err := store.Events(ctx, member)
+	if err != nil {
+		return incident.Event{}, err
+	}
+	for _, e := range slices.Backward(events) {
+		if e.Type == incident.EvMerged {
+			return e, nil
+		}
+	}
+	return incident.Event{}, fmt.Errorf("%s was never merged: nothing to split", member)
 }
 
 // cmdResponder registers synthetic responders and switches availability for

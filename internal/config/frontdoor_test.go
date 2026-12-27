@@ -29,11 +29,36 @@ func TestTextsNameWhatPeopleDial(t *testing.T) {
 	}
 }
 
+// The questions and the visit form name neither today. A text that does later
+// is filled in like the others.
+func TestTheQuestionsMayNameWhatPeopleDial(t *testing.T) {
+	fs := minimalFS()
+	for file, c := range map[string][3]string{"gated/tool1.yaml": {approvedTool1, "Q2 en", "Ring {number}"},
+		"gated/tool2.yaml": {strings.Replace(approvedTool2, "outcome, lg", "'Kuba {code}', lg", 1), "{en: a,", "{en: '{number}',"}} {
+		changed := strings.Replace(c[0], c[1], c[2], 1)
+		if changed == c[0] {
+			t.Fatalf("%s: the case changes nothing", file)
+		}
+		fs[file] = &fstest.MapFile{Data: []byte(changed)}
+	}
+	b, err := Load(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Tool1.Danger.Prompt["en"] != "Ring 0800 100 200" || b.Tool2.Outcomes[0].Label["en"] != "0800 100 200" ||
+		b.Tool2.Prompt["en"] != "Kuba *284*77#" {
+		t.Fatalf("%q, %+v", b.Tool1.Danger.Prompt["en"], b.Tool2)
+	}
+}
+
 func TestATypedCodeOrNumberIsRefused(t *testing.T) {
 	for name, change := range map[string]struct{ file, data, want string }{
 		"a code in a text message": {"gated/sms.yaml", strings.Replace(approvedSMS, "{code}", "*384*1#", 1), "use {code}"},
 		"a number on the menu":     {"gated/responder.yaml", strings.Replace(approvedResponder, "No active alert.", "Ring 0800-100-200.", 1), "use {code} or {number}"},
 		"a number on a screen":     {"gated/screens.yaml", "internal_error: {en: \"Call 0800-XXX-XXX\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
+		"a number in brackets":     {"gated/screens.yaml", "internal_error: {en: \"Call (0800) 100 200.\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
+		"a number with points":     {"gated/screens.yaml", "internal_error: {en: \"Call 0800.100.200\", lg: \"Kuba {number}\"}\n", "use {code} or {number}"},
+		"a number in a reason":     {"gated/responder.yaml", strings.Replace(approvedResponder, "Too far", "Ring 0800 100 200", 1), "gated/responder.yaml: decline_reasons.transporter.too_far/en"},
 		"a code in a question":     {"gated/tool1.yaml", strings.Replace(approvedTool1, "Q2 en", "Dial *384*1#", 1), "gated/tool1.yaml: danger.prompt/en"},
 		"a number after the visit": {"gated/tool2.yaml", strings.Replace(approvedTool2, "outcome, lg", "Ring 0800 100 200, lg", 1), "gated/tool2.yaml: prompt/en"},
 		"a number in an outcome":   {"gated/tool2.yaml", strings.Replace(approvedTool2, "{en: a,", "{en: Ring 0800 100 200,", 1), "gated/tool2.yaml: pending_tool2_outcome_1/en"},

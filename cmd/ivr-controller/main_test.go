@@ -370,6 +370,36 @@ func TestATermThatEndsSlowlyLeavesTheBridgeCallsAlone(t *testing.T) {
 	})
 }
 
+// The event stream drops within the term, just after a caller was found whom
+// Asterisk does not hand over. The tries go on: the call is still this leader's.
+func TestADroppedStreamDoesNotEndTheTries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &deafARI{}
+		b, err := ivr.NewBridge(ivr.BridgeConfig{ARI: a, Store: nopBridgeStore{}, Keys: nopKeys{}, Opener: nopOpener{},
+			Dial: "PJSIP/{number}@trunk", CallerID: "+256000000099", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var up atomic.Bool
+		up.Store(true)
+		term := outboundTerm(func(c context.Context, _ func(ari.Event)) error { <-c.Done(); return c.Err() },
+			&outboundStatus{connected: up.Load}, ivr.Outbound{Bridge: b})
+		lctx, end := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- term(lctx) }()
+		time.Sleep(3 * time.Second) // the first of three tries has failed
+		synctest.Wait()
+		up.Store(false)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if n := a.asked.Load(); n < 3 {
+			t.Fatalf("asked %d times", n)
+		}
+		end()
+		<-done
+	})
+}
+
 // deafARI holds one bridge call nobody serves, and answers no hand-over.
 type deafARI struct {
 	lostCallARI
