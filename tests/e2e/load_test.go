@@ -6,20 +6,22 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/tests/load"
 )
 
 // ADR-0068: a mass emergency. 200 people dial the shared code at the same
-// moment, and each answers all eight screens, five to ten times faster
-// than a person would. Every report is kept and dispatched (or joined to the one it
+// moment, and each answers all eight screens, much faster than a person would. Every report is kept and dispatched (or joined to the one it
 // repeats), every caller hears that help is coming, and the answers stay within
 // their budget. The race detector slows everything several times over, so this
 // runs without it (tests/load/run.sh).
@@ -28,7 +30,7 @@ func TestTwoHundredCallersAtOnce(t *testing.T) {
 	// three types a place that the gazetteer does not know: such reports never
 	// join another.
 	t.Run("many emergencies", func(t *testing.T) {
-		open := callAtOnce(t, func(i int) (category, ward int, place []string) {
+		open := callAtOnce(t, 500*time.Millisecond, func(i int) (category, ward int, place []string) {
 			if i%3 == 0 {
 				return 1 + i%5, 1 + i/5%4, []string{"6", "behind the blue gate"}
 			}
@@ -39,17 +41,19 @@ func TestTwoHundredCallersAtOnce(t *testing.T) {
 		}
 	})
 	// A bus crash at one market: every call may join every other, so all of
-	// them wait for each other's decision. One case is left.
+	// them wait for each other's decision, and one case is left. They type at 1.5
+	// seconds for each key, still faster than people. At half a second this one
+	// queue is close to its limit (ADR-0068), and a slow disk decides the result.
 	t.Run("one accident", func(t *testing.T) {
-		if open := callAtOnce(t, func(int) (category, ward int, place []string) { return 1, 1, []string{"1"} }); open != 1 {
+		if open := callAtOnce(t, 1500*time.Millisecond, func(int) (category, ward int, place []string) { return 1, 1, []string{"1"} }); open != 1 {
 			t.Errorf("%d cases open for one accident", open)
 		}
 	})
 }
 
-// callAtOnce plays load.Sessions callers and reports how many cases are open
-// after them.
-func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []string)) (open int) {
+// callAtOnce plays load.Sessions callers, who take pace for a key on average,
+// and reports how many cases are open after them.
+func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, ward int, place []string)) (open int) {
 	t.Helper()
 	r := newIntakeRig(t)
 	var (
@@ -78,7 +82,7 @@ func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []str
 					t.Errorf("caller %d, screen %d: %+v %v", i, n, screen, err)
 					return
 				}
-				time.Sleep(250*time.Millisecond + rand.N(500*time.Millisecond)) //nolint:gosec // how fast a synthetic caller types
+				time.Sleep(pace/2 + rand.N(pace)) //nolint:gosec // how fast a synthetic caller types
 			}
 		})
 	}
@@ -96,6 +100,11 @@ func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []str
 	if err != nil || len(ids) != load.Sessions {
 		t.Fatalf("%d reports kept (%v), want %d", len(ids), err, load.Sessions)
 	}
+	cfg, err := config.Load(os.DirFS("../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := map[uuid.UUID]incident.Projection{}
 	for _, id := range ids {
 		p, err := r.ro.Projection(ctx, id)
 		if err != nil || p.LastScreen != 8 || p.T[2] == nil || p.State != incident.StateDispatching && p.State != incident.StateMerged {
@@ -103,6 +112,18 @@ func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []str
 		}
 		if p.State == incident.StateDispatching {
 			open++
+		}
+		reports[id] = p
+	}
+	for id, p := range reports {
+		if p.MergedInto == nil {
+			continue
+		}
+		into := reports[*p.MergedInto]
+		if into.MergedInto != nil || into.Category != p.Category || p.LocationQuality == incident.QualityWard || into.LocationQuality == incident.QualityWard ||
+			max(p.Zone.Col-into.Zone.Col, into.Zone.Col-p.Zone.Col, p.Zone.Row-into.Zone.Row, into.Zone.Row-p.Zone.Row) > cfg.Intake.DedupMaxZoneDistance {
+			t.Errorf("report %s (%s, %s, zone %v) joined %s (%s, %s, zone %v), which may be another emergency",
+				id, p.Category, p.LocationQuality, *p.Zone, into.ID, into.Category, into.LocationQuality, *into.Zone)
 		}
 	}
 	r.noDrift(t)

@@ -55,7 +55,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 
 **The masked bridge** (`bridge.go`):
 
-- The caller hears a ringing tone from the answer on, while the number is looked up. The tone stops before the caller joins the bridge, because Asterisk does one thing at a time on a channel, and the tone has no end.
+- The caller hears a ringing tone from the answer on, while the number is looked up. The tone stops before the caller joins the bridge, because Asterisk does one thing at a time on a channel, and the tone has no end. If Asterisk does not stop the tone, a coordinator takes the call, and the tone is stopped then.
 - A caller hears the language of their own report. A responder hears the configured language.
 - A number with nothing to connect hears every language, one after the other. This is the same for all such numbers, so the bridge does not tell who has reported, or in which language.
 
@@ -96,5 +96,5 @@ Not tested here: a call on a real telephone line, and the recordings themselves.
 - Coordinator and health-centre calls: `internal/platform/ivr/menu_test.go::TestAMenuIsHeardAgainThenTheCallEnds`, `::TestASilentCallFreesTheCoordinatorLine`, `::TestARefusedAcknowledgementBringsTheMenuBack`, `::TestALostEndOfAMenuStillEndsTheCall`; `internal/platform/ivr/outbound_test.go::TestACoordinatorCallSaysTheColourTheCategoryAndThePlace`, `::TestACoordinatorCallDoesNotWaitForItsFacts`, `::TestAForwardingCallSaysWhereThePatientIs`.
 - Alert calls: `internal/platform/ivr/alerts_test.go::TestAnAlertThatHasItsAnswerIsNotSaidAsLive`, `::TestAcceptingAfterADeclineSaysItIsDeclined`, `::TestAnAnsweredAlertCallIsRecorded`; `internal/platform/pg/opstore/voice_integration_test.go::TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas`, `::TestADeclinedAlertCannotBeAccepted`, `::TestAnAnsweredVoiceAlertIsRecordedOnce`; `internal/respond/ussd_test.go::TestAcceptFromTheMenu`.
 - The toll-free line: `internal/platform/ivr/controller_test.go::TestACallbackNumberIsKeptOnSilence`, `::TestAnUnfinishedCallbackNumberIsAskedAgain`, `::TestStarClearsTheCallbackNumber`, `::TestTooManyCallbackDigitsStillReachTheNextStep`, `::TestTheClosingMessageSaysTheReferenceInGroups`; `tests/e2e/m1_ivr_test.go::TestALugandaCallIsLugandaToTheEnd`.
-- The bridge: `internal/platform/ivr/bridge_test.go::TestABridgeCallRingsWhileTheNumberIsLookedUp`, `::TestTheBridgeSpeaksTheCallersLanguage`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeCallerOfAMergedReport`.
+- The bridge: `internal/platform/ivr/lost_calls_test.go::TestATonePlayingOnStillEndsAtACoordinator`, `::TestACallerLeftDuringTheLookUpIsReallyHandedOver`; `internal/platform/ivr/bridge_test.go::TestABridgeCallRingsWhileTheNumberIsLookedUp`, `::TestTheBridgeSpeaksTheCallersLanguage`, `::TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber`; `internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeCallerOfAMergedReport`.
 - The gazetteer: `internal/location/gazetteer_test.go::TestParseFileRejectsInvalidGazetteers`.

@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
@@ -47,6 +48,9 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	if want := []string{"bridge-" + ringing.String()}; !slices.Equal(a.destroyed, want) || len(a.hungUp) != 0 {
 		t.Fatalf("destroyed %v, hung up %v", a.destroyed, a.hungUp)
 	}
+	if !slices.Contains(a.stopped, "talking-ringing") {
+		t.Fatalf("stopped %v: two people may talk over the ringing tone", a.stopped)
+	}
 	// One of the two hangs up: the other is hung up, and the call is logged.
 	b.Handle(context.Background(), Event{Type: EventStasisEnd, ChannelID: "leg-of-talking"})
 	if !slices.Equal(a.hungUp, []string{"talking"}) || !slices.Contains(a.destroyed, "bridge-"+talking.String()) {
@@ -58,6 +62,73 @@ func TestTheNextLeaderFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	// A second look moves nobody twice.
 	if err := b.Adopt(context.Background()); err != nil || len(a.continued) != 2 {
 		t.Fatalf("a second adoption: %v %v", a.continued, err)
+	}
+}
+
+// The caller waits while the other phone rings, and hears a tone that has no
+// end. Asterisk takes the hand-over only when the tone has stopped, but says
+// yes at once: the next leader must stop a tone that it did not start.
+func TestACallerWhoHearsRingingIsReallyHandedOver(t *testing.T) {
+	for name, fails := range map[string]int{"Asterisk stops the tone": 0, "at the second request": 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				resp := uuid.NewV7()
+				st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+					byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+				old, a, _ := bridgeRig(t, st, 30*time.Second)
+				dialIn(old, "in-1", responderNum)
+				if !slices.Contains(a.lastSounds("in-1"), ari.RingbackTone) {
+					t.Fatalf("the caller hears %v", a.lastSounds("in-1"))
+				}
+				old.Forget()
+				next, err := NewBridge(old.c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.channels, a.failStops = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}, fails
+				if err := next.Adopt(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if want := []string{"in-1→" + FallbackContext}; !slices.Equal(a.moved(), want) {
+					t.Fatalf("handed over %v, want %v", a.moved(), want)
+				}
+			})
+		})
+	}
+}
+
+// The same while the caller's number was being looked up: no call is placed yet.
+func TestACallerLeftDuringTheLookUpIsReallyHandedOver(t *testing.T) {
+	b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+	a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
+	a.tones["in-1"] = lookingUp("in-1")
+	if err := b.Adopt(t.Context()); err != nil || !slices.Equal(a.moved(), []string{"in-1→" + FallbackContext}) {
+		t.Fatalf("handed over %v (%v)", a.moved(), err)
+	}
+}
+
+// A ringing tone that Asterisk does not stop would hold up the question, the
+// join and the hand-over. The caller reaches a coordinator all the same.
+func TestATonePlayingOnStillEndsAtACoordinator(t *testing.T) {
+	resp := uuid.NewV7()
+	for name, open := range map[string][]dispatch.BridgeTarget{
+		"before a question": {target("1234567894", responder.RoleVHT), target("1234567895", responder.RoleVHT)},
+		"before the join":   {target("1234567894", responder.RoleVHT)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, a, _ := bridgeRig(t, &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp}, byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: open}}, 30*time.Second)
+				a.failStops = 1
+				dialIn(b, "in-1", responderNum)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if want := []string{"in-1→" + FallbackContext}; !slices.Equal(a.moved(), want) {
+					t.Fatalf("handed over %v, want %v", a.moved(), want)
+				}
+			})
+		})
 	}
 }
 
@@ -105,6 +176,36 @@ func TestAnOldLeaderNeverHangsUpACallTheNextOneServes(t *testing.T) {
 	})
 }
 
+// The same while the call is still in the application, with the next leader: an
+// old wait must neither ask again, nor hang up, nor hand the call over.
+func TestAnOldLeadersWaitsEndWithItsTerm(t *testing.T) {
+	resp := uuid.NewV7()
+	for name, keys := range map[string]string{"while asked to choose": "", "while a phone rings": "1"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+					byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+				old, a, _ := bridgeRig(t, st, 30*time.Second)
+				dialIn(old, "in-1", responderNum)
+				press(old, "in-1", keys)
+				synctest.Wait()
+				done := func() string {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return fmt.Sprint(a.plays, a.hungUp, a.continued, a.endpoints, a.ops, a.destroyed)
+				}
+				before := done()
+				old.Forget()
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+				if after := done(); after != before {
+					t.Fatalf("before the term ended:\n%s\nafter:\n%s", before, after)
+				}
+			})
+		})
+	}
+}
+
 // A closing prompt refused because the channel has left the application is no
 // reason to hang up: somebody else has the caller.
 func TestAClosingPromptNeverHangsUpACallThatHasLeft(t *testing.T) {
@@ -126,6 +227,7 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 		"Asterisk answers again":            {func(a *bridgeARI) { a.deaf = false }, true, false},
 		"the hand-over had worked":          {func(a *bridgeARI) { a.deaf, a.gone = false, map[string]bool{"in-1": true} }, false, false},
 		"it never works":                    {func(*bridgeARI) {}, false, true},
+		"the last try works, unheard":       {func(a *bridgeARI) { a.deaf, a.mute = false, true }, true, false},
 		"nor does the hang-up, for a while": {func(a *bridgeARI) { a.down = true }, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -148,6 +250,9 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 				synctest.Wait()
 				if a.wasHungUp("in-1") {
 					t.Fatal("hung up after one try")
+				}
+				if name == "the last try works, unheard" {
+					time.Sleep((handOverTries - 2) * readoptAfter)
 				}
 				set(c.heal)
 				time.Sleep(time.Minute)
@@ -173,6 +278,7 @@ func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
 		st := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {inc}}}
 		b, a, _ := bridgeRig(t, st, 30*time.Second)
 		a.deaf, a.failDial = true, true
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
 		dialIn(b, "in-1", callerNum)
 		time.Sleep(time.Minute)
 		synctest.Wait()

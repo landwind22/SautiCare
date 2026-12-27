@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -42,11 +43,14 @@ type bridgeARI struct {
 	stopped   []string // playbacks stopped (a prompt cut by a key)
 	failPlay  string   // a sound whose playback Asterisk refuses
 	channels  []ari.Channel
-	failLists int             // how many requests for the live bridges fail first
-	gone      map[string]bool // left the application: only a hang-up still works
-	down      bool            // Asterisk answers no hand-over and no hang-up
-	deaf      bool            // Asterisk answers no hand-over
-	onList    func()          // what happens once the live bridges have been read
+	failLists int               // how many requests for the live bridges fail first
+	gone      map[string]bool   // left the application: only a hang-up still works
+	down      bool              // Asterisk answers no hand-over and no hang-up
+	deaf      bool              // Asterisk answers no hand-over
+	tones     map[string]string // channel → the ringing tone playing on it
+	failStops int               // how many requests to stop a playback fail first
+	mute      bool              // Asterisk hands over, but its answer is lost
+	onList    func()            // what happens once the live bridges have been read
 }
 
 // moved lists the calls handed to a dialplan context so far.
@@ -82,13 +86,21 @@ func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
 func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.down || a.deaf {
+	if a.mute { // it does what it is asked, and the answer is lost
+		a.continued = append(a.continued, ch+"→"+dialContext)
+		a.channels = slices.DeleteFunc(a.channels, func(c ari.Channel) bool { return c.ID == ch })
+	}
+	if a.down || a.deaf || a.mute {
 		return context.DeadlineExceeded
 	}
 	if a.gone[ch] {
 		return ari.ErrNotInStasis
 	}
-	a.continued = append(a.continued, ch+"→"+dialContext)
+	// Asterisk takes a channel's requests in turn and says yes at once: behind
+	// a tone that has no end, the caller is never handed over.
+	if a.tones[ch] == "" {
+		a.continued = append(a.continued, ch+"→"+dialContext)
+	}
 	return nil
 }
 func (a *bridgeARI) SetCallerID(_ context.Context, ch, number string) error {
@@ -100,7 +112,7 @@ func (a *bridgeARI) SetCallerID(_ context.Context, ch, number string) error {
 }
 
 func newBridgeARI() *bridgeARI {
-	return &bridgeARI{plays: map[string][][]string{}, pbs: map[string][]string{}, bridged: map[string][]string{}, callerID: map[string]string{}}
+	return &bridgeARI{plays: map[string][][]string{}, pbs: map[string][]string{}, bridged: map[string][]string{}, callerID: map[string]string{}, tones: map[string]string{}}
 }
 
 func (a *bridgeARI) Originate(_ context.Context, endpoint, callerID string, args []string, _ time.Duration) (string, error) {
@@ -129,13 +141,25 @@ func (a *bridgeARI) Play(_ context.Context, ch, pb string, sounds []string) erro
 	}
 	a.plays[ch] = append(a.plays[ch], sounds)
 	a.pbs[ch] = append(a.pbs[ch], pb)
+	if slices.Contains(sounds, ari.RingbackTone) {
+		a.tones[ch] = pb
+	}
 	return nil
 }
 func (a *bridgeARI) StopPlayback(_ context.Context, pb string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.failStops > 0 {
+		a.failStops--
+		return context.DeadlineExceeded
+	}
 	a.stopped = append(a.stopped, pb)
 	a.ops = append(a.ops, "stop:"+pb)
+	n := len(a.tones)
+	maps.DeleteFunc(a.tones, func(_, tone string) bool { return tone == pb })
+	if (strings.HasSuffix(pb, "-ringing") || strings.HasSuffix(pb, "-lookup")) && len(a.tones) == n {
+		return ari.ErrNotInStasis // 404: nothing plays under that name
+	}
 	return nil
 }
 func (a *bridgeARI) Hangup(_ context.Context, ch string) error {
@@ -156,6 +180,9 @@ func (a *bridgeARI) CreateBridge(_ context.Context, id string) error {
 func (a *bridgeARI) AddToBridge(_ context.Context, id, ch string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.tones[ch] != "" {
+		return context.DeadlineExceeded // the request waits for the tone to end
+	}
 	a.bridged[id] = append(a.bridged[id], ch)
 	a.ops = append(a.ops, "bridge:"+ch)
 	return nil
@@ -942,7 +969,7 @@ func TestABridgeCallRingsWhileTheNumberIsLookedUp(t *testing.T) {
 	if !slices.Equal(heard, []string{ari.RingbackTone}) {
 		t.Fatalf("the caller heard %v during the look-up, want ringing", heard)
 	}
-	stop, join := slices.Index(a.ops, "stop:in-1-b1"), slices.Index(a.ops, "bridge:in-1")
+	stop, join := slices.Index(a.ops, "stop:in-1-lookup"), slices.Index(a.ops, "bridge:in-1")
 	if stop < 0 || join < stop {
 		t.Fatalf("operations %v: want the tone stopped before the join", a.ops)
 	}

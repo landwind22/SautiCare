@@ -454,12 +454,25 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 	return func(lctx context.Context) error {
 		st.leading.Store(true)
 		defer st.leading.Store(false)
+		// The next leader owns the bridge calls as soon as this term ends. The
+		// loops may take seconds more to stop, and no old timer may hang up on
+		// a caller meanwhile.
+		forgotten := make(chan struct{})
+		stopForget := context.AfterFunc(lctx, func() {
+			defer close(forgotten)
+			if out.Bridge != nil {
+				out.Bridge.Forget()
+			}
+		})
 		// On every exit from the term, once the subscription and the loops
 		// have stopped (defers run last-in first-out), the calls' timers
 		// stop: the next leader owns the calls' timing.
 		defer func() {
 			if out.Alerts != nil {
 				out.Alerts.DisarmAll()
+			}
+			if !stopForget() {
+				<-forgotten // or it could forget a call of this process's next term
 			}
 			if out.Bridge != nil {
 				out.Bridge.Forget()
