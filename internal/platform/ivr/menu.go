@@ -41,6 +41,7 @@ type menuCall struct {
 	plays    int
 	replays  int
 	done     bool      // acknowledged, perhaps before start: the closing prompt plays, then the call ends
+	over     bool      // Asterisk has ended it: kept for menuWait, for a key that waits in the lane
 	current  string    // the prompt being heard: a key cuts it
 	until    time.Time // no key it offers by then: hang up
 	refused  time.Time // when Asterisk first refused the hang-up
@@ -175,6 +176,10 @@ func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int
 	if m.call(ch) != st || st.timerGen != gen || termEnded(ctx) {
 		return
 	}
+	if st.over {
+		m.release(ch)
+		return
+	}
 	if st.done || st.replays == menuReplays || !time.Now().Before(st.until) {
 		if m.hangUp(ctx, ch, st) && !st.done {
 			m.log.Warn(m.kind+" call hung up after no input", "incident", st.incident)
@@ -197,10 +202,7 @@ func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []s
 	st.current = pb // whatever Play says: its answer may be lost, and the prompt still plays
 	if err := m.ari.Play(op, ch, pb, sounds); err != nil {
 		if errors.Is(err, ari.ErrNotInStasis) {
-			// The call is over. A key pressed before may still wait in the lane,
-			// so its state stays until its end is handled or the timer finds it gone.
-			m.free(ch)
-			m.arm(ctx, ch, st, menuWait)
+			m.linger(ctx, ch, st)
 			return
 		}
 		m.log.Error(m.kind+" call prompt not played", "incident", st.incident, "err", err)
@@ -239,9 +241,7 @@ func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
 	}
 	err := hangupFresh(ctx, m.ari, ch)
 	if err == nil && !st.done {
-		// A key that was pressed before may still wait in the lane, ahead of the
-		// event that ends the call and removes its state.
-		m.free(ch)
+		m.linger(ctx, ch, st)
 		return true
 	}
 	if err == nil || errors.Is(err, ari.ErrNotInStasis) {
@@ -257,6 +257,15 @@ func (m *menuCalls) hangUp(ctx context.Context, ch string, st *menuCall) bool {
 		m.arm(ctx, ch, st, hangupRetry)
 	}
 	return false
+}
+
+// linger frees the line of a call that is over. A key that was pressed before
+// may still wait in the lane, so the call's state stays until its end event, or
+// for menuWait if that never comes.
+func (m *menuCalls) linger(ctx context.Context, ch string, st *menuCall) {
+	st.over = true
+	m.free(ch)
+	m.arm(ctx, ch, st, menuWait)
 }
 
 func (m *menuCalls) call(ch string) *menuCall {

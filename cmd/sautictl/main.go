@@ -429,21 +429,21 @@ func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var store opstore.Beginner = conn
-	done := "loaded"
+	done, undo := "loaded", func() error { return nil }
 	if *dryRun { // the same writes and checks, inside a transaction that is taken back
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		defer func() {
+		undo = func() error {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second) // a database that stops answering must not hold the command
 			defer cancel()
-			_ = tx.Rollback(rctx)
-		}()
+			return tx.Rollback(rctx)
+		}
 		store, done = tx, "dry run, nothing written: would load"
 	}
 	loaded, err := opstore.LoadGazetteer(ctx, store, f, raw)
-	if err != nil {
+	if err = errors.Join(err, undo()); err != nil {
 		return err
 	}
 	if loaded {

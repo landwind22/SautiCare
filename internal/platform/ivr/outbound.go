@@ -67,8 +67,11 @@ func (o Outbound) Adopt(ctx context.Context) error {
 		return nil
 	}
 	chans, err := bounded(ctx, hangupTimeout, lister.ListChannels)
+	chans = slices.DeleteFunc(chans, func(ch ari.Channel) bool {
+		return ch.App != o.App || !ch.Up || ch.Arg(0) == "bridge" || ch.Arg(0) == "bridge-leg"
+	})
 	if o.Coordinator != nil {
-		o.Coordinator.looked(err == nil)
+		o.Coordinator.looked(chans, err == nil)
 	}
 	if err != nil {
 		o.Log.Error("answered calls not looked for; trying again", "err", err)
@@ -76,9 +79,6 @@ func (o Outbound) Adopt(ctx context.Context) error {
 	}
 	var all sync.WaitGroup // one slow call holds up no call of another kind
 	for _, ch := range chans {
-		if ch.App != o.App || !ch.Up || ch.Arg(0) == "bridge" || ch.Arg(0) == "bridge-leg" {
-			continue
-		}
 		all.Go(func() {
 			o.Handle(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args, Found: true})
 		})
@@ -497,13 +497,27 @@ type CoordinatorCalls struct {
 const lineUnknownFor = 15 * time.Second
 
 // looked records whether Asterisk said which calls it holds (Outbound.Adopt).
-func (k *CoordinatorCalls) looked(ok bool) {
+// The lines of the calls that it found are held before the line may be rung
+// again, for as long as it takes to serve them: Handle then holds them.
+func (k *CoordinatorCalls) looked(found []ari.Channel, ok bool) {
+	served := map[string]bool{}
+	for _, ch := range found {
+		served[ch.ID] = k.live.call(ch.ID) != nil
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if ok {
-		k.unknown = time.Time{}
-	} else if k.unknown.IsZero() {
-		k.unknown = k.c.Now()
+	if !ok {
+		if k.unknown.IsZero() {
+			k.unknown = k.c.Now()
+		}
+		return
+	}
+	k.unknown = time.Time{}
+	for _, ch := range found {
+		_, held := k.busy[ch.ID]
+		if ch.Arg(0) == "escalation" && ch.Arg(5) != backupArg && !held && !served[ch.ID] {
+			k.busy[ch.ID] = k.c.Now().Add(lineUnknownFor)
+		}
 	}
 }
 
@@ -724,16 +738,17 @@ func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
 		_ = hangupFresh(ctx, k.c.ARI, e.ChannelID)
 		return
 	}
-	// Answered: the line is busy until the call ends, whether or not RunOnce
-	// has stored the call yet (CodeRabbit PR #11). The backup line is another
-	// phone: its call holds none of the line's calls.
-	if !backup {
-		k.mu.Lock()
-		k.busy[e.ChannelID] = time.Time{}
-		k.mu.Unlock()
-	}
 	pairs, reference := pairsOf(e.Args[3]), incident.Reference(e.Args[4])
 	k.live.start(ctx, e, func() *menuCall {
+		// Answered: the line is busy until the call ends, whether or not RunOnce
+		// has stored the call yet (CodeRabbit PR #11). The backup line is another
+		// phone: its call holds none of the line's calls. A call that is served
+		// already does not come here: its line may be free again.
+		if !backup {
+			k.mu.Lock()
+			k.busy[e.ChannelID] = time.Time{}
+			k.mu.Unlock()
+		}
 		if e.Found { // the round of its two tiers was the last leader's
 			k.addLeg(k.beginRound(inc, seq), e.ChannelID)
 		}

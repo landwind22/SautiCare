@@ -194,6 +194,27 @@ func TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas(t *testing.T) {
 	}
 }
 
+// The responder is on the line while something holds the attempt's row. They hear
+// the alert all the same.
+func TestAnAnsweredCallDoesNotWaitForItsRecord(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := t.Context()
+	a, _, _, att := r.voiceAttempt(t, responder.RoleVHT)
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM op.alert_attempts WHERE id = $1 FOR UPDATE", att); err != nil {
+		t.Fatal(err)
+	}
+	op, cancel := context.WithTimeout(ctx, 3*time.Second) // what the call allows (opTimeout)
+	defer cancel()
+	if got, err := r.ivr.VoiceAttemptAnswered(op, att); err != nil || got.AlertID != a.AlertID {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 // F-24 (0053): a decline stands. An acceptance of the same alert afterwards
 // changes nothing: no assignment, no event, and the reason stays.
 func TestADeclinedAlertCannotBeAccepted(t *testing.T) {

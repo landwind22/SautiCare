@@ -255,6 +255,77 @@ func TestALineThatMayBeInUseIsNotRungAtOnce(t *testing.T) {
 	}
 }
 
+// lineRig is a coordinator line with one more escalation due, and Asterisk's
+// list of the calls that it holds.
+func lineRig(t *testing.T, cs *coordStore) (Outbound, *CoordinatorCalls, *alertARI, []string) {
+	t.Helper()
+	a := &alertARI{}
+	cs.calls, cs.acked = []dispatch.CoordinatorCall{escalation(1), escalation(2)}, map[uuid.UUID]int64{}
+	k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: cs, Endpoint: "PJSIP/coordinators"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := k.RunOnce(t.Context()); n != 1 || err != nil {
+		t.Fatalf("rang %d %v", n, err)
+	}
+	a.channels = []ari.Channel{{ID: "out-1", App: "sauti-alerts", Args: a.args[0], Up: true}}
+	return Outbound{ARI: a, App: "sauti-alerts", Coordinator: k, Log: slog.New(slog.DiscardHandler)}, k, a, a.args[0]
+}
+
+// Asterisk names a call that the last leader placed. Its line is held from then
+// on, until the call is served, and not for ever if it never is. A call to the
+// backup line holds none.
+func TestAFoundCallHoldsItsLineBeforeItIsServed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ours, backup bool // this process placed the call; the call is to the backup line
+		waited       time.Duration
+		want         int
+	}{
+		"at once":                              {want: 0},
+		"never served":                         {waited: lineUnknownFor + time.Second, want: 1},
+		"the backup line":                      {backup: true, want: 1},
+		"placed by this process, and rings on": {ours: true, waited: lineUnknownFor + time.Second, want: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, k, a, _ := lineRig(t, &coordStore{})
+				if !tc.ours {
+					k.freeLine("out-1")
+				}
+				if tc.backup {
+					a.channels[0].Args = append(slices.Clone(a.channels[0].Args), backupArg)
+				}
+				k.looked(a.channels, true)
+				after(tc.waited)
+				if n, err := k.RunOnce(t.Context()); n != tc.want || err != nil {
+					t.Fatalf("rang %d %v, want %d", n, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// Asterisk lists a call just before Sauti hangs up on it, and its end is never
+// reported. The call is over, so its line is free.
+func TestACallListedJustBeforeItsEndHoldsNoLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o, k, a, args := lineRig(t, &coordStore{})
+		k.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "out-1", Args: args})
+		k.live.run.Lock()
+		k.live.calls["out-1"].until = time.Now()
+		k.live.run.Unlock()
+		for a.hangups("out-1") == 0 { // the last moment of its silence
+			after(time.Second)
+		}
+		if err := o.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := k.RunOnce(t.Context()); n != 1 {
+			t.Fatal("the line is held by a call that is over")
+		}
+	})
+}
+
 // Asterisk's list and the call's own event come at the same time, and the
 // database is slow. The call is served once, and nobody hangs up on it because
 // the second look at the database failed.
