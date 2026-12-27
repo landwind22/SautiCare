@@ -219,6 +219,12 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
                 share it.
               </Notice>
             ) : null}
+            {readable && link.data && link.data.moreIncidents > 0 ? (
+              <Notice tone="warning">
+                Too many incidents are open to read them all. For {link.data.moreIncidents} of them
+                the console cannot tell what 912 has answered.
+              </Notice>
+            ) : null}
             {snapshot === null ? (
               <Empty>{NO_BOARD}</Empty>
             ) : rows.length > 0 ? (

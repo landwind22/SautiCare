@@ -115,7 +115,8 @@ func serve(ctx context.Context, c serveConfig, out io.Writer, log *slog.Logger) 
 	}
 	since := time.Now().UTC()
 	answers := func() emshttp.Answers {
-		a := emshttp.Answers{KeptSince: since, FeedReadAt: feed.ReadAt().UTC(), Withheld: feed.Withheld(), Incidents: j.Threads()}
+		a := emshttp.Answers{KeptSince: since, FeedReadAt: feed.ReadAt().UTC(), Withheld: feed.Withheld()}
+		a.Incidents, a.MoreIncidents = j.Threads()
 		at, ok := l.api.LastContact(emslink.EMS912().ID)
 		if ns := taken.Load(); ns > 0 && time.Unix(0, ns).After(at) {
 			at, ok = time.Unix(0, ns), true

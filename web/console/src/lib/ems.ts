@@ -97,6 +97,8 @@ export function requestDelivery(
   if (!ems?.ambulanceAskedAt) return "none";
   if (standing(ems, thread)) return "delivered";
   if (link.state !== "current") return "unknown";
+  // The link leaves out some incidents when there are very many. This may be one.
+  if (!thread && (link.data?.moreIncidents ?? 0) > 0) return "unknown";
   const readSince = ms(link.data?.feedReadAt) - ms(ems.ambulanceAskedAt);
   return link.feedStopped || readSince > FEED_LAG_MS ? "missing" : "on_its_way";
 }

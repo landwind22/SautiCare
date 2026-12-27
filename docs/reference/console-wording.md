@@ -212,6 +212,8 @@ An answer to a request that was taken back ends with:
 
 > 912's system has not been in contact yet. It may not know of any incident.
 
+> Too many incidents are open to read them all. For {number} of them the console cannot tell what 912 has answered.
+
 **Switched off or not connected.**
 
 > Calls to the 912 desk are switched off. Sauti does not ring 912 about any incident.

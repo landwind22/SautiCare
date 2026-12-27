@@ -277,9 +277,13 @@ type Thread struct {
 	MoreUnits int `json:"more_units,omitzero"`
 }
 
-// maxUnits is how many units one incident shows. The console reads all incidents
-// in one reply, so a fault at 912 on one of them must not crowd out the others.
-const maxUnits = 20
+// The console reads all incidents in one reply, so the reply has a limit. A
+// fault at 912 on one incident must not crowd out the others, hence maxUnits.
+// The board of the console lists the 200 oldest, well within maxThreads.
+const (
+	maxUnits   = 20
+	maxThreads = 500
+)
 
 // counts reports whether an answer is about the incident as it stands: 912 has
 // seen it, it decides on the request that it has now, or it tells of a unit.
@@ -312,9 +316,9 @@ func (t *Thread) trim() {
 
 // Threads lists the incidents that were shared and are neither over nor erased,
 // the first one first. Of several answers about the same thing only the newest
-// is there, by 912's own time, as the contract says. So an incident takes a few
-// kilobytes at most, whatever was said about it.
-func (j *Journal) Threads() []Thread {
+// is there, by 912's own time, as the contract says. More counts the incidents
+// beyond maxThreads, which are left out.
+func (j *Journal) Threads() (threads []Thread, more int) {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
 	over := map[incident.Reference]bool{}
@@ -341,6 +345,8 @@ func (j *Journal) Threads() []Thread {
 			out[i].RequestID, out[i].RequestedAt = nil, nil
 		}
 	}
+	more = max(0, len(out)-maxThreads)
+	out = out[:len(out)-more]
 	type place struct {
 		thread int
 		kind   Type
@@ -349,7 +355,7 @@ func (j *Journal) Threads() []Thread {
 	newest := map[place]int{}
 	for _, m := range j.order {
 		i, ok := at[m.Reference]
-		if !ok || !out[i].counts(m) {
+		if !ok || i >= len(out) || !out[i].counts(m) {
 			continue
 		}
 		p := place{thread: i, kind: m.Type}
@@ -366,5 +372,5 @@ func (j *Journal) Threads() []Thread {
 	for i := range out {
 		out[i].trim()
 	}
-	return out
+	return out, more
 }

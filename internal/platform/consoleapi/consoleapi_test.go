@@ -1361,7 +1361,7 @@ func (f *fakeEMS) Answers(context.Context) (emshttp.Answers, time.Time, error) {
 func TestTheConsoleSaysHowFar912sAnswersCanBeTrusted(t *testing.T) {
 	at, arrival, request := emsAt, emsAt.Add(9*time.Minute), uuid.NewV7()
 	say := func(m emslink.Message) emslink.Message { m.OccurredAt = at; return m }
-	src := &fakeEMS{readAt: at.Add(time.Minute), a: emshttp.Answers{KeptSince: at, FeedReadAt: at, LastContact: &at, Withheld: 2, Incidents: []emslink.Thread{
+	src := &fakeEMS{readAt: at.Add(time.Minute), a: emshttp.Answers{KeptSince: at, FeedReadAt: at, LastContact: &at, Withheld: 2, MoreIncidents: 4, Incidents: []emslink.Thread{
 		{Reference: "483-920-1756", RequestID: &request, RequestedAt: &at, MoreUnits: 3, Answers: []emslink.Message{
 			say(emslink.Message{Acknowledgement: &emslink.Acknowledgement{PartnerIncidentID: "TEST-7"}}),
 			say(emslink.Message{Ambulance: &emslink.Ambulance{RequestID: &request, Status: "dispatched", Unit: "unit-4", ExpectedArrivalAt: &arrival}}),
@@ -1381,7 +1381,7 @@ func TestTheConsoleSaysHowFar912sAnswersCanBeTrusted(t *testing.T) {
 
 	got := get(s)
 	if !got.GetDeskCallsOn() || !got.GetConfigured() || !got.GetReachable() || !got.GetReadAt().AsTime().Equal(src.readAt) || !got.GetKeptSince().AsTime().Equal(at) ||
-		!got.GetLastContactAt().AsTime().Equal(at) || !got.GetFeedReadAt().AsTime().Equal(at) || got.GetWithheld() != 2 || len(got.GetIncidents()) != 2 {
+		!got.GetLastContactAt().AsTime().Equal(at) || !got.GetFeedReadAt().AsTime().Equal(at) || got.GetWithheld() != 2 || got.GetMoreIncidents() != 4 || len(got.GetIncidents()) != 2 {
 		t.Fatalf("current: %+v", got)
 	}
 	x := got.GetIncidents()[0]

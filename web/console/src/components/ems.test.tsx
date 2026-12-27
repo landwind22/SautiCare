@@ -151,6 +151,14 @@ it("says no answer only when it can tell", async () => {
   }
 });
 
+it("says so when the link had to leave incidents out", async () => {
+  mocks.getEMSLink.mockResolvedValue(link({ moreIncidents: 3 }));
+  const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });
+  expect(text()).toContain("For 3 of them the console cannot tell what 912 has answered.");
+  expect(text()).toContain("The console cannot tell whether 912 has this request.");
+  expect(text()).not.toContain("912 has not been given this request");
+});
+
 it("says that an answer from before the link started would not show", async () => {
   mocks.getEMSLink.mockResolvedValue(link({ keptSince: ago(MIN), incidents: [shared] }));
   const text = await show({ incidents: [red(1, { ambulanceAskedAt: ago(5 * MIN) })] });

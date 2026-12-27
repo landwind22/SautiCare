@@ -27,14 +27,16 @@ type Answers struct {
 	LastContact *time.Time       `json:"last_contact,omitzero"`
 	Withheld    int              `json:"withheld"`
 	Incidents   []emslink.Thread `json:"incidents"`
+	// MoreIncidents counts the open incidents that Incidents leaves out.
+	MoreIncidents int `json:"more_incidents,omitzero"`
 }
 
 const (
 	answersTimeout = 2 * time.Second
 	// answersFor is how long one reading serves every open console.
 	answersFor = 2 * time.Second
-	// answersBytes protects this process. An open incident takes 12 KB at most
-	// (emslink.Journal.Threads), so this holds more than 600 of them.
+	// answersBytes protects this process. The largest reply that
+	// emslink.Journal.Threads can give is below it.
 	answersBytes = 8 << 20
 )
 

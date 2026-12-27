@@ -13,6 +13,11 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 )
 
+func threadsOf(j *Journal) []Thread {
+	threads, _ := j.Threads()
+	return threads
+}
+
 // The console shows the request that 912 has, and not one that Sauti works out
 // by itself: 912's answers name that request.
 func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
@@ -23,7 +28,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 	back := flag(asked, incident.FlagAmbulanceNotNeeded)
 	again := flag(back, incident.FlagAmbulanceNeeded)
 	j := &Journal{Now: func() time.Time { return begin.Add(time.Hour) }}
-	if got := j.Threads(); got == nil || len(got) != 0 {
+	if got := threadsOf(j); got == nil || len(got) != 0 {
 		t.Errorf("an empty journal has %v, want an empty list", got)
 	}
 	thread := func(events []incident.Event) Thread {
@@ -31,7 +36,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 		if err := j.Publish(build(t, redOnly(t), events)...); err != nil {
 			t.Fatal(err)
 		}
-		got := j.Threads()
+		got := threadsOf(j)
 		if len(got) != 1 {
 			t.Fatalf("%d threads for one incident", len(got))
 		}
@@ -58,7 +63,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 	}
 	say(Message{Type: IncidentAcknowledged, Acknowledgement: &Acknowledgement{PartnerIncidentID: "TEST-7"}})
 	say(Message{Type: AmbulanceReported, Ambulance: &Ambulance{RequestID: second.RequestID, Status: "accepted"}})
-	got := j.Threads()[0].Answers
+	got := threadsOf(j)[0].Answers
 	if kinds := []Type{got[0].Type, got[1].Type}; len(got) != 2 || !slices.Equal(kinds, []Type{IncidentAcknowledged, AmbulanceReported}) {
 		t.Errorf("answers %v", kinds)
 	}
@@ -73,14 +78,14 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 	}
 	sayAt(40*time.Minute, Ambulance{RequestID: second.RequestID, Status: "declined"})
 	sayAt(35*time.Minute, Ambulance{RequestID: second.RequestID, Status: "accepted"}) // it arrives late
-	sayAt(45*time.Minute, Ambulance{RequestID: first.RequestID, Status: "accepted"}) // newer, but about the request taken back
+	sayAt(45*time.Minute, Ambulance{RequestID: first.RequestID, Status: "accepted"})  // newer, but about the request taken back
 	sayAt(41*time.Minute, Ambulance{RequestID: second.RequestID, Status: "standby", Unit: "u2"})
 	for i := range 200 {
 		sayAt(42*time.Minute+time.Duration(i)*time.Second, Ambulance{RequestID: second.RequestID, Status: "dispatched", Unit: "u1"})
 	}
 	sayAt(50*time.Minute, Ambulance{RequestID: second.RequestID, Status: "on_scene", Unit: "u1"})
 	var counts []string
-	for _, m := range j.Threads()[0].Answers {
+	for _, m := range threadsOf(j)[0].Answers {
 		if a := m.Ambulance; a != nil {
 			counts = append(counts, strings.TrimSpace(a.Unit+" "+a.Status))
 		}
@@ -93,7 +98,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 	if err := j.Publish(erase); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Threads(); len(got) != 0 {
+	if got := threadsOf(j); len(got) != 0 {
 		t.Errorf("an erased incident still shows: %+v", got)
 	}
 }
@@ -124,7 +129,7 @@ func TestThreadsHoldOnlyIncidentsThatAreOpen(t *testing.T) {
 		if err := j.Publish(m); err != nil {
 			t.Fatal(err)
 		}
-		if got := j.Threads(); len(got) != x.want {
+		if got := threadsOf(j); len(got) != x.want {
 			t.Errorf("%s: %d threads, want %d", x.status, len(got), x.want)
 		}
 	}
@@ -137,7 +142,7 @@ func TestOneIncidentCannotFillTheReply(t *testing.T) {
 	events := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
 	say := func(after time.Duration, a Ambulance) {
 		t.Helper()
-		m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: j.Threads()[0].Reference, OccurredAt: begin.Add(after), Ambulance: &a}
+		m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: threadsOf(j)[0].Reference, OccurredAt: begin.Add(after), Ambulance: &a}
 		if _, err := j.Record(context.Background(), "912", EMS912().Reads, m); err != nil {
 			t.Fatal(err)
 		}
@@ -148,12 +153,12 @@ func TestOneIncidentCannotFillTheReply(t *testing.T) {
 			if err := j.Publish(build(t, redOnly(t), events)...); err != nil {
 				t.Fatal(err)
 			}
-			if id := j.Threads()[0].RequestID; id != nil {
+			if id := threadsOf(j)[0].RequestID; id != nil {
 				say(time.Duration(i)*time.Minute, Ambulance{RequestID: id, Status: "accepted"})
 			}
 		}
 	}
-	if got := j.Threads()[0]; got.RequestID != nil || len(got.Answers) != 0 {
+	if got := threadsOf(j)[0]; got.RequestID != nil || len(got.Answers) != 0 {
 		t.Errorf("after 30 requests taken back, %d answers still count", len(got.Answers))
 	}
 	const units = 500
@@ -161,7 +166,7 @@ func TestOneIncidentCannotFillTheReply(t *testing.T) {
 		n := (i + 7) % units
 		say(time.Hour+time.Duration(n)*time.Minute/2, Ambulance{Status: "dispatched", Unit: fmt.Sprintf("%064d", n)})
 	}
-	got := j.Threads()[0]
+	got := threadsOf(j)[0]
 	if len(got.Answers) != maxUnits || got.MoreUnits != units-maxUnits {
 		t.Fatalf("%d units and %d more, want %d and %d", len(got.Answers), got.MoreUnits, maxUnits, units-maxUnits)
 	}

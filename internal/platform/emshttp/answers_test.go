@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,7 @@ import (
 
 	"sautihealth.com/sauti/internal/emslink"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/location"
 )
 
 func TestAnswersAreReadOnlyFromThisComputer(t *testing.T) {
@@ -154,5 +158,64 @@ func TestContactIsKnownOnlyOnceThePartnerWasAnswered(t *testing.T) {
 	s.guard.leave(desk, true)
 	if at, ok := s.LastContact(desk); !ok || !at.Equal(now) {
 		t.Errorf("after an answer: %v, %v", at, ok)
+	}
+}
+
+// However much 912 says about however many incidents, console-api can read it.
+func TestTheLargestReplyCanBeRead(t *testing.T) {
+	const incidents, shown, units = 510, 500, 25
+	raw := must[[]byte](t)(os.ReadFile("../../../config/gated/gazetteer.yaml"))
+	places := must[location.File](t)(location.ParseFile(raw))
+	start := time.Now().Add(-time.Hour)
+	events := must[[]incident.Event](t)(emslink.Sample{Places: places, Severity: incident.SevRed, Start: start}.Events())
+	sample := must[[]emslink.Message](t)(emslink.Builder{Share: []incident.Severity{incident.SevRed}, Places: func(string) (location.File, bool) { return places, true }}.Messages(events))
+	ask := sample[slices.IndexFunc(sample, func(m emslink.Message) bool { return m.AmbulanceRequest != nil })]
+	long := strings.Repeat("U", 60)
+	j := &emslink.Journal{}
+	var refs []incident.Reference
+	for range incidents {
+		ref := must[incident.Reference](t)(incident.NewReference(rand.Reader))
+		refs = append(refs, ref)
+		created, asked, request := sample[0], ask, *ask.AmbulanceRequest
+		created.ID, created.Reference = uuid.NewV7(), ref
+		request.RequestID = uuid.NewV7()
+		asked.ID, asked.Reference, asked.AmbulanceRequest = uuid.NewV7(), ref, &request
+		if err := j.Publish(created, asked); err != nil {
+			t.Fatal(err)
+		}
+		say := func(m emslink.Message) {
+			m.ID, m.SchemaVersion, m.Reference = uuid.NewV7(), emslink.SchemaVersion, ref
+			m.OccurredAt = start.Add(50*time.Minute + 123456789*time.Nanosecond)
+			if _, err := j.Record(t.Context(), "912", emslink.EMS912().Reads, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		say(emslink.Message{Type: emslink.IncidentAcknowledged, Acknowledgement: &emslink.Acknowledgement{PartnerIncidentID: long}})
+		say(emslink.Message{Type: emslink.AmbulanceReported, Ambulance: &emslink.Ambulance{Status: "accepted", RequestID: &request.RequestID}})
+		arrival := start.Add(55*time.Minute + 123456789*time.Nanosecond)
+		for n := range units {
+			say(emslink.Message{Type: emslink.AmbulanceReported, Ambulance: &emslink.Ambulance{Status: "at_facility", RequestID: &request.RequestID,
+				Unit: fmt.Sprintf("%s%04d", long, n), ExpectedArrivalAt: &arrival, FacilityID: places.Facilities[0].ID}})
+		}
+	}
+	a := Answers{KeptSince: start, FeedReadAt: start}
+	a.Incidents, a.MoreIncidents = j.Threads()
+	r, body, _ := serveAnswers(t)
+	reply := text(t, a)
+	body.Store(reply)
+	got, _, err := r.Answers(t.Context())
+	if err != nil {
+		t.Fatalf("a reply of %d bytes: %v", len(*reply), err)
+	}
+	if len(got.Incidents) != shown || got.MoreIncidents != incidents-shown {
+		t.Fatalf("%d incidents and %d more, want %d and %d", len(got.Incidents), got.MoreIncidents, shown, incidents-shown)
+	}
+	// The board shows the oldest first, so the newest are left out.
+	if got.Incidents[0].Reference != refs[0] || got.Incidents[shown-1].Reference != refs[shown-1] || len(got.Incidents[shown-1].Answers) != 22 {
+		t.Errorf("the last one shown has %d answers", len(got.Incidents[shown-1].Answers))
+	}
+	// A facility may have a name of 64 characters, which the sample does not use.
+	if most := len(*reply) + shown*20*64; most > answersBytes {
+		t.Errorf("the largest reply takes %d bytes, more than %d", most, answersBytes)
 	}
 }

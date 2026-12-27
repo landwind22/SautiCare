@@ -309,8 +309,10 @@ message GetEMSLinkResponse {
   google.protobuf.Timestamp feed_read_at = 7;
   // Incidents that could not be shared with 912 in full.
   int32 withheld = 8;
-  // Only incidents that are not over.
+  // Only incidents that are not over, the first ones shared.
   repeated EMSIncident incidents = 9;
+  // Open incidents that are left out above, because there are too many.
+  int32 more_incidents = 10;
 }
 
 message ListTasksRequest {}

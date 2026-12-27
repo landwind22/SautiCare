@@ -2312,8 +2312,10 @@ type GetEMSLinkResponse struct {
 	FeedReadAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=feed_read_at,json=feedReadAt,proto3" json:"feed_read_at,omitempty"`
 	// Incidents that could not be shared with 912 in full.
 	Withheld int32 `protobuf:"varint,8,opt,name=withheld,proto3" json:"withheld,omitempty"`
-	// Only incidents that are not over.
-	Incidents     []*EMSIncident `protobuf:"bytes,9,rep,name=incidents,proto3" json:"incidents,omitempty"`
+	// Only incidents that are not over, the first ones shared.
+	Incidents []*EMSIncident `protobuf:"bytes,9,rep,name=incidents,proto3" json:"incidents,omitempty"`
+	// Open incidents that are left out above, because there are too many.
+	MoreIncidents int32 `protobuf:"varint,10,opt,name=more_incidents,json=moreIncidents,proto3" json:"more_incidents,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2409,6 +2411,13 @@ func (x *GetEMSLinkResponse) GetIncidents() []*EMSIncident {
 		return x.Incidents
 	}
 	return nil
+}
+
+func (x *GetEMSLinkResponse) GetMoreIncidents() int32 {
+	if x != nil {
+		return x.MoreIncidents
+	}
+	return 0
 }
 
 type ListTasksRequest struct {
@@ -6901,7 +6910,7 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\frequested_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12-\n" +
 	"\aanswers\x18\x04 \x03(\v2\x13.sauti.v1.EMSAnswerR\aanswers\x12\x1d\n" +
 	"\n" +
-	"more_units\x18\x05 \x01(\x05R\tmoreUnits\"\xb9\x03\n" +
+	"more_units\x18\x05 \x01(\x05R\tmoreUnits\"\xe0\x03\n" +
 	"\x12GetEMSLinkResponse\x12\"\n" +
 	"\rdesk_calls_on\x18\x01 \x01(\bR\vdeskCallsOn\x12\x1e\n" +
 	"\n" +
@@ -6915,7 +6924,9 @@ const file_sauti_v1_console_proto_rawDesc = "" +
 	"\ffeed_read_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"feedReadAt\x12\x1a\n" +
 	"\bwithheld\x18\b \x01(\x05R\bwithheld\x123\n" +
-	"\tincidents\x18\t \x03(\v2\x15.sauti.v1.EMSIncidentR\tincidents\"\x12\n" +
+	"\tincidents\x18\t \x03(\v2\x15.sauti.v1.EMSIncidentR\tincidents\x12%\n" +
+	"\x0emore_incidents\x18\n" +
+	" \x01(\x05R\rmoreIncidents\"\x12\n" +
 	"\x10ListTasksRequest\"\x9d\x01\n" +
 	"\x14LocationCallbackTask\x12\x1f\n" +
 	"\vincident_id\x18\x01 \x01(\tR\n" +

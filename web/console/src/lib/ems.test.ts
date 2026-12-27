@@ -110,6 +110,13 @@ describe("whether 912 has the request", () => {
       undefined,
       "missing",
     ],
+    [
+      "it may be one that the link left out",
+      asked,
+      readLink(linkData({ moreIncidents: 3 }), false, 0),
+      undefined,
+      "unknown",
+    ],
     ["the link is lost", asked, readLink(linkData(), true, 0), undefined, "unknown"],
     [
       "no connection",
