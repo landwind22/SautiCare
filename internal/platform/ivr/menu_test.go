@@ -124,6 +124,7 @@ func TestAKeyThatWaitsWhenTheMenuEndsStillCounts(t *testing.T) {
 		if r.ari.hangups(r.ch) != 1 || r.acked() != 0 {
 			t.Fatalf("hangups %d acknowledged %d", r.ari.hangups(r.ch), r.acked())
 		}
+		r.ari.set(func() { r.ari.gone = map[string]bool{r.ch: true} }) // Asterisk has ended it
 		r.press(t, "1")
 		if r.acked() != 1 {
 			t.Error("the key is lost")
