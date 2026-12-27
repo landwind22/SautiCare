@@ -133,6 +133,22 @@ func TestAlertSMS(t *testing.T) {
 	}
 }
 
+// F-42: a caller's own words for a place are not sent, and leave no gap.
+func TestAnSMSHasNoGapForAnUnnamedPlace(t *testing.T) {
+	_, g := repo(t)
+	ward, _ := g.Ward("w01")
+	f := facts
+	f.Landmark = incident.LandmarkOther
+	s := &fakeSender{}
+	if _, err := newSMS(t, true, fakeDir{facts: f}, s).Deliver(context.Background(), dispatch.Delivery{AttemptID: uuid.NewV7(), AlertID: uuid.NewV7(),
+		IncidentID: uuid.NewV7(), ResponderID: uuid.NewV7(), Role: "vht", Purpose: dispatch.PurposeAlert, Channel: dispatch.ChannelSMS}); err != nil {
+		t.Fatal(err)
+	}
+	if text := s.got[0].text; !strings.Contains(text, ", "+ward.Name.EN+". Dial") || strings.Contains(text, ", ,") {
+		t.Fatalf("%q", text)
+	}
+}
+
 // A stand-down names the incident only.
 func TestStandDownSMS(t *testing.T) {
 	s := &fakeSender{}

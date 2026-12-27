@@ -5,9 +5,12 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"sautihealth.com/sauti/internal/triage"
 )
@@ -234,6 +237,15 @@ func TestTheDSNFromTheEnvironmentIsNotPrinted(t *testing.T) {
 	}
 	if err := fs.Parse([]string{"--dsn", "given"}); err != nil || *dsn != "given" {
 		t.Fatalf("--dsn given: %q, %v", *dsn, err)
+	}
+	// The password may be in a file of its own instead, as the reference says.
+	file := filepath.Join(t.TempDir(), "pgpass")
+	if err := os.WriteFile(file, []byte("127.0.0.1:1:x:op:from-the-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGPASSFILE", file)
+	if c, err := pgx.ParseConfig("postgres://op@127.0.0.1:1/x"); err != nil || c.Password != "from-the-file" {
+		t.Fatalf("PGPASSFILE: %v", err)
 	}
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"dispatch", "status"}, &out, &errOut); code != 1 || strings.Contains(errOut.String(), "hunter2") ||

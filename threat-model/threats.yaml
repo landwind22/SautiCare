@@ -460,6 +460,7 @@ threats:
       - Ward and landmark appear only in the amended templates (decision 1, behind the amendment gate)
       - Caller notices go only to the caller's sealed number; responder messages only to the responder's number; numbers are unsealed in memory only
       - Provider errors and logs carry neither the number nor the API key; outbound calls never record, snoop or bridge
+      - "ADR-0070: outside production, SMS goes only to the provider's sandbox or to the same machine; plain http is refused on every hop, so a redirect cannot carry a number or a key in clear"
     verified_by:
       - internal/config/sms_test.go::TestSMSTemplatesAreCompliant
       - internal/config/sms_test.go::TestProductionReadyRefusesPendingSMS
@@ -468,6 +469,8 @@ threats:
       - internal/platform/channels/sms_test.go::TestFacilitySMS
       - internal/platform/africastalking/sms_test.go::TestSMSErrorsCarryNoNumberOrKey
       - internal/platform/pg/opstore/sms_integration_test.go::TestCallerContact
+      - cmd/dispatch-worker/main_test.go::TestATestSystemCannotTextRealPeople
+      - internal/platform/egress/egress_test.go::TestARedirectToPlainHTTPIsRefused
   - id: T-027
     title: Forged SMS delivery reports or responder-menu answers (a spoofed provider callback or a number not on the registry)
     stride: Spoofing

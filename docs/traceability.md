@@ -309,3 +309,18 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | 200 callers at the same moment all finish, each within the time of an answer | `tests/e2e/load_test.go::TestTwoHundredCallersAtOnce`; `internal/platform/pg/opstore/gaps_integration_test.go::TestOnlyCallsOfOneCategoryWaitForEachOther` |
 | A deaf voice line, failing SMS, refused callbacks, a held audit relay and an unsupported Asterisk each reach a person | `cmd/ivr-controller/main_test.go::TestTheVoiceLineExportsWhetherItWorks`, `::TestAnUnsupportedAsteriskIsReported`; `cmd/dispatch-worker/smsresults_test.go::TestEveryMessageIsCountedByItsResult`; `cmd/outbox-relay/main_test.go::TestAPoisonRowHoldsTheRelayUntilItIsCorrected`; `governance/tests/test_runbooks.py::test_every_alert_is_tested_firing_and_quiet` |
 | The same on a real telephone line, network and Asterisk | none: it needs P0 |
+
+## A slip reaches nobody, and a text says only what is true (ADR-0070)
+
+| Capability / invariant | Proof |
+|---|---|
+| Every text names the code and the number of one file, and intake-gw serves that code | `internal/config/frontdoor_test.go::TestTextsNameWhatPeopleDial`, `::TestATypedCodeOrNumberIsRefused`; `cmd/intake-gw/main_test.go::TestTheCodeInTheTextsIsServed` |
+| A test system texts no real phone, and production does not start with an account that reaches nobody | `cmd/dispatch-worker/main_test.go::TestATestSystemCannotTextRealPeople`, `::TestProductionNeedsARealSMSAccount` |
+| No key, password or number crosses a network in clear, also after a redirect | `internal/platform/egress/egress_test.go::TestBaseURLRefusesPlainHTTPOffThisMachine`, `::TestARedirectToPlainHTTPIsRefused` |
+| Production does not start with a recording missing, or with a caller ID that no text names | `cmd/ivr-controller/prod_test.go::TestCheckProductionVoice` |
+| Suspending, resuming and splitting are confirmed, and a repeat says that nothing changed | `cmd/sautictl/dispatch_integration_test.go::TestDispatchSuspendStatusResume`; `cmd/sautictl/main_test.go::TestIncidentSplitIsConfirmed` |
+| A dry run of the gazetteer writes nothing, and finds what a load would refuse | `cmd/sautictl/dispatch_integration_test.go::TestGazetteerDryRunWritesNothing` |
+| A password need not be on a command line, and help does not print it | `cmd/sautictl/main_test.go::TestTheDSNFromTheEnvironmentIsNotPrinted` |
+| The menu says whether alerts reach the responder | `internal/respond/ussd_test.go::TestTheMenuSaysWhetherAlertsReachTheResponder`; `internal/platform/pg/opstore/respond_integration_test.go::TestResponderMenuReads` |
+| A place without a name leaves no gap, and a typed ŋ is kept | `internal/respond/ussd_test.go::TestAnUnnamedPlaceLeavesNoGap`; `internal/platform/channels/sms_test.go::TestAnSMSHasNoGapForAnUnnamedPlace`; `internal/intake/machine_test.go::TestLugandaEngIsAcceptedAsNgApostrophe` |
+| The approved wording, the real code and number, and the recordings | none: they need the PI, the networks and the studio |
