@@ -45,8 +45,8 @@ type BridgeStore interface {
 	BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error)
 	BridgeCallAnswered(ctx context.Context, id uuid.UUID) error
 	FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error
-	// OpenIncidentForCaller finds the newest open incident reported from a
-	// number, assigned or not (zero: none).
+	// OpenIncidentForCaller finds an open incident reported from a number,
+	// assigned or not (zero: none). One that waits for a helper comes first.
 	OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error)
 	// Escalate records an incident.escalated event for reason, once per
 	// scope, and with every > 0 once per server-side window of that length.

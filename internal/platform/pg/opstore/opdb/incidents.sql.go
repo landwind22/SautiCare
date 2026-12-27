@@ -1003,7 +1003,8 @@ FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL)
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
-ORDER BY mine.last DESC
+ORDER BY (i.state = 'dispatching') DESC,
+         (i.state = 'dispatching' AND (i.last_screen >= 8 OR NOT mine.own)) DESC, mine.last DESC
 LIMIT 1
 `
 
@@ -1013,14 +1014,16 @@ type OpenIncidentForCallerRow struct {
 	Finished   bool
 }
 
-// The masked bridge (op_ivr): the open incident that these numbers last had a
-// session in (its own, or the incident it was merged into), assigned or not.
-// What Sauti records in an older one does not put it first. A caller who
-// reaches nobody on the bridge is handed to a coordinator with it escalated
-// (bridge_unanswered). Dispatch begins before the last question, so a report can
-// wait for a helper and still be unfinished. It is finished for this caller too
-// if theirs was merged into it: they cannot go on with it (FindResumable),
-// whatever its own caller does.
+// The masked bridge (op_ivr): an open incident that these numbers had a session in
+// (their own, or the incident it was merged into), assigned or not. First the one
+// that nobody has accepted and that its caller cannot go on with, then one that
+// nobody has accepted, then the one with their latest session: a call that they
+// gave up is a report too, and hides nothing. What Sauti records in an older one
+// does not put it first. A caller who reaches nobody on the bridge is handed to
+// a coordinator with it escalated (bridge_unanswered). Dispatch begins before the
+// last question, so a report can wait for a helper and still be unfinished. It is
+// finished for this caller too if theirs was merged into it: they cannot go on
+// with it (FindResumable), whatever its own caller does.
 func (q *Queries) OpenIncidentForCaller(ctx context.Context, macs [][]byte) ([]OpenIncidentForCallerRow, error) {
 	rows, err := q.db.Query(ctx, openIncidentForCaller, macs)
 	if err != nil {

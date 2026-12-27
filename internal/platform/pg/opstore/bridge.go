@@ -58,8 +58,9 @@ func bridgeTarget(inc pgtype.UUID, ref, role string, resp pgtype.UUID) dispatch.
 		ResponderID: uuid.UUID(resp.Bytes)}
 }
 
-// OpenIncidentForCaller finds the newest open incident reported from a
-// number (its lookup MACs), assigned or not. None is the zero OpenReport.
+// OpenIncidentForCaller finds an open incident reported from a number (its
+// lookup MACs), assigned or not. One that waits for a helper comes first. None is
+// the zero OpenReport.
 func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
