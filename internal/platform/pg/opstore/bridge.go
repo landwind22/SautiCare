@@ -122,7 +122,7 @@ func (s *Store) BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.Brid
 	if err != nil || len(rows) == 0 {
 		return dispatch.BridgeCallLeft{}, mapErr(err)
 	}
-	return dispatch.BridgeCallLeft{Incident: uuid.UUID(rows[0].IncidentID.Bytes), Waiting: rows[0].Waiting}, nil
+	return dispatch.BridgeCallLeft{Incident: uuid.UUID(rows[0].IncidentID.Bytes), Waiting: rows[0].Waiting, Answered: rows[0].Answered}, nil
 }
 
 // BridgeCallAnswered logs the answer of the bridge call's other leg.

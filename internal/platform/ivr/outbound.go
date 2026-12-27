@@ -115,16 +115,20 @@ func firstPlay(e Event) int {
 const laneDepth = 1024
 
 // keyGrace is how long after the end of a term a key that somebody pressed
-// before it may still take to be recorded.
-const keyGrace = 2 * time.Second
+// before it may still take to be recorded: longer than one store call (3 s), so
+// that a key which waits behind a slow one still has its turn.
+const keyGrace = 5 * time.Second
 
 // Lanes returns a Handle that gives each kind of call its own queue, so that a
 // slow database or Asterisk request for one kind (up to its own deadline)
 // never holds back another: a coordinator's key is heard while a bridge call is
 // being looked up. One kind's events stay in order. Those still queued when the
 // term ends are the next leader's, except a key: the person who pressed it will
-// not press it again, and a health centre is called only once. wait ends the lanes once
-// the stream has: it returns when the event each is on is done.
+// not press it again, and a health centre is called only once. The answer of
+// that call may be queued before the key, which means nothing without it. Bridge
+// calls are the exception: the next leader finds them in Asterisk (Adopt).
+// wait ends the lanes once the stream has: it returns when the event each is on
+// is done.
 func (o Outbound) Lanes(ctx context.Context) (handle func(Event), wait func()) {
 	return lanesOf(ctx, o.route)
 }
@@ -143,7 +147,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					running.Go(func() {
 						for e := range lane {
 							switch {
-							case e.Type == EventDTMF:
+							case e.Type == EventDTMF, e.Type == EventStasisStart && !bridgeCallStarts(e):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
@@ -160,6 +164,10 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 			running.Wait()
 			over()
 		}
+}
+
+func bridgeCallStarts(e Event) bool {
+	return len(e.Args) > 0 && (e.Args[0] == "bridge" || e.Args[0] == "bridge-leg")
 }
 
 // unknown ends an answered call of no known kind.
@@ -300,7 +308,9 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 		attempt := claim.id
 		n++
-		ref, cerr := bounded(ctx, originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
+		// The one call is claimed: it is placed also when the term has just ended.
+		// The next leader hears its answer.
+		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"

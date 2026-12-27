@@ -24,6 +24,7 @@ type forwardStore struct {
 	facts    *dispatch.MessageFacts // nil: a red trauma with no place
 	slowRead bool                   // MessageFacts answers only when its deadline has passed
 	failAck  error
+	onClaim  func() // runs when a call is claimed
 }
 
 // errStoreHangs makes a store fake answer only when its deadline has passed.
@@ -52,6 +53,9 @@ func (s *forwardStore) BeginForwardAttempt(_ context.Context, _ uuid.UUID, facil
 		return uuid.UUID{}, false, nil
 	}
 	s.claimed[facility] = true
+	if s.onClaim != nil {
+		s.onClaim()
+	}
 	return uuid.NewV7(), true, nil
 }
 func (s *forwardStore) FinishForwardAttempt(_ context.Context, _ uuid.UUID, status, _ string) (bool, error) {

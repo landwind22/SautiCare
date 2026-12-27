@@ -214,8 +214,8 @@ func TestACallThatEndedWhileNobodyLedIsNotEscalated(t *testing.T) {
 	st := &bridgeStore{placed: map[uuid.UUID]uuid.UUID{id: uuid.NewV7()}, talked: true}
 	b, a, _ := bridgeRig(t, st, 30*time.Second)
 	a.bridged = map[string][]string{bridgePrefix + id.String(): {}, "somebody-elses": {}, bridgePrefix + "somebody-elses": {}, uuid.NewV7().String(): {}}
-	if err := b.Adopt(t.Context()); err != nil || len(st.escalations()) != 0 || !slices.Equal(a.destroyed, []string{bridgePrefix + id.String()}) {
-		t.Fatalf("escalated %v, destroyed %v (%v)", st.escalations(), a.destroyed, err)
+	if err := b.Adopt(t.Context()); err != nil || len(st.escalations()) != 0 || !slices.Equal(a.destroyed, []string{bridgePrefix + id.String()}) || st.finished[id] != dispatch.BridgeConnected {
+		t.Fatalf("escalated %v, destroyed %v, logged %v (%v)", st.escalations(), a.destroyed, st.finished, err)
 	}
 }
 
@@ -392,7 +392,7 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 				if got := a.moved(); slices.Equal(got, []string{"in-1→sauti-ivr-fallback"}) != c.handed || len(got) > 1 || a.wasHungUp("in-1") != c.hungUp {
 					t.Fatalf("handed over %v, hung up %v", got, a.hungUp)
 				}
-				if want := inc.String() + " " + incident.ReasonBridgeUnanswered + " bridge:in-1"; !slices.Contains(st.escalated, want) {
+				if want := inc.String() + " " + incident.ReasonBridgeUnanswered + " bridge:" + id.String(); !slices.Contains(st.escalated, want) {
 					t.Fatalf("escalated %v, want %s", st.escalated, want)
 				}
 			})
@@ -412,7 +412,7 @@ func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
 		dialIn(b, "in-1", callerNum)
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if want := inc.IncidentID.String() + " " + incident.ReasonBridgeUnanswered + " bridge:in-1"; !slices.Equal(st.escalated, []string{want}) || !a.wasHungUp("in-1") {
+		if want := inc.IncidentID.String() + " " + incident.ReasonBridgeUnanswered + " bridge:" + st.last.String(); !slices.Equal(st.escalated, []string{want}) || !a.wasHungUp("in-1") {
 			t.Fatalf("escalated %v, hung up %v", st.escalated, a.hungUp)
 		}
 	})
@@ -620,7 +620,8 @@ func TestAKeyPressedBeforeTheTermEndedStillCounts(t *testing.T) {
 		ctx, end := context.WithCancel(t.Context())
 		end()
 		handle, wait := lanesOf(ctx, func(Event) []outboundHandler { return []outboundHandler{&other} })
-		handle(Event{Type: EventStasisStart, ChannelID: "desk", Digit: "a new call"})
+		handle(Event{Type: EventStasisStart, ChannelID: "in-1", Args: []string{"bridge"}, Digit: "a caller"})
+		handle(Event{Type: EventPlaybackFinished, ChannelID: "desk", Digit: "the end of a prompt"})
 		handle(Event{Type: EventDTMF, ChannelID: "desk", Digit: "1"})
 		synctest.Wait()
 		time.Sleep(keyGrace + time.Millisecond)
@@ -629,6 +630,27 @@ func TestAKeyPressedBeforeTheTermEndedStillCounts(t *testing.T) {
 		close(seen)
 		if got := slices.Collect(channel(seen)); !slices.Equal(got, []string{"1", "3 too late"}) {
 			t.Fatalf("handled %q", got)
+		}
+	})
+}
+
+// A health centre answers and presses 1 while the queue is held up, and then the
+// term ends. The key is recorded: the centre is never called again.
+func TestAnAnswerAndItsKeyQueuedWhenTheTermEndsStillCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, fs := &alertARI{}, &forwardStore{claimed: map[string]bool{}}
+		fc, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: fs, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, end := context.WithCancel(t.Context())
+		end()
+		handle, wait := Outbound{ARI: a, Forwards: fc}.Lanes(ctx)
+		handle(Event{Type: EventStasisStart, ChannelID: "fwd-1", Args: []string{"forward", uuid.NewV7().String(), "hc_test_1"}})
+		handle(Event{Type: EventDTMF, ChannelID: "fwd-1", Digit: "1"})
+		wait()
+		if len(fs.acked) != 1 {
+			t.Fatalf("recorded %v", fs.acked)
 		}
 	})
 }

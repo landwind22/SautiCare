@@ -265,17 +265,18 @@ func TestAMessageThatFailsEndsTheCall(t *testing.T) {
 // the answer to its request was lost. Its late end is not the end of the next.
 func TestAMessageReplacesTheOneBefore(t *testing.T) {
 	menuRigs(t, func(t *testing.T, r menuRig) {
-		r.ari.losePlay = true
+		r.ari.set(func() { r.ari.losePlay = true })
 		r.press(t, "3")
-		r.ari.losePlay = false
+		r.ari.set(func() { r.ari.losePlay = false })
 		after(menuWait) // Asterisk's answer was lost: the message is tried again
-		if want := r.ari.pbs[:2]; !slices.Equal(r.ari.stopped, want) || len(r.ari.pbs) != 3 {
-			t.Fatalf("stopped %v, want %v (played %v)", r.ari.stopped, want, r.ari.pbs)
+		played, stopped := r.ari.names()
+		if len(played) != 3 || !slices.Equal(stopped, played[:2]) {
+			t.Fatalf("stopped %v of %v, want the first two", stopped, played)
 		}
-		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[1]})
+		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: played[1]})
 		after(menuWait)
-		if n := len(r.ari.pbs); n != 3 {
-			t.Fatalf("%d messages: the end of the one before was taken for the end of this one", n)
+		if played, _ := r.ari.names(); len(played) != 3 {
+			t.Fatalf("%d messages: the end of the one before was taken for the end of this one", len(played))
 		}
 	})
 }
@@ -305,6 +306,36 @@ func TestACallAboutAnIncidentThatIsOverEnds(t *testing.T) {
 		r.press(t, "1")
 		if n := len(r.ari.played()); n != 1 || r.ari.hangups(r.ch) != 1 || r.acked() != 0 {
 			t.Fatalf("plays %d hangups %d acknowledged %d", n, r.ari.hangups(r.ch), r.acked())
+		}
+	})
+}
+
+// The same while Asterisk refuses the hang-up: it is asked again, and nothing is
+// said meanwhile.
+func TestACallAboutAnIncidentThatIsOverStaysSilentUntilItEnds(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.refuse(incident.ErrIllegalTransition)
+		r.ari.refuseHangup(r.ch, true)
+		r.press(t, "1")
+		after(3 * hangupRetry)
+		r.ari.refuseHangup(r.ch, false)
+		after(hangupRetry)
+		if n := len(r.ari.played()); n != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("plays %d hangups %d", n, r.ari.hangups(r.ch))
+		}
+	})
+}
+
+// A timer that fired while a key was being handled finds that its turn is over.
+func TestAStaleTimerSaysNothing(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		m := map[string]func() *menuCalls{"fwd-1": func() *menuCalls { return r.calls.(*ForwardCalls).live },
+			"out-1": func() *menuCalls { return r.calls.(*CoordinatorCalls).live }}[r.ch]()
+		st := m.call(r.ch)
+		r.press(t, "3")
+		m.silent(t.Context(), r.ch, st, st.timerGen-1)
+		if n := len(r.ari.played()); n != 2 {
+			t.Fatalf("plays %d, want 2", n)
 		}
 	})
 }
