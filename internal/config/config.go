@@ -173,18 +173,19 @@ type Platform struct {
 	RelayPollInterval  Duration `yaml:"relay_poll_interval"`
 }
 
-// validate refuses values that no relay can run with. A missing key is zero,
+// Validate refuses values that no relay can run with. A missing key is zero,
 // and a zero interval panics only when the relay starts to lead: every standby
-// would look healthy, and each would die on taking over (F-21).
-func (p Platform) validate() error {
+// would look healthy, and each would die on taking over (F-21). Only the relay
+// asks: a wrong value here must not keep the others from taking a call.
+func (p Platform) Validate() error {
 	if d := p.CheckpointInterval.Duration; d < time.Minute || d > time.Hour {
-		return fmt.Errorf("checkpoint_interval: %v is not between 1m and 1h", d)
+		return fmt.Errorf("config: platform.yaml: checkpoint_interval: %v is not between 1m and 1h", d)
 	}
 	if n := p.OutboxBatchSize; n < 1 || n > 10000 {
-		return fmt.Errorf("outbox_batch_size: %d is not between 1 and 10000", n)
+		return fmt.Errorf("config: platform.yaml: outbox_batch_size: %d is not between 1 and 10000", n)
 	}
 	if d := p.RelayPollInterval.Duration; d <= 0 || d > time.Minute {
-		return fmt.Errorf("relay_poll_interval: %v is not above 0 and at most 1m", d)
+		return fmt.Errorf("config: platform.yaml: relay_poll_interval: %v is not above 0 and at most 1m", d)
 	}
 	return nil
 }

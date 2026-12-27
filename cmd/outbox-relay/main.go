@@ -122,6 +122,9 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.Platform.Validate(); err != nil {
+		return err
+	}
 	if senv == "production" {
 		if err := cfg.ProductionReady(); err != nil {
 			return err

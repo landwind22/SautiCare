@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -122,5 +124,22 @@ func TestTheRelayStillReadsItsOldAddressVariable(t *testing.T) {
 				t.Fatalf("warned %v, want %v: %s", warned, tc.warned, logs.String())
 			}
 		})
+	}
+}
+
+// F-21: at the start, and not when the relay takes over.
+func TestTheRelayDoesNotStartWithAValueItCannotRunWith(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte("outbox_batch_size: 100\nrelay_poll_interval: 1s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAUTI_ENV", "dev")
+	t.Setenv("SAUTI_CONFIG_DIR", dir)
+	t.Setenv("SAUTI_OP_DSN", "")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "checkpoint_interval") {
+		t.Fatalf("started: %v", err)
 	}
 }

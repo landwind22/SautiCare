@@ -93,9 +93,6 @@ func Load(fsys fs.FS) (Bundle, error) {
 			return Bundle{}, fmt.Errorf("config: %s: %w", t.path, err)
 		}
 	}
-	if err := b.Platform.validate(); err != nil {
-		return Bundle{}, fmt.Errorf("config: platform.yaml: %w", err)
-	}
 	h := sha256.New()
 	for _, p := range slices.Sorted(slices.Values(gatedFiles)) {
 		data, ok := read[p]
