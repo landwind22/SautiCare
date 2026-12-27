@@ -290,6 +290,7 @@ const resumeWindow = 10 * time.Minute
 // fails to tell of. The caller never waits for any of it: that would tell them,
 // or somebody who forged their number, that there is a report.
 func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
+	helper := map[string][]dispatch.BridgeTarget{callerNum: {{IncidentID: uuid.NewV7(), Role: responder.RoleVHT, ResponderID: uuid.NewV7()}}}
 	const slow = doorOpTimeout / 2
 	alert := map[string]uuid.UUID{callerNum: uuid.NewV7()} // they are a responder too, with an alert
 	for name, tc := range map[string]struct {
@@ -306,6 +307,7 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, "", true, 0, 0},
 		"the caller can go on with it":       {resumeWindow - offeredMax/2, &bridgeStore{}, "", false, 0, 0},
 		"runs out while an alert is offered": {resumeWindow - offeredMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, 0},
+		"runs out while a connection waits":  {resumeWindow - offeredMax/2, &bridgeStore{byCaller: helper}, "", true, 0, 0},
 		"an alert, and time to go on":        {resumeWindow - 2*offeredMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0, 0},
 		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowWaits: slow}, "", true, 0, 0},
 		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowWaits: slow}, "finished", false, 0, 0},
@@ -329,6 +331,8 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 			want := OfferNothing
 			if st.alertWaits {
 				want = OfferAlert
+			} else if st.byCaller != nil {
+				want = OfferConnection
 			}
 			var beside sync.WaitGroup
 			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
