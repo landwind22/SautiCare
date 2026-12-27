@@ -88,7 +88,7 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 					running.Go(func() {
 						for e := range lane {
 							switch {
-							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart):
+							case !bridge && (e.Type == EventDTMF || e.Type == EventStasisStart && !forBridge(e)):
 								h.Handle(keys, e)
 							case ctx.Err() == nil:
 								h.Handle(ctx, e)
@@ -105,6 +105,12 @@ func lanesOf(ctx context.Context, route func(Event) []outboundHandler) (handle f
 			running.Wait()
 			over()
 		}
+}
+
+// forBridge reports whether an answered call is the bridge's, whether or not
+// this process runs one.
+func forBridge(e Event) bool {
+	return len(e.Args) > 0 && (e.Args[0] == "bridge" || e.Args[0] == "bridge-leg")
 }
 
 // unknown ends an answered call of no known kind.
@@ -383,13 +389,11 @@ func (f *ForwardCalls) arm(ctx context.Context, ch string, st *forwardCall) {
 }
 
 // noInput hangs up an answered forwarding call that heard no key it offers
-// for the no-input time.
+// for the no-input time. The end of the call removes its state: a key that was
+// pressed before the hang-up may still wait in the lane, ahead of that event.
 func (f *ForwardCalls) noInput(ctx context.Context, ch string, st *forwardCall) {
 	f.mu.Lock()
 	live := f.calls[ch] == st
-	if live {
-		delete(f.calls, ch) // a forwarding call holds no line: nothing else to free
-	}
 	f.mu.Unlock()
 	if !live {
 		return
