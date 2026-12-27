@@ -38,7 +38,7 @@ func TestIntakeGatewayReleasesItsLockWhenTheListenerFails(t *testing.T) {
 	for k, v := range map[string]string{
 		"SAUTI_ENV": "test", "SAUTI_OP_DSN": c.DSN(pg.StoreOperational, "op_intake"), "SAUTI_DEVKEYS_DIR": keys,
 		"SAUTI_CONFIG_DIR": "../../config", "SAUTI_RULES_ROOT": "../..", "SAUTI_HTTP_ADDR": "127.0.0.1:0",
-		"SAUTI_AT_PATH_TOKEN": rand.Text(), "SAUTI_USSD_SERVICE_CODES": "*284*28#",
+		"SAUTI_AT_PATH_TOKEN": rand.Text(), "SAUTI_USSD_SERVICE_CODES": "*384*1#",
 	} {
 		t.Setenv(k, v)
 	}

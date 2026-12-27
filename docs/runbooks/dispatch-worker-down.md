@@ -27,6 +27,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
 - `SautiDispatchPassStale`: `max(sauti_dispatch_last_pass_age_seconds) > 120` for 1 minute. The leader has not completed a successful pass inside the stall limit.
 - `SautiDispatchPassFailing`: 3 or more failed passes in 10 minutes (`sauti_dispatch_pass_failures_total`). Other incidents are still dispatched, and each failed one is escalated (`dispatch_error`). The log line `dispatch pass failed` names the incident and the cause.
 - `SautiDispatchStalled`: `sauti_dispatch_stalls_total` rose in the last 30 minutes. The leader's loop hung: no turn, plan or send ended for 2 minutes. The leader stepped down, and a standby takes over within about 15 seconds ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)). The new leader's gauges look healthy, so use Diagnosis step 8.
+- `SautiDispatchLoopStuck`: `sauti_dispatch_loop_stuck` was 1 on an instance for 1 minute. The loop that stalled there still runs, so the instance cannot lead. If the other instance stalls as well, nobody leads. Restart the named instance (Mitigation step 2).
 - `SautiDispatchOverdueHigh`: `max(sauti_dispatch_oldest_overdue_seconds) > 120` for 2 minutes. Pair this with `SautiDispatchOverdueUnreadable`: a high overdue age is trusted only while the last read succeeded.
 
 ## Impact
@@ -59,7 +60,7 @@ dispatch-worker decides who is alerted and records it ([ADR-0024](../adr/ADR-002
      FROM op.alert_attempts x JOIN op.alerts a ON a.id = x.alert_id
     WHERE x.status = 'claimed' AND x.claimed_at < now() - interval '1 minute';
    ```
-8. After `SautiDispatchStalled`: on each host, run `curl -s 127.0.0.1:9102/readyz`. If `dispatch_loop` says that a stalled loop is still running, that instance cannot lead until it is restarted. The log line `DISPATCH LOOP STALLED` gives the time. Then run the queries of steps 2 and 7: they show who is still without an alert.
+8. After `SautiDispatchStalled`: on each host, run `curl -s 127.0.0.1:9102/metrics | grep sauti_dispatch_loop_stuck`. If it is 1, a stalled loop is still running, and that instance cannot lead until it is restarted. `/readyz` shows the same as `"dispatch_loop":"fail"` on an instance that does not lead. The log line `DISPATCH LOOP STALLED` gives the time. Then run the queries of steps 2 and 7: they show who is still without an alert.
 9. Does the lock belong to a host that is gone? PostgreSQL probes every session and closes one whose host is lost within about 11 seconds, so this should not last. To check, run this as a role with `pg_read_all_stats`:
 
    ```sql

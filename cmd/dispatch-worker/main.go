@@ -28,10 +28,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"uuid"
 
@@ -72,8 +70,8 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {
@@ -212,12 +210,19 @@ type dispatchGauges struct {
 }
 
 func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
-	return &dispatchGauges{
+	g := &dispatchGauges{
 		leader:        reg.Gauge("sauti_dispatch_leader", "1 while this instance leads dispatch."),
 		overdue:       reg.Gauge("sauti_dispatch_oldest_overdue_seconds", "How late the most overdue dispatch wake is."),
 		overdueReadOK: reg.Gauge("sauti_dispatch_overdue_read_ok", "1 after a successful read of the overdue dispatch wakes, 0 after a failed one."),
 		stalls:        reg.Counter("sauti_dispatch_stalls_total", "Leader terms that ended because the dispatch loop had stalled."),
 	}
+	reg.GaugeFunc("sauti_dispatch_loop_stuck", "1 while a stalled dispatch loop still runs, so that this instance cannot lead until it is restarted.", func() float64 {
+		if g.canTakeOver() != nil {
+			return 1
+		}
+		return 0
+	})
+	return g
 }
 
 // lead runs one leader term with the leader gauge at 1, and 0 again however

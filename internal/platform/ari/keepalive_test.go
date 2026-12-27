@@ -62,7 +62,7 @@ func TestHalfOpenEventStreamIsDetected(t *testing.T) {
 			_, _, _ = c.Read(context.WithoutCancel(r.Context())) // reading answers pings, as Asterisk does
 		})}
 		go func() { _ = asterisk.Serve(network) }()
-		c, err := New(Config{BaseURL: "http://asterisk.test", User: "sauti", Password: secret(t), App: "sauti-ivr"})
+		c, err := New(Config{BaseURL: "http://127.0.0.1:8088", User: "sauti", Password: secret(t), App: "sauti-ivr"})
 		if err != nil {
 			t.Fatal(err)
 		}

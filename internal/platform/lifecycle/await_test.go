@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -93,4 +95,19 @@ func TestCloseIsBounded(t *testing.T) {
 			t.Fatalf("a close of 1s took %v", d)
 		}
 	})
+}
+
+// Whoever stops a process twice does not cut its last work off: the second
+// signal does nothing while the process ends in order.
+func TestASecondSignalDoesNotCutTheShutdownOff(t *testing.T) {
+	ctx, stop, release := Signals()
+	defer release()
+	for range 2 {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		<-ctx.Done()
+		stop() // as Await does
+	}
+	time.Sleep(50 * time.Millisecond) // the default action of SIGTERM would have ended this test
 }

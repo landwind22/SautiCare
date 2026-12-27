@@ -28,9 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 	"time"
 
 	"sautihealth.com/sauti/internal/config"
@@ -71,8 +69,8 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	// Dropping this quietly would leave responders dialling a dead code.
 	if os.Getenv("SAUTI_USSD_RESPONDER_CODES") != "" {

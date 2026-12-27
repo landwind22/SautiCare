@@ -33,11 +33,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"sautihealth.com/sauti/internal/config"
@@ -95,8 +93,8 @@ func readiness(db health.Check, events eventStream) map[string]health.Check {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {

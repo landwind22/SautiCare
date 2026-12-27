@@ -107,6 +107,46 @@ func TestAttemptsSettleAfterThePassIsCancelled(t *testing.T) {
 	})
 }
 
+// The term ends just after an alert was claimed. Nobody else will ever send it,
+// so it is sent all the same.
+func TestAClaimedAlertIsSentWhenTheTermEnds(t *testing.T) {
+	ctx, end := context.WithCancel(t.Context())
+	st := &endingStore{attemptStore: &attemptStore{settled: map[uuid.UUID]string{}}, end: end}
+	d := &strictDeliverer{}
+	e := &Engine{store: st, deliverer: d, sendTimeout: 5 * time.Second, workers: 1}
+	e.deliverAll(ctx, []Snapshot{pendingSnap(1)})
+	if d.sent != 1 {
+		t.Fatalf("sent %d, settled %v", d.sent, st.settled)
+	}
+	for _, s := range st.settled {
+		if s != "sent" {
+			t.Fatalf("settled %q", s)
+		}
+	}
+}
+
+// endingStore ends the term once an attempt is claimed.
+type endingStore struct {
+	*attemptStore
+	end func()
+}
+
+func (s *endingStore) BeginAttempt(ctx context.Context, a uuid.UUID, p, c string) (uuid.UUID, bool, error) {
+	defer s.end()
+	return s.attemptStore.BeginAttempt(ctx, a, p, c)
+}
+
+// strictDeliverer sends nothing on a cancelled context, as an HTTP client does.
+type strictDeliverer struct{ sent int }
+
+func (d *strictDeliverer) Deliver(ctx context.Context, _ Delivery) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	d.sent++
+	return "ATXid_1", nil
+}
+
 // pipeStore claims two incidents, most urgent first: ready plans at once (a
 // closed incident with a stand-down to send), hung's plan hangs until its
 // pass times out. It records when the ready incident's wake is stored.

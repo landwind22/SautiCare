@@ -23,8 +23,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"sautihealth.com/sauti/internal/audit"
@@ -113,8 +111,8 @@ func adminAddr(log *slog.Logger) string {
 }
 
 func run(log *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx, stop, release := lifecycle.Signals()
+	defer release()
 
 	senv, err := env.Environment()
 	if err != nil {

@@ -347,8 +347,12 @@ func TestAStalledLeaderGivesWayAndCampaignsAgain(t *testing.T) {
 		t.Fatal("a second loop runs beside the stuck one")
 	case <-time.After(10 * retry):
 	}
+	freed := time.Now()
 	release()
 	next("second term, after the stuck loop returned")
+	if waited := time.Since(freed); waited < 2*retry {
+		t.Fatalf("led again after %v; a standby must have two tries first (%v)", waited, 2*retry)
+	}
 }
 
 // CodeRabbit PR #3: if the unlock after fn fails, the lock connection is

@@ -613,13 +613,14 @@ func (e *Engine) deliverAll(ctx context.Context, snaps []Snapshot) map[uuid.UUID
 	return errs
 }
 
-// send makes one provider call under the send timeout.
+// send makes one provider call under the send timeout, also when the term has
+// ended meanwhile: the message is claimed, so nobody else will ever send it.
 func (e *Engine) send(ctx context.Context, call func(context.Context) (string, error)) (string, error) {
 	t := e.sendTimeout
 	if t <= 0 {
 		t = DefaultSendTimeout
 	}
-	c, cancel := context.WithTimeout(ctx, t)
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), t)
 	defer cancel()
 	return call(c)
 }

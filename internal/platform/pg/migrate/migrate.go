@@ -159,8 +159,8 @@ func Run(ctx context.Context, conn *pgx.Conn, store string, fsys fs.FS) ([]strin
 	return done, nil
 }
 
-// applyPatiently applies f, starting again when it could not get a lock in
-// time. The last refusal names the sessions that hold the lock.
+// applyPatiently applies f, starting again when it could not get its locks. The
+// last refusal names the sessions in its way.
 func applyPatiently(ctx context.Context, conn *pgx.Conn, f file) error {
 	for _, wait := range retryAfter {
 		if err := apply(ctx, conn, f); !lockRefused(err) {
@@ -180,10 +180,13 @@ func applyPatiently(ctx context.Context, conn *pgx.Conn, f file) error {
 	return err
 }
 
-// lockRefused reports lock_not_available: lock_timeout passed.
+// lockRefused reports that lock_timeout passed, or that PostgreSQL chose this
+// migration to end a deadlock: a file that alters two tables can meet a
+// transaction that takes them in the other order.
 func lockRefused(err error) bool {
+	const lockNotAvailable, deadlockDetected = "55P03", "40P01"
 	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "55P03"
+	return errors.As(err, &pe) && (pe.Code == lockNotAvailable || pe.Code == deadlockDetected)
 }
 
 // watchHolders asks, from a second connection, which sessions block conn: once

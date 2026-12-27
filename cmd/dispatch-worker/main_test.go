@@ -158,12 +158,12 @@ func TestAStalledLoopEndsTheTerm(t *testing.T) {
 		if body := scrape(reg); !hasSample(body, "sauti_dispatch_leader 0") || !hasSample(body, "sauti_dispatch_stalls_total 1") {
 			t.Fatalf("after the stall:\n%s", body)
 		}
-		if g.canTakeOver() == nil {
+		if g.canTakeOver() == nil || !hasSample(scrape(reg), "sauti_dispatch_loop_stuck 1") {
 			t.Fatal("ready to take over with the stuck loop still running")
 		}
 		close(stuck)
 		<-stalled.Ended()
-		if err := g.canTakeOver(); err != nil {
+		if err := g.canTakeOver(); err != nil || !hasSample(scrape(reg), "sauti_dispatch_loop_stuck 0") {
 			t.Fatalf("after the loop has returned: %v", err)
 		}
 	})

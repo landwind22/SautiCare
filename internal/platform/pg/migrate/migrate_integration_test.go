@@ -283,3 +283,38 @@ func TestMigrationsRunUnderTheirLimits(t *testing.T) {
 		t.Fatalf("limits %q, want %q", got, want)
 	}
 }
+
+// A file that alters two tables meets a transaction that takes them in the
+// other order. PostgreSQL ends one of the two after a second, and if that is
+// the migration, it is run again.
+func TestMigrationSurvivesADeadlock(t *testing.T) {
+	dsn := pgtest.EmptyDB(t)
+	c, other, ctx := conn(t, dsn), conn(t, dsn), pgtest.Context(t)
+	if _, err := migrate.Run(ctx, c, "test", fstest.MapFS{"migrations/0001_a.sql": {Data: []byte("CREATE TABLE a (v int); CREATE TABLE b (v int);")}}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := other.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The service never gives way, so the migration is the one that is ended.
+	if _, err := tx.Exec(ctx, "SET LOCAL deadlock_timeout = '1min'; INSERT INTO b VALUES (1)"); err != nil {
+		t.Skip("this role may not set deadlock_timeout: ", err)
+	}
+	service := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond) // the migration holds a and waits for b
+		_, err := tx.Exec(ctx, "INSERT INTO a VALUES (1)")
+		service <- errors.Join(err, tx.Commit(ctx))
+	}()
+	applied, err := migrate.Run(ctx, c, "test", fstest.MapFS{
+		"migrations/0001_a.sql": {Data: []byte("CREATE TABLE a (v int); CREATE TABLE b (v int);")},
+		"migrations/0002_b.sql": {Data: []byte("ALTER TABLE a ADD COLUMN w int; ALTER TABLE b ADD COLUMN w int;")},
+	})
+	if err != nil || len(applied) != 1 {
+		t.Fatalf("applied %v, err %v; want the file applied after the deadlock", applied, err)
+	}
+	if err := <-service; err != nil {
+		t.Fatalf("the service's transaction: %v", err)
+	}
+}

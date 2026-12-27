@@ -6,8 +6,21 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os/signal"
+	"syscall"
 	"time"
 )
+
+// Signals returns a context that ends at SIGINT or SIGTERM, or at stop. A
+// process calls release last. Until then another signal does nothing: whoever
+// repeats a stop because it seems slow, or presses Ctrl-C where a script passes
+// it on as well, must not end the process while it hands its calls to a person.
+// Await limits how long a stop takes, and SIGKILL still ends it at once.
+func Signals() (ctx context.Context, stop, release context.CancelFunc) {
+	signalled, uncatch := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop = context.WithCancel(signalled)
+	return ctx, stop, func() { stop(); uncatch() }
+}
 
 // How long Await waits for the loops, and Close for the pool. A leader needs at
 // most 5 s to release its lock (pg.RunAsLeader) once its work has stopped.
