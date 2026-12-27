@@ -473,20 +473,10 @@ func (a *AlertCalls) end(ch string, st *alertCall) {
 	a.arm(ch, st, hangupRetry)
 }
 
-// whereToGo speaks the incident number, then the ward and the landmark when
-// the gazetteer in force has them (a free-text landmark is never spoken): the
-// alert channel repeats the location after an accept (Build Prompt §10.4).
+// whereToGo speaks the incident number, then the place: the alert channel
+// repeats the location after an accept (Build Prompt §10.4).
 func (a *AlertCalls) whereToGo(f dispatch.MessageFacts) []string {
-	out := digits(f.Reference)
-	if _, ok := a.c.Gazetteer.Ward(f.Ward); ok {
-		out = append(out, a.sound("ward-"+f.Ward))
-	}
-	for _, l := range a.c.Gazetteer.Landmarks {
-		if l.ID == f.Landmark {
-			out = append(out, a.sound("landmark-"+l.ID))
-		}
-	}
-	return out
+	return append(spokenNumber(f.Reference.Spoken()), spokenPlace(a.c.Language, a.c.Gazetteer, f)...)
 }
 
 // play plays a menu. One that cannot start sends no end event to arm the
@@ -512,16 +502,8 @@ func (a *AlertCalls) sound(name string) string { return "sauti/" + a.c.Language 
 // alertSounds speaks the alert: the incident number digit by digit, its
 // colour and category, then the keys.
 func (a *AlertCalls) alertSounds(al dispatch.ResponderAlert) []string {
-	out := []string{a.sound("alert-intro")}
-	for _, r := range al.Facts.Reference.Spoken() {
-		if r >= '0' && r <= '9' {
-			out = append(out, "sauti/digits/"+string(r))
-		}
-	}
-	out = append(out, a.sound("alert-colour-"+string(al.Facts.Severity)))
-	if al.Facts.Category != "" {
-		out = append(out, a.sound("alert-category-"+al.Facts.Category))
-	}
+	out := append([]string{a.sound("alert-intro")}, spokenNumber(al.Facts.Reference.Spoken())...)
+	out = append(out, spokenCondition(a.c.Language, al.Facts)...)
 	return append(out, a.sound("alert-options"))
 }
 

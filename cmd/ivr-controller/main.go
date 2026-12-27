@@ -279,7 +279,7 @@ func run(log *slog.Logger) error {
 				log.Warn("SAUTI_COORDINATOR_BACKUP_DIAL is not set: an unanswered escalation rings only the coordinator line")
 			}
 			if out.Coordinator, err = ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
-				CallerID: callerID, Lines: lines, Log: log, NoInput: noInput,
+				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: lines, Log: log, NoInput: noInput,
 				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}); err != nil {
 				return err
 			}

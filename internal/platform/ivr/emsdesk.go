@@ -316,17 +316,9 @@ func (d *DeskCalls) HangUpAll(ctx context.Context) {
 // typed is never spoken.
 func (d *DeskCalls) sounds(f dispatch.MessageFacts) []string {
 	b := base(d.c.Language)
-	out := append([]string{b + "ems-desk-intro"}, digits(f.Reference)...)
-	out = append(out, b+"alert-colour-"+string(f.Severity))
-	if f.Category != "" {
-		out = append(out, b+"alert-category-"+f.Category)
-	}
-	if _, ok := d.c.Gazetteer.Ward(f.Ward); ok {
-		out = append(out, b+"ward-"+f.Ward)
-	}
-	if l, ok := d.c.Gazetteer.Landmark(f.Landmark); ok {
-		out = append(out, b+"landmark-"+l.ID)
-	}
+	out := append([]string{b + "ems-desk-intro"}, spokenNumber(f.Reference.Spoken())...)
+	out = append(out, spokenCondition(d.c.Language, f)...)
+	out = append(out, spokenPlace(d.c.Language, d.c.Gazetteer, f)...)
 	return append(out, b+"ems-desk-options")
 }
 

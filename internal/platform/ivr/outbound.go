@@ -154,7 +154,7 @@ type ForwardCallsConfig struct {
 	Store     ForwardStore
 	Dial      string // endpoint template with {number}
 	CallerID  string
-	Gazetteer location.File // facilities' public numbers
+	Gazetteer location.File // facilities' public numbers; the places the call says
 	Ring      time.Duration
 	Language  string
 	Log       *slog.Logger
@@ -296,12 +296,10 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 }
 
 func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
-	b := "sauti/" + f.c.Language + "/"
-	out := append([]string{b + "forward-intro"}, digits(facts.Reference)...)
-	out = append(out, b+"alert-colour-"+string(facts.Severity))
-	if facts.Category != "" {
-		out = append(out, b+"alert-category-"+facts.Category)
-	}
+	b := base(f.c.Language)
+	out := append([]string{b + "forward-intro"}, spokenNumber(facts.Reference.Spoken())...)
+	out = append(out, spokenCondition(f.c.Language, facts)...)
+	out = append(out, spokenPlace(f.c.Language, f.c.Gazetteer, facts)...)
 	return append(out, b+"forward-options")
 }
 
@@ -309,6 +307,7 @@ func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
 type CoordinatorStore interface {
 	ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, limit int) ([]dispatch.CoordinatorCall, error)
 	AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error
+	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
 // CoordinatorARI is what coordinator calls need from Asterisk: alert calls'
@@ -325,6 +324,7 @@ type CoordinatorCallsConfig struct {
 	Store     CoordinatorStore
 	Endpoint  string // the coordinator line (SAUTI_COORDINATOR_DIAL; a placeholder until P0)
 	CallerID  string
+	Gazetteer location.File // the places the call says
 	Retry     time.Duration // ring again until acknowledged (default 2 min)
 	Ring      time.Duration
 	Lines     int              // calls the coordinator line takes at once (SAUTI_COORDINATOR_LINES; default 1)
@@ -590,7 +590,7 @@ func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
 	}
 	pairs, reference := pairsOf(e.Args[3]), incident.Reference(e.Args[4])
 	k.live.start(ctx, e.ChannelID, &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
-		menu:         func(context.Context) []string { return k.sounds(reference, pairs) },
+		menu:         k.menu(inc, reference, pairs),
 		acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
 		acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }})
 }
@@ -669,9 +669,35 @@ func (k *CoordinatorCalls) hangUpLeg(ctx context.Context, ch string) bool {
 	return true
 }
 
-func (k *CoordinatorCalls) sounds(reference incident.Reference, pairs []pair) []string {
+// factsWait bounds how long a coordinator who has picked up waits for the
+// incident to be read (ADR-0029 rule 7: a sound within 1-2 s).
+const factsWait = time.Second
+
+// menu is what an answered call says, asked for at every hearing. A store that
+// does not answer in time never holds the call back: the reference and the
+// reasons are said without the facts, and the next hearing asks for them again.
+func (k *CoordinatorCalls) menu(inc uuid.UUID, reference incident.Reference, pairs []pair) func(context.Context) []string {
+	var facts dispatch.MessageFacts
+	var known bool
+	return func(ctx context.Context) []string {
+		if !known {
+			f, err := bounded(ctx, factsWait, func(c context.Context) (dispatch.MessageFacts, error) { return k.c.Store.MessageFacts(c, inc) })
+			if err != nil {
+				k.c.Log.Error("a coordinator call says no severity or place", "incident", inc, "err", err)
+			} else {
+				facts, known = f, true
+			}
+		}
+		return k.sounds(reference, facts, pairs)
+	}
+}
+
+// sounds say which incident, how severe and where, then every reason.
+func (k *CoordinatorCalls) sounds(reference incident.Reference, facts dispatch.MessageFacts, pairs []pair) []string {
 	b := base(k.c.Language)
-	out := append([]string{b + "escalation-intro"}, digits(reference)...)
+	out := append([]string{b + "escalation-intro"}, spokenNumber(reference.Spoken())...)
+	out = append(out, spokenCondition(k.c.Language, facts)...)
+	out = append(out, spokenPlace(k.c.Language, k.c.Gazetteer, facts)...)
 	for _, p := range pairs {
 		out = append(out, escalationReasonSound(k.c.Language, p.reason))
 		if p.role != "" {
@@ -757,16 +783,6 @@ func escalationReasonSound(lang, reason string) string {
 		reason = "other"
 	}
 	return "sauti/" + lang + "/escalation-reason-" + reason
-}
-
-func digits(ref incident.Reference) []string {
-	var out []string
-	for _, r := range ref.Spoken() {
-		if r >= '0' && r <= '9' {
-			out = append(out, "sauti/digits/"+string(r))
-		}
-	}
-	return out
 }
 
 // OutboundSounds lists the recordings forwarding and coordinator calls play,

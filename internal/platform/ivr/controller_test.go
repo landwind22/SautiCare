@@ -1189,3 +1189,19 @@ func TestTheFlushWaitsForOrphansBeingDiscovered(t *testing.T) {
 		t.Fatalf("lost %d, escalations attempted %v: want each reported once and none started after the flush", n, s.handedOver())
 	}
 }
+
+// F-39: a caller who writes the reference down hears a pause at each group of
+// digits. The pause is Asterisk's own sound, so the catalogue does not list it.
+func TestTheClosingMessageSaysTheReferenceInGroups(t *testing.T) {
+	for kind, want := range map[intake.Kind][]string{
+		intake.KindComplete:  slices.Concat([]string{"sauti/lg/complete"}, spokenRef, []string{"sauti/lg/first_aid-trauma"}),
+		intake.KindSuspended: slices.Concat([]string{"sauti/lg/suspended"}, spokenRef),
+	} {
+		if got := Sounds(intake.Prompt{Kind: kind, Lang: "lg", End: true, Key: "trauma", Reference: "123 456 7894"}); !slices.Equal(got, want) {
+			t.Errorf("%s says %v\nwant %v", kind, got, want)
+		}
+	}
+	if slices.Contains(requiredSounds(t), groupPause) {
+		t.Error("the catalogue asks for a recording of silence")
+	}
+}
