@@ -67,6 +67,16 @@ func TestDispatchSuspendStatusResume(t *testing.T) {
 		t.Fatalf("status as JSON: %+v %v", got, err)
 	}
 	run("dispatch", "resume", "--dsn", console, "--reason", "reviewed", "--staff", staff, "--yes")
+	// F-50: a colleague suspends while this one is still typing the word.
+	operator = func() io.Reader {
+		run(suspend("colleague_was_first", "--yes")...)
+		return strings.NewReader("suspend\n")
+	}
+	if s := run(suspend("typed_too_late")...); strings.Contains(s, "is now suspended") || !strings.Contains(s, "already suspended since") ||
+		!strings.Contains(s, "colleague_was_first") {
+		t.Fatalf("suspend, second to a colleague: %s", s)
+	}
+	run("dispatch", "resume", "--dsn", console, "--reason", "reviewed", "--staff", staff, "--yes")
 	if s := run("dispatch", "status", "--dsn", ro); !strings.Contains(s, "dispatch: active") || !strings.Contains(s, "resumed reviewed") {
 		t.Fatalf("status after resume: %s", s)
 	}
