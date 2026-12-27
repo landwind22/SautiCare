@@ -67,6 +67,9 @@ func (o Outbound) Adopt(ctx context.Context) error {
 		return nil
 	}
 	chans, err := bounded(ctx, hangupTimeout, lister.ListChannels)
+	if o.Coordinator != nil {
+		o.Coordinator.looked(err == nil)
+	}
 	if err != nil {
 		o.Log.Error("answered calls not looked for; trying again", "err", err)
 		return err
@@ -101,11 +104,12 @@ func (o Outbound) Forget() {
 }
 
 // firstPlay is the number of the prompt before a call's first. A call that was
-// found may still play a prompt of the last leader's: the numbers must differ,
-// or the end of the one would be taken for the end of the other.
+// found may still play a prompt of the leader before, perhaps this process: the
+// numbers must differ, or the end of the one would be taken for the end of the
+// other.
 func firstPlay(e Event) int {
 	if e.Found {
-		return int(time.Now().Unix())
+		return int(time.Now().UnixNano())
 	}
 	return 0
 }
@@ -381,21 +385,35 @@ func (f *ForwardCalls) Handle(ctx context.Context, e Event) {
 		_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
 		return
 	}
-	facts, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) { return f.c.Store.MessageFacts(c, inc) })
-	if err != nil {
-		f.c.Log.Error("answered forwarding call without its incident", "incident", inc, "err", err)
-		if !termEnded(ctx) {
-			_ = hangupFresh(ctx, f.c.ARI, e.ChannelID)
-		}
-		return
-	}
 	facility := e.Args[2]
-	f.live.start(ctx, e, &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
-		menu: func(context.Context) []string { return f.sounds(facts) },
-		acknowledge: func(c context.Context) error {
-			_, err := f.c.Store.AcknowledgeForward(c, inc, facility)
-			return err
-		}})
+	f.live.start(ctx, e, func() *menuCall {
+		facts, ok := factsOrEnd(ctx, f.c.ARI, f.c.Store, f.c.Log, f.c.OpTimeout, e.ChannelID, inc)
+		if !ok {
+			return nil
+		}
+		return &menuCall{incident: inc, closing: base(f.c.Language) + "forward-acknowledged",
+			menu: func(context.Context) []string { return f.sounds(facts) },
+			acknowledge: func(c context.Context) error {
+				_, err := f.c.Store.AcknowledgeForward(c, inc, facility)
+				return err
+			}}
+	})
+}
+
+// factsOrEnd reads what an answered call is about. Without it the call can say
+// nothing, so it is hung up rather than left silent, unless the term has ended:
+// the next leader serves it then (Adopt).
+func factsOrEnd(ctx context.Context, a AlertARI, store interface {
+	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
+}, log *slog.Logger, d time.Duration, ch string, inc uuid.UUID) (dispatch.MessageFacts, bool) {
+	facts, err := bounded(ctx, d, func(c context.Context) (dispatch.MessageFacts, error) { return store.MessageFacts(c, inc) })
+	if err != nil {
+		log.Error("answered call without its incident", "incident", inc, "err", err)
+		if !termEnded(ctx) {
+			_ = hangupFresh(ctx, a, ch)
+		}
+	}
+	return facts, err == nil
 }
 
 func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
@@ -410,6 +428,9 @@ func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
 type CoordinatorStore interface {
 	ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, limit int) ([]dispatch.CoordinatorCall, error)
 	AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error
+	// EscalationAcknowledged reports whether a coordinator has acknowledged the
+	// incident's escalations up to seq.
+	EscalationAcknowledged(ctx context.Context, incidentID uuid.UUID, seq int64) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
@@ -465,6 +486,25 @@ type CoordinatorCalls struct {
 	// shortcut: rounds never acknowledged stay until the process restarts
 	// (at most maxRounds per incident); prune by age if tier 2 rings often.
 	rounds map[uuid.UUID][]*tierRound
+	// unknown is since when Asterisk has not said which calls it holds (zero: it
+	// has). One that an earlier leader placed may be on the line.
+	unknown time.Time
+}
+
+// lineUnknownFor is how long a line that may be in use is not rung. After that
+// it is: a coordinator who is rung during a call hears of the emergency, and one
+// who is not rung does not.
+const lineUnknownFor = 15 * time.Second
+
+// looked records whether Asterisk said which calls it holds (Outbound.Adopt).
+func (k *CoordinatorCalls) looked(ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ok {
+		k.unknown = time.Time{}
+	} else if k.unknown.IsZero() {
+		k.unknown = k.c.Now()
+	}
 }
 
 // NewCoordinatorCalls validates the wiring.
@@ -506,8 +546,9 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 		}
 	}
 	free := k.c.Lines - len(k.busy)
+	unknown := !k.unknown.IsZero() && now.Sub(k.unknown) < lineUnknownFor
 	k.mu.Unlock()
-	if free <= 0 {
+	if free <= 0 || unknown {
 		return 0, nil
 	}
 	due, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) ([]dispatch.CoordinatorCall, error) {
@@ -691,14 +732,29 @@ func (k *CoordinatorCalls) Handle(ctx context.Context, e Event) {
 		k.busy[e.ChannelID] = time.Time{}
 		k.mu.Unlock()
 	}
-	if e.Found { // the round of its two tiers was the last leader's
-		k.addLeg(k.beginRound(inc, seq), e.ChannelID)
-	}
 	pairs, reference := pairsOf(e.Args[3]), incident.Reference(e.Args[4])
-	k.live.start(ctx, e, &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
-		menu:         k.menu(inc, reference, pairs),
-		acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
-		acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }})
+	k.live.start(ctx, e, func() *menuCall {
+		if e.Found { // the round of its two tiers was the last leader's
+			k.addLeg(k.beginRound(inc, seq), e.ChannelID)
+		}
+		return &menuCall{incident: inc, closing: base(k.c.Language) + "escalation-acknowledged",
+			done:         e.Found && k.known(ctx, inc, seq),
+			menu:         k.menu(inc, reference, pairs),
+			acknowledge:  func(c context.Context) error { return k.c.Store.AcknowledgeCoordinatorCall(c, inc, seq) },
+			acknowledged: func(c context.Context) { k.hangUpOtherLegs(c, inc, seq, e.ChannelID) }}
+	})
+}
+
+// known reports whether what a found call announces was acknowledged already:
+// on this call, whose leader ended before it said so, or on the other tier's.
+// Such a call says so and ends. If the store does not tell, the call begins
+// again.
+func (k *CoordinatorCalls) known(ctx context.Context, inc uuid.UUID, seq int64) bool {
+	acked, err := bounded(ctx, factsWait, func(c context.Context) (bool, error) { return k.c.Store.EscalationAcknowledged(c, inc, seq) })
+	if err != nil {
+		k.c.Log.Error("a coordinator call found again may be acknowledged already", "incident", inc, "err", err)
+	}
+	return acked && err == nil
 }
 
 // hangUpOtherLegs ends the other tier's call about an acknowledged incident.

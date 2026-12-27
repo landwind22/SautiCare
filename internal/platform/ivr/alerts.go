@@ -82,6 +82,7 @@ type AlertCallsConfig struct {
 }
 
 type alertCall struct {
+	attempt  uuid.UUID
 	alert    dispatch.AnsweredAlert
 	reasons  bool // the reason list is being heard
 	plays    int
@@ -100,10 +101,10 @@ type AlertCalls struct {
 	mu    sync.Mutex
 	calls map[string]*alertCall
 	run   sync.Mutex // serialises the calls' events and their no-input timers
-	// lead is the leader term's context of the latest event (under run): a
-	// timer neither starts nor acts once it is cancelled, and a timer's
-	// requests run on deadlines derived from it, so losing the lock aborts
-	// them. Between the lock's loss and the term's clean-up (Outbound.Forget) no
+	// lead is the context of the latest event (under run): the leader term's, or
+	// a key's, which outlives the term a little (Lanes). A timer neither starts
+	// nor acts once the term has ended, and its requests run on deadlines
+	// derived from lead, so losing the lock aborts them. Between the lock's loss and the term's clean-up (Outbound.Forget) no
 	// old timer plays or closes a call the next leader may serve, except a
 	// request Asterisk had already received: cancellation cannot retract it.
 	lead context.Context
@@ -247,7 +248,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		if e.Found {
 			a.c.Log.Warn("alert call found with nobody serving it; it begins again", "alert", alert.AlertID)
 		}
-		st := &alertCall{alert: alert, plays: firstPlay(e)}
+		st := &alertCall{attempt: attempt, alert: alert, plays: firstPlay(e)}
 		a.mu.Lock()
 		a.calls[e.ChannelID] = st
 		a.mu.Unlock()
@@ -325,7 +326,7 @@ func (a *AlertCalls) forget() {
 func (a *AlertCalls) arm(ch string, st *alertCall, after time.Duration) {
 	a.disarm(st)
 	lead, gen := a.lead, st.timerGen
-	if lead.Err() != nil {
+	if termEnded(lead) {
 		return
 	}
 	st.timer = time.AfterFunc(after, func() { a.noInput(lead, ch, st, gen) })
@@ -348,7 +349,7 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	a.mu.Lock()
 	live := a.calls[ch] == st
 	a.mu.Unlock()
-	if !live || st.timerGen != gen || lead.Err() != nil {
+	if !live || st.timerGen != gen || termEnded(lead) {
 		return
 	}
 	if st.done { // the closing prompt's end was never reported, or its hang-up was refused
@@ -413,17 +414,25 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 		a.menuAgain(ch, st)
 		return
 	}
-	if out == dispatch.OutcomeAccepted { // accepted by code while the call was open
-		a.finish(ch, st, a.resultSounds(st.alert, dispatch.Accepted)...)
-		return
+	if out != dispatch.OutcomeDeclined {
+		// The alert had its answer before this key. The call says what is true
+		// now: they accepted by code and are assigned, or the incident is over.
+		// A lapsed alert whose role is still open has no answer yet, and the
+		// responder hears theirs: someone is still being looked for.
+		now, err := bounded(a.lead, a.c.OpTimeout, func(c context.Context) (dispatch.AnsweredAlert, error) {
+			return a.c.Store.VoiceAttemptAnswered(c, st.attempt)
+		})
+		if err != nil {
+			a.c.Log.Error("alert not read again after a decline", "alert", st.alert.AlertID, "err", err)
+			a.menuAgain(ch, st)
+			return
+		}
+		if now.Settled != "" {
+			a.finish(ch, st, a.resultSounds(now, now.Settled)...)
+			return
+		}
 	}
-	name := "alert-declined"
-	// A lapsed alert already counts as no response. The responder still hears
-	// their answer, not "no longer needed": someone is still being looked for.
-	if out != dispatch.OutcomeDeclined && out != dispatch.OutcomeNoResponse {
-		name = "alert-no-longer-needed"
-	}
-	a.finish(ch, st, a.sound(name))
+	a.finish(ch, st, a.sound("alert-declined"))
 }
 
 // menuAgain replays the alert after an answer the store refused: the key
@@ -456,7 +465,7 @@ func (a *AlertCalls) finish(ch string, st *alertCall, sounds ...string) {
 func (a *AlertCalls) end(ch string, st *alertCall) {
 	st.done = true
 	a.disarm(st)
-	if a.lead.Err() != nil {
+	if termEnded(a.lead) {
 		return
 	}
 	hctx, cancel := context.WithTimeout(a.lead, hangupTimeout) // its own deadline: the caller's may be used up

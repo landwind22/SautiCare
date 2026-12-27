@@ -133,6 +133,12 @@ SELECT d.reason::text AS reason, d.role::text AS role FROM (
      ORDER BY e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''), e.seq) d
 ORDER BY d.seq;
 
+-- name: EscalationAcknowledged :many
+-- Whether a coordinator has acknowledged the incident's escalations up to seq
+-- (op_ivr): a call that a new leader finds may announce one of those.
+SELECT (c.acked_seq >= sqlc.arg(seq)::bigint)::boolean AS acknowledged
+  FROM op.coordinator_calls c WHERE c.incident_id = sqlc.arg(id)::uuid;
+
 -- name: ListOpenEscalations :many
 -- sautictl escalations (op_readonly; F-08): every open incident with an
 -- escalation no coordinator has acknowledged — each distinct (reason, role)

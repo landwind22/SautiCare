@@ -157,6 +157,7 @@ type OpCoordinatorCall struct {
 	Calls          int32
 	LastCallAt     pgtype.Timestamptz
 	AcknowledgedAt pgtype.Timestamptz
+	RungSeq        *int64
 }
 
 type OpDispatchControl struct {

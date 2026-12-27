@@ -214,6 +214,13 @@ func (s *Store) MostReportsFromOneNumber(ctx context.Context, within time.Durati
 	return int(n), nil
 }
 
+// EscalationAcknowledged reports whether a coordinator has acknowledged the
+// incident's escalations up to seq (op_ivr).
+func (s *Store) EscalationAcknowledged(ctx context.Context, incidentID uuid.UUID, seq int64) (bool, error) {
+	a, err := s.q.EscalationAcknowledged(ctx, opdb.EscalationAcknowledgedParams{ID: pgID(incidentID), Seq: seq})
+	return len(a) == 1 && a[0], mapErr(err)
+}
+
 // AcknowledgeCoordinatorCall records a coordinator's acknowledgement of the
 // incident's escalations up to seq.
 func (s *Store) AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error {

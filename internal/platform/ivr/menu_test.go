@@ -15,7 +15,8 @@ import (
 )
 
 // menuRig is an answered call of one kind that says a menu: 1 acknowledges,
-// 3 repeats. Forwarding and coordinator calls follow the same rules (ADR-0069).
+// 3 repeats. Forwarding, coordinator and 912 desk calls follow the same rules
+// (ADR-0069).
 type menuRig struct {
 	ch     string
 	calls  interface{ Handle(context.Context, Event) }
@@ -55,6 +56,27 @@ func menuRigs(t *testing.T, f func(t *testing.T, r menuRig)) {
 				closed: "sauti/en/escalation-acknowledged"})
 		})
 	})
+	t.Run("912 desk", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d, a, st := desk(t, gazetteer(t))
+			d.live.limit = DefaultNoInput // as the others
+			d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "desk-1", Args: []string{"ems-desk", st.id.String()}})
+			f(t, menuRig{ch: "desk-1", calls: d, ari: &a.alertARI, acked: func() int { return st.count(incident.FlagDeskSeen) },
+				refuse: func(err error) { st.broke = err }, closed: "sauti/en/ems-desk-confirmed"})
+		})
+	})
+}
+
+// live is the running calls of a rig.
+func (r menuRig) live() *menuCalls {
+	switch c := r.calls.(type) {
+	case *ForwardCalls:
+		return c.live
+	case *CoordinatorCalls:
+		return c.live
+	default:
+		return r.calls.(*DeskCalls).live
+	}
 }
 
 func (r menuRig) press(t *testing.T, digit string) {
@@ -235,6 +257,22 @@ func TestARefusedHangUpOfASilentCallIsTriedAgain(t *testing.T) {
 	})
 }
 
+// The term ends while a key waits, and the key still counts. What it brings about
+// is the next leader's from then on: no timer of this process says a word more or
+// hangs up, also in the seconds in which such keys are still taken.
+func TestAKeyAfterTheTermArmsNoTimer(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		term, end := context.WithCancel(t.Context())
+		end()
+		grace := context.WithValue(context.WithoutCancel(term), termKey{}, term) // as Lanes gives it to a key
+		r.calls.Handle(grace, Event{Type: EventDTMF, ChannelID: r.ch, Digit: "3"})
+		after(time.Hour)
+		if n := len(r.ari.played()); n != 2 || r.ari.hangups(r.ch) != 0 {
+			t.Fatalf("plays %d hangups %d, want the key's answer and nothing after it", n, r.ari.hangups(r.ch))
+		}
+	})
+}
+
 // A process that no longer leads leaves its calls to the next leader: it says
 // nothing more, and does not hang up on a person whom that leader serves.
 func TestAnOldLeaderLeavesItsCallsToTheNext(t *testing.T) {
@@ -350,8 +388,7 @@ func TestACallAboutAnIncidentThatIsOverStaysSilentUntilItEnds(t *testing.T) {
 // A timer that fired while a key was being handled finds that its turn is over.
 func TestAStaleTimerSaysNothing(t *testing.T) {
 	menuRigs(t, func(t *testing.T, r menuRig) {
-		m := map[string]func() *menuCalls{"fwd-1": func() *menuCalls { return r.calls.(*ForwardCalls).live },
-			"out-1": func() *menuCalls { return r.calls.(*CoordinatorCalls).live }}[r.ch]()
+		m := r.live()
 		st := m.call(r.ch)
 		r.press(t, "3")
 		m.silent(t.Context(), r.ch, st, st.timerGen-1)
