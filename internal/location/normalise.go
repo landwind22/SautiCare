@@ -31,7 +31,7 @@ func Normalise(s string) string {
 		default:
 			out = fold[r]
 		}
-		if (r == '\'' || r == '’') && !space && strings.HasSuffix(b.String(), "ng") {
+		if (r == '\'' || r == '’' || r == '‘') && !space && strings.HasSuffix(b.String(), "ng") {
 			continue
 		}
 		if out == "" {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -262,6 +263,100 @@ func TestAnAnswerAtTheEndOfTheTermIsLeftToTheNextLeader(t *testing.T) {
 	}
 }
 
+// The term ends while the answered party is being joined to the caller, so the
+// request is cut off. That is no fault of the call: the next leader may have
+// both of them already.
+func TestAJoinCutOffByTheEndOfTheTermHangsNobodyUp(t *testing.T) {
+	resp := uuid.NewV7()
+	b, a, _ := bridgeRig(t, &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+		byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}, 30*time.Second)
+	dialIn(b, "in-1", responderNum)
+	term, end := context.WithCancel(t.Context())
+	a.onAdd = func(string) { end() }
+	b.Handle(term, Event{Type: EventStasisStart, ChannelID: "leg-1", Args: a.args[0]})
+	if len(a.hungUp)+len(a.continued)+len(a.destroyed) != 0 {
+		t.Fatalf("hung up %v, handed over %v, destroyed %v", a.hungUp, a.continued, a.destroyed)
+	}
+}
+
+// A timer may win the lock at the end of the term, before Forget stops it. Each
+// kind of wait then leaves the call to the next leader.
+func TestATimerAfterTheTermTouchesNoCall(t *testing.T) {
+	resp := uuid.NewV7()
+	one := []dispatch.BridgeTarget{target("1234567894", responder.RoleVHT)}
+	two := append([]dispatch.BridgeTarget{target("1234567895", responder.RoleVHT)}, one...)
+	for name, tc := range map[string]struct {
+		targets []dispatch.BridgeTarget
+		before  func(context.Context, *Bridge, *bridgeARI)
+	}{
+		"the other phone rings": {targets: one},
+		"a choice is awaited":   {targets: two},
+		"a hand-over is tried again": {targets: two, before: func(term context.Context, b *Bridge, a *bridgeARI) {
+			a.down = true
+			for range 4 * choiceTries {
+				b.Handle(term, Event{Type: EventDTMF, ChannelID: "in-1", Digit: "0"})
+			}
+		}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			b, a, _ := bridgeRig(t, &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+				byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: tc.targets}}, 30*time.Second)
+			term, end := context.WithCancel(t.Context())
+			b.Handle(term, Event{Type: EventStasisStart, ChannelID: "in-1", CallerNumber: responderNum, Args: []string{"bridge"}})
+			if tc.before != nil {
+				tc.before(term, b, a)
+			}
+			end()
+			a.mu.Lock()
+			a.down = false
+			plays, stops := len(a.plays["in-1"]), len(a.stopped)
+			a.mu.Unlock()
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if len(a.hungUp)+len(a.continued)+len(a.destroyed) != 0 || len(a.plays["in-1"]) != plays || len(a.stopped) != stops {
+				t.Errorf("%s: hung up %v, handed over %v, destroyed %v, %d prompts more", name, a.hungUp, a.continued, a.destroyed, len(a.plays["in-1"])-plays)
+			}
+		})
+	}
+}
+
+// Asterisk takes its time to stop a tone. The other calls go on meanwhile.
+func TestASlowToneHoldsUpNoOtherCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, a, _ := bridgeRig(t, &bridgeStore{}, 30*time.Second)
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}, {ID: "leg-1", App: "sauti-alerts", Args: []string{"bridge-leg"}, Up: true}}
+		a.bridged = map[string][]string{bridgePrefix + uuid.NewV7().String(): {"in-1", "leg-1"}}
+		a.tones["in-1"], a.failStops = ringing("in-1"), 1
+		if err := b.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		gate := make(chan struct{})
+		a.mu.Lock()
+		a.stopGate = gate
+		a.mu.Unlock()
+		time.Sleep(readoptAfter + time.Second)
+		synctest.Wait()
+		if !b.mu.TryLock() { // a second event would wait here
+			close(gate)
+			t.Fatal("the bridge waits for the tone")
+		}
+		b.mu.Unlock()
+		dialIn(b, "in-2", callerNum)
+		if a.heard("in-2", "sauti/en/bridge-no-assignment") != 1 {
+			t.Fatal("the second call is not served")
+		}
+		close(gate)
+		synctest.Wait()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tones["in-1"] != "" {
+			t.Fatal("the tone plays on")
+		}
+	})
+}
+
 // A call that this process serves is its own: a reconnection does not take it
 // away from the caller who is choosing.
 func TestAReconnectionLeavesTheCallsBeingServed(t *testing.T) {
@@ -437,20 +532,51 @@ func TestAChannelThatEndsDuringTheAdoptionIsNotThere(t *testing.T) {
 // The log takes no "connected" end without an answer, which the last leader may
 // not have recorded, or the database not have taken.
 func TestTheAnswerIsLoggedBeforeTheEnd(t *testing.T) {
-	for _, failures := range []int{0, 1} {
-		st := &bridgeStore{failAnswers: failures}
-		b, a, _ := bridgeRig(t, st, 30*time.Second)
-		id := uuid.NewV7()
+	for _, failures := range []int{0, 1, 2, 60} {
+		synctest.Test(t, func(t *testing.T) {
+			st := &bridgeStore{failAnswers: failures}
+			b, a, _ := bridgeRig(t, st, 30*time.Second)
+			id := uuid.NewV7()
+			bridge := bridgePrefix + id.String()
+			a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
+			a.bridged = map[string][]string{bridge: {"in-1", "leg-1"}}
+			if err := b.Adopt(t.Context()); err != nil || st.answered != max(1-failures, 0) {
+				t.Fatalf("%d answers logged at the adoption (%v)", st.answered, err)
+			}
+			b.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "leg-1"})
+			// The log may have to wait for the database. The people do not.
+			if !a.wasHungUp("in-1") || !slices.Equal(a.destroyed, []string{bridge}) {
+				t.Fatalf("after %d failures: hung up %v, destroyed %v", failures, a.hungUp, a.destroyed)
+			}
+			time.Sleep(time.Duration(failures) * readoptAfter)
+			synctest.Wait()
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if st.answered != 1 || st.finished[id] != dispatch.BridgeConnected {
+				t.Fatalf("after %d failures: %d answers, ended %q", failures, st.answered, st.finished[id])
+			}
+		})
+	}
+}
+
+// A database that never takes the end of a call is not asked for ever, and what
+// is lost is in the process's log.
+func TestAnEndThatIsNeverLoggedIsReportedLost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &bridgeStore{failAnswers: 1 << 20}
+		b, a, logs := bridgeRig(t, st, 30*time.Second)
 		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Args: []string{"bridge"}, Up: true}}
-		a.bridged = map[string][]string{bridgePrefix + id.String(): {"in-1", "leg-1"}}
-		if err := b.Adopt(t.Context()); err != nil || st.answered != 1-failures {
-			t.Fatalf("%d answers logged at the adoption (%v)", st.answered, err)
+		a.bridged = map[string][]string{bridgePrefix + uuid.NewV7().String(): {"in-1", "leg-1"}}
+		if err := b.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 		b.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "leg-1"})
-		if st.answered != 1 || st.finished[id] != dispatch.BridgeConnected {
-			t.Fatalf("after %d failures: %d answers, ended %q", failures, st.answered, st.finished[id])
+		time.Sleep(finishFor + time.Minute)
+		synctest.Wait()
+		if n := strings.Count(logs.String(), "bridge call end lost"); n != 1 {
+			t.Fatalf("reported lost %d times", n)
 		}
-	}
+	})
 }
 
 // The other party answers while nobody listens to the events. They hear

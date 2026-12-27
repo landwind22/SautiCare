@@ -33,15 +33,16 @@ func (d FrontDoor) write(b *Bundle) error {
 		return fmt.Errorf("config: front-door.yaml: free_number %q must be a phone number", d.FreeNumber)
 	}
 	var problems []string
-	typed := func(where, lang, text string) {
+	tokens := strings.NewReplacer("{code}", d.USSDCode, "{number}", d.FreeNumber)
+	filled := func(where, lang, text string) string {
 		if typedCode.MatchString(text) || typedNumber.MatchString(text) {
 			problems = append(problems, fmt.Sprintf("%s/%s: a code or a number is written into the text: use {code} or {number}", where, lang))
 		}
+		return tokens.Replace(text)
 	}
 	fill := func(where string, t map[string]string) {
 		for lang, text := range t {
-			typed(where, lang, text)
-			t[lang] = strings.NewReplacer("{code}", d.USSDCode, "{number}", d.FreeNumber).Replace(text)
+			t[lang] = filled(where, lang, text)
 		}
 	}
 	fill("gated/screens.yaml: internal_error", b.Screens.InternalError)
@@ -51,17 +52,10 @@ func (d FrontDoor) write(b *Bundle) error {
 	for name, t := range b.Responder.Menu {
 		fill("gated/responder.yaml: menu."+name, t)
 	}
-	// The questions name neither, so there is nothing to fill in.
-	for _, x := range b.Tool1.Texts() {
-		typed("gated/tool1.yaml: "+x[0], x[1], x[2])
-	}
-	for lang, text := range b.Tool2.Prompt {
-		typed("gated/tool2.yaml: prompt", lang, text)
-	}
+	b.Tool1.each(func(name, lang, text string) string { return filled("gated/tool1.yaml: "+name, lang, text) })
+	fill("gated/tool2.yaml: prompt", b.Tool2.Prompt)
 	for _, o := range slices.Concat(b.Tool2.Outcomes, b.Tool2.Actions) {
-		for lang, text := range o.Label {
-			typed("gated/tool2.yaml: "+o.Code, lang, text)
-		}
+		fill("gated/tool2.yaml: "+o.Code, o.Label)
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)

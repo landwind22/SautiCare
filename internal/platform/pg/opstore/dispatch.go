@@ -336,6 +336,24 @@ func (s *Store) ResumeDispatch(ctx context.Context, reason string, staff uuid.UU
 	return ok, mapErr(err)
 }
 
+// DispatchControl reads the decision that stands.
+func (s *Store) DispatchControl(ctx context.Context) (dispatch.Control, error) {
+	r, err := s.q.DispatchControl(ctx)
+	if err != nil {
+		return dispatch.Control{}, fmt.Errorf("opstore: dispatch control: %w", err)
+	}
+	return dispatch.Control{Suspended: r.Suspended, At: r.ChangedAt.Time.UTC(), Reason: r.Reason, StaffID: idPtr(r.StaffID)}, nil
+}
+
+// DecideDispatch suspends or resumes dispatch for a coordinator who was shown
+// the decision seen (op_console). It is false, and changes nothing, if another
+// decision has come since.
+func (s *Store) DecideDispatch(ctx context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error) {
+	ok, err := s.q.DecideDispatch(ctx, opdb.DecideDispatchParams{Suspend: suspend, Reason: reason, StaffID: staffArg(staff),
+		Seen: pgtype.Timestamptz{Time: seen.At, Valid: true}})
+	return ok, mapErr(err)
+}
+
 // AutoSuspendDispatch registers a stopping-rule breach and suspends
 // (op_dispatch); false if already suspended.
 func (s *Store) AutoSuspendDispatch(ctx context.Context, failures, window int) (bool, error) {

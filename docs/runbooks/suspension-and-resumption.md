@@ -47,7 +47,7 @@ A caller whose call ended while the suspension was being committed may have hear
    sautictl dispatch resume --dsn <op_console DSN> --reason <code, e.g. reviewed_with_md_pi> --staff <your staff subject UUID>
    ```
 
-   It asks you to type `resume`. A resumption always carries the staff identity. Incidents still open are re-planned at once.
+   It shows the suspension that you are about to end, and asks you to type `resume`. If another decision comes while you type, nothing changes: read the new reason first, then decide again. A resumption always carries the staff identity. Incidents still open are re-planned at once.
 6. Never update `op.dispatch_control` or the register by hand: the register is append-only and the database refuses edits.
 
 ## Escalation

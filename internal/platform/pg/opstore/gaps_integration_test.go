@@ -311,6 +311,8 @@ func TestAnUpgradeKeepsMergeDecisionsInTurn(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { _, err := dispatchOrMerge(r.intake, call, "trauma", 700); done <- err }()
+	soon, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
 		select {
 		case err := <-done:
@@ -318,7 +320,7 @@ func TestAnUpgradeKeepsMergeDecisionsInTurn(t *testing.T) {
 		default:
 		}
 		// One number of 64 bits is shown as two halves, with objsubid 1.
-		if err := before.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+		if err := before.QueryRow(soon, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
 			AND classid = 0 AND objid = 7347010 AND objsubid = 1)`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
