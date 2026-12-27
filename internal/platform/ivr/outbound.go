@@ -69,7 +69,7 @@ func (o Outbound) Handle(ctx context.Context, e Event) {
 		if o.ARI == nil {
 			return
 		}
-		// The bridge number with no bridge in this process (no caller ID or
+		// A call put through with no bridge in this process (no caller ID or
 		// dial template configured): a coordinator answers (rule 14).
 		if c, ok := o.ARI.(interface {
 			Continue(ctx context.Context, channelID, dialContext, extension string, priority int) error

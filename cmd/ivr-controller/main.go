@@ -166,9 +166,17 @@ func run(log *slog.Logger) error {
 	// A hand-over escalation still refused after its retries is lost; the
 	// runbook recovers it with sautictl incident escalate-handover.
 	lost := reg.Counter("sauti_ivr_handover_escalation_lost_total", "Hand-over escalations still refused after 10 minutes of retries.")
+	dial, line, callerID := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL"), os.Getenv("SAUTI_ARI_CALLER_ID")
+	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
+	// Something is offered before the emergency questions only where this
+	// process can call out: without a bridge there is nobody to connect to.
+	var offers func(ctx context.Context, callID, from string) (ivr.Offer, error)
+	if dial != "" && callerID != "" {
+		offers = ivr.Offers(store, ids)
+	}
 	ctrl := ivr.New(client, built.Service, log, ivr.Options{NoInput: 15 * time.Second, MaxReprompts: 2, MaxNoMatch: 3,
 		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
-		OnEscalationLost: func() { lost.Add(1) }})
+		OnEscalationLost: func() { lost.Add(1) }, Offers: offers})
 
 	admin := http.NewServeMux()
 	admin.Handle("/livez", health.Handler(map[string]health.Check{}, nil))
@@ -207,7 +215,6 @@ func run(log *slog.Logger) error {
 	// coordinator line (SAUTI_COORDINATOR_DIAL), whichever else is set. One
 	// leader places the calls and alone holds the outbound application's
 	// websocket (outboundTerm).
-	dial, line := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL")
 	if dial != "" || line != "" {
 		alertClient, err := ari.New(ari.Config{
 			BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),
@@ -216,7 +223,6 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		callerID := os.Getenv("SAUTI_ARI_CALLER_ID")
 		noInput, err := noInputSetting(os.Getenv("SAUTI_OUTBOUND_NO_INPUT"))
 		if err != nil {
 			return err
@@ -241,9 +247,8 @@ func run(log *slog.Logger) error {
 			// The masked bridge (Build Prompt §10.5): responders and callers
 			// reach each other through Sauti's number; nothing is recorded.
 			if callerID != "" {
-				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store,
-					Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, Opener: crypto.NewEnvelope(keys, rand.Reader),
-					Dial: dial, CallerID: callerID, Log: log}); err != nil {
+				if out.Bridge, err = ivr.NewBridge(ivr.BridgeConfig{ARI: alertClient, Store: store, Keys: ids,
+					Opener: crypto.NewEnvelope(keys, rand.Reader), Dial: dial, CallerID: callerID, Log: log}); err != nil {
 					return err
 				}
 			} else {

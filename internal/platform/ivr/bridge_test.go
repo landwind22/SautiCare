@@ -199,8 +199,16 @@ type bridgeStore struct {
 	begun      []string                           // initiated_by
 	answered   int
 	finished   map[uuid.UUID]string
-	open       map[string]uuid.UUID // MAC sum → the open incident reported from it
-	escalated  []string             // "<incident> <reason> <scope>"
+	open       map[string]uuid.UUID     // MAC sum → the open incident reported from it
+	menuAlert  *dispatch.ResponderAlert // the alert the responder's menu shows
+	escalated  []string                 // "<incident> <reason> <scope>"
+}
+
+func (s *bridgeStore) MenuAlert(context.Context, []byte, uuid.UUID) (dispatch.ResponderAlert, bool, error) {
+	if s.menuAlert == nil {
+		return dispatch.ResponderAlert{}, false, nil
+	}
+	return *s.menuAlert, true, nil
 }
 
 func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {

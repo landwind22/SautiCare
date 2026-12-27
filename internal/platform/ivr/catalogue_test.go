@@ -60,6 +60,9 @@ func requiredSounds(t *testing.T) []string {
 	for _, s := range BridgeSounds(b.Responder.Languages) {
 		set[s] = true
 	}
+	for _, s := range offerSound {
+		set[s] = true
+	}
 	for d := '0'; d <= '9'; d++ {
 		set["sauti/digits/"+string(d)] = true
 	}
