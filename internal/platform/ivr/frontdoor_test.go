@@ -1,6 +1,7 @@
 package ivr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -273,24 +274,28 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		then   string // what happens after the first look
 		waits  bool
 		failed float64
+		resume time.Duration // zero: resumeWindow
 	}{
-		"finished":                           {0, &bridgeStore{complete: true}, "", true, 0},
-		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, "", false, 0},
-		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, "", true, 0},
-		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, "", true, 0},
-		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, "", false, 0},
-		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0},
-		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0},
-		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowWaits: slow}, "", true, 0},
-		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowWaits: slow}, "finished", false, 0},
-		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failWaits: 2}, "", true, 0},
-		"no look succeeds":                   {resumeWindow + time.Second, &bridgeStore{failWaits: 1000}, "", false, 1},
-		"accepted, the store is slow":        {0, &bridgeStore{complete: true, slowWaits: slow}, "accepted", false, 0},
-		"accepted before the second try":     {0, &bridgeStore{complete: true, failRaises: 1}, "accepted", false, 0},
-		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0},
-		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, "", true, 0},
-		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1},
+		"finished":                           {0, &bridgeStore{complete: true}, "", true, 0, 0},
+		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, "", false, 0, 0},
+		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, "", true, 0, 0},
+		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, "", true, 0, 0},
+		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, "", false, 0, 0},
+		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, 0},
+		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0, 0},
+		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowWaits: slow}, "", true, 0, 0},
+		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowWaits: slow}, "finished", false, 0, 0},
+		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failWaits: 2}, "", true, 0, 0},
+		"no look succeeds":                   {resumeWindow + time.Second, &bridgeStore{failWaits: 1000}, "", false, 1, 0},
+		"accepted, the store is slow":        {0, &bridgeStore{complete: true, slowWaits: slow}, "accepted", false, 0, 0},
+		"accepted before the second try":     {0, &bridgeStore{complete: true, failRaises: 1}, "accepted", false, 0, 0},
+		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0, 0},
+		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, "", true, 0, 0},
+		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1, 0},
+		"a finished report, a short window":  {0, &bridgeStore{complete: true, responders: alert, alertWaits: true}, "", true, 0, alertOfferMax},
+		"an old report, a short window":      {time.Hour, &bridgeStore{}, "", true, 0, doorOpTimeout},
 	} {
+		resume := cmp.Or(tc.resume, resumeWindow)
 		synctest.Test(t, func(t *testing.T) {
 			id, st, reg, began := uuid.NewV7(), tc.store, metrics.NewRegistry(), time.Now()
 			st.open, st.heard = map[string]uuid.UUID{callerNum: id}, began.Add(-tc.heard)
@@ -300,7 +305,7 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 				want = OfferAlert
 			}
 			var beside sync.WaitGroup
-			if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
+			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
 				t.Fatalf("%s: offered %v %v after %v, want %v at once", name, got, err, time.Since(began), want)
 			}
 			cancel()
@@ -369,6 +374,7 @@ func TestAnOfferEndsHoweverLateItsPromptIsReported(t *testing.T) {
 	for _, tc := range []struct{ began, ended, questions time.Duration }{
 		{0, 5 * time.Second, 20 * time.Second},
 		{0, 30 * time.Second, 45 * time.Second},
+		{0, 40 * time.Second, offerMax},
 		{0, never, 45 * time.Second},
 		{30 * time.Second, never, offerMax},
 		{44 * time.Second, 49 * time.Second, offerMax},
@@ -396,7 +402,12 @@ func TestAnOfferEndsHoweverLateItsPromptIsReported(t *testing.T) {
 			if now, _ := a.lastPlay(); now != asked || c.OpenCalls() != 1 {
 				t.Error("the first question did not get its full time")
 			}
-			if most := offerWithin + offerMax + 2*c.opt.OpTimeout; most >= alertOfferMax {
+			// A prompt that may still play is stopped, or the question would wait
+			// behind it and take no key.
+			if stopped := slices.Equal(a.stops, []string{pb}); stopped != (tc.ended > tc.questions) {
+				t.Errorf("began after %v, ended after %v: stopped %v", tc.began, tc.ended, a.stops)
+			}
+			if most := offerWithin + offerMax + 3*c.opt.OpTimeout; most >= alertOfferMax {
 				t.Errorf("an offer can take %v, and the margin is %v", most, alertOfferMax)
 			}
 		})

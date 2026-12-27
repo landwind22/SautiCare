@@ -13,6 +13,7 @@ import (
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 	"sautihealth.com/sauti/internal/responder"
 )
 
@@ -131,6 +132,19 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 		}
 	}
 	absorb(t, r.intake, incident.Opened{IncidentID: r.incident}, member)
+	// The other caller may go on with the survivor. This one cannot: for them it
+	// is finished, and if it still waited, their call would ring the coordinator.
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "UPDATE op.incidents SET last_screen = 7 WHERE id = $1", r.incident); err != nil {
+		t.Fatal(err)
+	}
+	for mac, finished := range map[*crypto.MAC]bool{&neighbour: true, {KeyID: "dev:k:2", Sum: make([]byte, 32)}: false} {
+		if o, err := r.ivr.OpenIncidentForCaller(ctx, []crypto.MAC{*mac}); err != nil || o.IncidentID != r.incident || o.Finished != finished {
+			t.Errorf("the survivor's report: %+v %v, want finished %v", o, err, finished)
+		}
+		if _, resumes, err := r.ivr.FindResumable(ctx, []crypto.MAC{*mac}, 10*time.Minute); err != nil || resumes == finished {
+			t.Errorf("can be gone on with: %v %v, want %v", resumes, err, !finished)
+		}
+	}
 	got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{neighbour})
 	if err != nil || len(got) != 1 || got[0].IncidentID != r.incident || got[0].ResponderID != vht {
 		t.Fatalf("the merged report's caller reaches the survivor's responder: %+v %v", got, err)
@@ -181,7 +195,7 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 // (an open report with nobody assigned, ADR-0028).
 func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	r := newDispatchRig(t)
-	ctx := context.Background()
+	ctx := pgtest.Context(t)
 	caller := []crypto.MAC{{KeyID: "dev:k:2", Sum: make([]byte, 32)}}
 	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != r.incident {
 		t.Fatalf("open incident for the caller: %+v %v", o, err)

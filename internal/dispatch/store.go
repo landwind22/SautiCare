@@ -213,7 +213,7 @@ type BridgeTarget struct {
 type OpenReport struct {
 	IncidentID uuid.UUID
 	Unaccepted bool // responders are being looked for, and nobody has accepted
-	Finished   bool // its caller has answered every question
+	Finished   bool // this caller has answered every question, or theirs was merged into it
 }
 
 // BridgeCallLeft is what a new leader reads about a bridge call that an

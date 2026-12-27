@@ -57,11 +57,11 @@ const doorOpTimeout = 3 * time.Second
 // offerMax bounds an offer, from its prompt to the end of the silence after it.
 // The questions begin then, also if Asterisk says late, or never, that the prompt
 // began or ended.
-const offerMax = 50 * time.Second
+const offerMax = 46 * time.Second
 
 // alertOfferMax is longer than an offer keeps a caller from the questions: the
-// lookup, offerMax, and two operations (is the caller still there, and the start
-// of the questions).
+// lookup, offerMax, and three operations (the prompt is stopped, is the caller
+// still there, and the start of the questions).
 const alertOfferMax = time.Minute
 
 // OffersFunc finds what waits for a caller's number, and the incident it is
@@ -113,8 +113,9 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync
 			if offer == OfferAlert {
 				margin = alertOfferMax
 			}
+			window := max(resume-margin, time.Second) // the store takes no shorter one
 			beside.Go(func() {
-				if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, resume-margin); err != nil {
+				if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, window); err != nil {
 					count(failed)
 					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
 				}
@@ -178,6 +179,9 @@ func (c *Controller) offer(ctx context.Context, st *call, e Event) bool {
 // told (the event stream was down), and they reported nothing. Asterisk knows;
 // if it cannot say, the questions are asked.
 func (c *Controller) undecided(ctx context.Context, st *call) {
+	if st.playing || !st.started { // or the first question waits behind it, and takes no key
+		c.stopPlayback(ctx, st)
+	}
 	if c.gone(ctx, st) {
 		c.leftAtDoor(st)
 		return

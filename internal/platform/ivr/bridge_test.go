@@ -340,6 +340,9 @@ func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, wi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if window < time.Second {
+		return false, errors.New("the store takes no such window")
+	}
 	if s.failWaits > 0 {
 		s.failWaits--
 		return false, errors.New("db down")

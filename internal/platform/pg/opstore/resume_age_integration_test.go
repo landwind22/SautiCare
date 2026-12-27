@@ -3,7 +3,6 @@
 package opstore_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ func TestAQuietReportIsResumedForTheWholeWindow(t *testing.T) {
 		for q, d := range map[string]time.Duration{
 			"UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second' WHERE incident_id = $1": heard,
 			"UPDATE op.incidents SET updated_at = clock_timestamp() - $2 * interval '1 second' WHERE id = $1":                 updated} {
-			if _, err := owner.Exec(context.Background(), q, id, d.Seconds()); err != nil {
+			if _, err := owner.Exec(pgtest.Context(t), q, id, d.Seconds()); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -97,7 +96,7 @@ func ivrParts(t *testing.T, r *intakeRig, wrap ...func(ivr.Intake) ivr.Intake) (
 	}
 	store, log := opstore.New(pool), slog.New(logging.NewHandler(r.logs, slog.LevelDebug))
 	opt := ivr.Options{NoInput: time.Minute, MaxReprompts: 1,
-		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, &sync.WaitGroup{}, nil, log)}
+		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, &r.beside, nil, log)}
 	return func() *ivr.Controller { return ivr.New(client, in, log, opt) }, client, fake
 }
 
@@ -252,10 +251,7 @@ func TestACallerCutOffAtTheLastQuestionRingsBack(t *testing.T) {
 				}
 				return n
 			}
-			if tc.rings > 0 {
-				waitFor(t, "the escalation of the first report", func() bool { return rings() == tc.rings })
-			}
-			time.Sleep(200 * time.Millisecond) // for one that should not come
+			r.beside.Wait() // it began before the question was asked
 			ids, err := r.ro.ListIncidentIDs(ctx)
 			if err != nil || len(ids) != tc.incidents || rings() != tc.rings {
 				t.Fatalf("%d incidents (%v), rung %d times; want %d and %d", len(ids), err, rings(), tc.incidents, tc.rings)
