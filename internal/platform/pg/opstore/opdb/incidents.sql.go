@@ -994,7 +994,7 @@ func (q *Queries) OpenIncident(ctx context.Context, arg OpenIncidentParams) (Ope
 	return i, err
 }
 
-const openIncidentForCaller = `-- name: OpenIncidentForCaller :many
+const openReportsForCaller = `-- name: OpenReportsForCaller :many
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
        (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
 FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL) AS own, max(x.started_at) AS last
@@ -1003,36 +1003,33 @@ FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL)
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
-ORDER BY (i.state = 'dispatching') DESC,
-         (i.state = 'dispatching' AND (i.last_screen >= 8 OR NOT mine.own)) DESC, mine.last DESC
-LIMIT 1
+ORDER BY (i.state = 'dispatching') DESC, mine.last DESC
+LIMIT 20
 `
 
-type OpenIncidentForCallerRow struct {
+type OpenReportsForCallerRow struct {
 	ID         pgtype.UUID
 	Unaccepted bool
 	Finished   bool
 }
 
-// The masked bridge (op_ivr): an open incident that these numbers had a session in
-// (their own, or the incident it was merged into), assigned or not. First the one
-// that nobody has accepted and that its caller cannot go on with, then one that
-// nobody has accepted, then the one with their latest session: a call that they
-// gave up is a report too, and hides nothing. What Sauti records in an older one
-// does not put it first. A caller who reaches nobody on the bridge is handed to
-// a coordinator with it escalated (bridge_unanswered). Dispatch begins before the
-// last question, so a report can wait for a helper and still be unfinished. It is
-// finished for this caller too if theirs was merged into it: they cannot go on
-// with it (FindResumable), whatever its own caller does.
-func (q *Queries) OpenIncidentForCaller(ctx context.Context, macs [][]byte) ([]OpenIncidentForCallerRow, error) {
-	rows, err := q.db.Query(ctx, openIncidentForCaller, macs)
+// The masked bridge (op_ivr): the open incidents that these numbers had a session
+// in (their own, or the incidents that those were merged into), assigned or not.
+// Those that nobody has accepted come first, then the one with their latest
+// session. Which of them waits for somebody depends on the time as well
+// (ReportWaits), so whoever asks looks at each: one never stands for the others.
+// Dispatch begins before the last question, so a report can wait for a helper and
+// still be unfinished. It is finished for this caller too if theirs was merged
+// into it: they cannot go on with it (FindResumable), whatever its own caller does.
+func (q *Queries) OpenReportsForCaller(ctx context.Context, macs [][]byte) ([]OpenReportsForCallerRow, error) {
+	rows, err := q.db.Query(ctx, openReportsForCaller, macs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []OpenIncidentForCallerRow
+	var items []OpenReportsForCallerRow
 	for rows.Next() {
-		var i OpenIncidentForCallerRow
+		var i OpenReportsForCallerRow
 		if err := rows.Scan(&i.ID, &i.Unaccepted, &i.Finished); err != nil {
 			return nil, err
 		}

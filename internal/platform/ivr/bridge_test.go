@@ -314,11 +314,13 @@ type bridgeStore struct {
 	failReads      int                     // how many reads of a placed call fail first
 	failRaises     int                     // how many escalations fail first
 	finished       map[uuid.UUID]string
-	open           map[string]uuid.UUID // MAC sum → the open incident reported from it
-	alertWaits     bool                 // the responder's menu can answer an alert
-	heard          time.Time            // when the caller of the report last did something
-	complete       bool                 // the report has all its answers
-	accepted       bool                 // a responder has accepted it, or none is looked for yet
+	open           map[string]uuid.UUID  // MAC sum → the open incident reported from it
+	more           []dispatch.OpenReport // their other open reports
+	goesOn         uuid.UUID             // a report that its caller can go on with
+	alertWaits     bool                  // the responder's menu can answer an alert
+	heard          time.Time             // when the caller of the report last did something
+	complete       bool                  // the report has all its answers
+	accepted       bool                  // a responder has accepted it, or none is looked for yet
 	failAlertWaits bool
 	failOpen       bool          // the look for a report fails
 	failMine       bool          // the look for a responder's own incidents fails
@@ -349,18 +351,22 @@ func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, wi
 		s.failWaits--
 		return false, errors.New("db down")
 	}
-	return !s.accepted && (r.Finished || time.Since(s.heard) > window), nil
+	return !s.accepted && r.IncidentID != s.goesOn && (r.Finished || time.Since(s.heard) > window), nil
 }
 
-func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
+func (s *bridgeStore) OpenReportsForCaller(_ context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failOpen {
-		return dispatch.OpenReport{}, errors.New("db down")
+		return nil, errors.New("db down")
 	}
 	id, ok := s.open[string(macs[0].Sum)]
-	return dispatch.OpenReport{IncidentID: id, Unaccepted: ok && !s.accepted, Finished: s.complete}, nil
+	if !ok {
+		return nil, nil
+	}
+	return append([]dispatch.OpenReport{{IncidentID: id, Unaccepted: !s.accepted, Finished: s.complete}}, s.more...), nil
 }
+
 func (s *bridgeStore) Escalate(_ context.Context, id uuid.UUID, reason, scope string, every time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -660,6 +666,33 @@ func TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber(t *testing.T) 
 	waitFor(t, "the quiet escalation", func() bool { return len(open.escalations()) == 1 })
 	if e := open.escalations(); e[0] != inc.String()+" bridge_unanswered bridge-open every 10m0s" || len(unknown.escalations()) != 0 {
 		t.Fatalf("escalations: open %v unknown %v", e, unknown.escalations())
+	}
+
+	// With several reports, each that nobody has accepted rings, and if a responder
+	// has accepted them all, the latest. The caller hears the same.
+	second, third := uuid.NewV7(), uuid.NewV7()
+	for name, tc := range map[string]struct {
+		st   *bridgeStore
+		want []uuid.UUID
+	}{
+		"two wait": {&bridgeStore{more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}, []uuid.UUID{inc, second}},
+		"none":     {&bridgeStore{accepted: true, more: []dispatch.OpenReport{{IncidentID: second}, {IncidentID: third}}}, []uuid.UUID{inc}},
+	} {
+		tc.st.open = open.open
+		if got := run(tc.st); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: distinguishable: %+v", name, got)
+		}
+		var rung []string
+		for _, id := range tc.want {
+			rung = append(rung, id.String()+" bridge_unanswered bridge-open every 10m0s")
+		}
+		waitFor(t, "the quiet escalations", func() bool { return len(tc.st.escalations()) >= len(rung) })
+		got := tc.st.escalations()
+		slices.Sort(got)
+		slices.Sort(rung)
+		if !slices.Equal(got, rung) {
+			t.Errorf("%s: escalated %v, want %v", name, got, rung)
+		}
 	}
 }
 

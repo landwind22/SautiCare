@@ -5,6 +5,7 @@ package opstore_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -138,7 +139,7 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for mac, finished := range map[*crypto.MAC]bool{&neighbour: true, {KeyID: "dev:k:2", Sum: make([]byte, 32)}: false} {
-		if o, err := r.ivr.OpenIncidentForCaller(ctx, []crypto.MAC{*mac}); err != nil || o.IncidentID != r.incident || o.Finished != finished {
+		if o, err := r.ivr.OpenReportsForCaller(ctx, []crypto.MAC{*mac}); err != nil || len(o) != 1 || o[0].IncidentID != r.incident || o[0].Finished != finished {
 			t.Errorf("the survivor's report: %+v %v, want finished %v", o, err, finished)
 		}
 		if _, resumes, err := r.ivr.FindResumable(ctx, []crypto.MAC{*mac}, 10*time.Minute); err != nil || resumes == finished {
@@ -197,7 +198,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := pgtest.Context(t)
 	caller := []crypto.MAC{{KeyID: "dev:k:2", Sum: make([]byte, 32)}}
-	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != r.incident {
+	if o, err := r.ivr.OpenReportsForCaller(ctx, caller); err != nil || len(o) != 1 || o[0].IncidentID != r.incident {
 		t.Fatalf("open incident for the caller: %+v %v", o, err)
 	}
 	// Only a report that nobody has accepted waits, and only if its caller
@@ -223,7 +224,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		}
 		for range 2 {
 			want := dispatch.OpenReport{IncidentID: r.incident, Unaccepted: tc.unaccepted, Finished: tc.screen == 8}
-			if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o != want {
+			if o, err := r.ivr.OpenReportsForCaller(ctx, caller); err != nil || !slices.Equal(o, []dispatch.OpenReport{want}) {
 				t.Errorf("%s at screen %d: %+v %v, want %+v", tc.state, tc.screen, o, err, want)
 			}
 			for _, before := range []bool{false, true} { // finished, when they rang back
@@ -242,7 +243,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		}
 	}
 	other := []crypto.MAC{{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 1)}}
-	if o, err := r.ivr.OpenIncidentForCaller(ctx, other); err != nil || o != (dispatch.OpenReport{}) {
+	if o, err := r.ivr.OpenReportsForCaller(ctx, other); err != nil || len(o) != 0 {
 		t.Fatalf("another number found an incident: %+v %v", o, err)
 	}
 	for _, scope := range []string{"bridge:in-1", "bridge:in-1", "bridge:in-2"} {
@@ -260,7 +261,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = 'bridge_unanswered'`, r.incident).Scan(&n); err != nil || n-escalations != 3 {
 		t.Fatalf("escalations %d %v, want %d, one per bridge call and one in the window", n, err, escalations+3)
 	}
-	// Of two reports the newer one counts, also after Sauti escalated the older.
+	// Of two reports the newer one comes first, also after Sauti escalated the older.
 	p := openParams(t)
 	p.PhoneMAC = caller[0]
 	newer, err := r.intake.OpenIncident(ctx, p)
@@ -270,7 +271,10 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 	if err := r.ivr.Escalate(ctx, r.incident, incident.ReasonBridgeUnanswered, "bridge:in-3", 0); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != newer.IncidentID {
+	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = 'intake' WHERE id = $1", r.incident); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := r.ivr.OpenReportsForCaller(ctx, caller); err != nil || len(o) != 2 || o[0].IncidentID != newer.IncidentID {
 		t.Errorf("found %+v %v, want the newer report %v", o, err, newer.IncidentID)
 	}
 	// Until the caller goes back to the older one.
@@ -278,7 +282,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		ProviderSessionID: "again", IdemKey: "resume:again", Phone: p.Phone, PhoneMAC: p.PhoneMAC}); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := r.ivr.OpenIncidentForCaller(ctx, caller); err != nil || o.IncidentID != r.incident {
+	if o, err := r.ivr.OpenReportsForCaller(ctx, caller); err != nil || len(o) != 2 || o[0].IncidentID != r.incident {
 		t.Errorf("found %+v %v, want the report the caller went back to, %v", o, err, r.incident)
 	}
 }

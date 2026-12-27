@@ -85,9 +85,9 @@ type DoorStore interface {
 //
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
-// Their report rings the coordinator line, as it does for a caller on the
-// bridge. That is worked out beside the call, so the wait does not say it
-// either. resume is how long a caller can go on with an unfinished report, and
+// Each report of theirs that waits rings the coordinator line, as it does for a
+// caller on the bridge: Sauti cannot know which one they ring about. That is worked
+// out beside the call, so the wait does not say it either. resume is how long a caller can go on with an unfinished report, and
 // failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
@@ -103,22 +103,25 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync
 			}
 			err = errors.Join(err, alertErr)
 		}
-		if r.open.Unaccepted {
-			// The questions ask the store again whether the report can go on. One
-			// that runs out before they do counts as waiting: the coordinator rings
-			// once too often, never not at all.
-			margin := doorOpTimeout
-			if offer == OfferAlert {
-				margin = alertOfferMax
+		// The questions ask the store again whether a report can go on. One that
+		// runs out before they do counts as waiting: the coordinator rings once too
+		// often, never not at all.
+		margin := doorOpTimeout
+		if offer == OfferAlert {
+			margin = alertOfferMax
+		}
+		for _, open := range r.open {
+			if !open.Unaccepted {
+				continue
 			}
-			open, window := r.open, resume-margin
+			window := resume - margin
 			if window <= 0 { // any report may run out meanwhile
 				open.Finished, window = true, resume
 			}
 			beside.Go(func() {
 				if err := escalateWaiting(context.WithoutCancel(ctx), store, open, window); err != nil {
 					count(failed)
-					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
+					log.Error("ivr repeat call not escalated", "incident", open.IncidentID, "err", err)
 				}
 			})
 		}

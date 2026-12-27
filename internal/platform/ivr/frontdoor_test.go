@@ -358,6 +358,31 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 	}
 }
 
+// Sauti cannot know which of their reports a caller rings about. Each one that
+// waits rings the coordinator, whatever the others are: one that they can go on
+// with, their latest, hides none.
+func TestEachReportThatWaitsIsEscalated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		latest, old, finished, accepted := uuid.NewV7(), uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+		st := &bridgeStore{open: map[string]uuid.UUID{callerNum: latest}, goesOn: latest, more: []dispatch.OpenReport{
+			{IncidentID: old, Unaccepted: true}, {IncidentID: finished, Unaccepted: true, Finished: true}, {IncidentID: accepted, Finished: true}}}
+		var beside sync.WaitGroup
+		if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, &beside, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
+			t.Fatalf("offered %v %v", got, err)
+		}
+		beside.Wait()
+		rung := []string{}
+		for _, id := range []uuid.UUID{old, finished} {
+			rung = append(rung, id.String()+" "+incident.ReasonBridgeUnanswered+" "+quietScope+" every "+quietWindow.String())
+		}
+		slices.Sort(rung)
+		slices.Sort(st.escalated)
+		if !slices.Equal(st.escalated, rung) {
+			t.Fatalf("escalated %v, want %v", st.escalated, rung)
+		}
+	})
+}
+
 // ivr-controller is stopped while a waiting report is being escalated. It ends
 // only once that is done.
 func TestAStopWaitsForAReportThatIsBeingEscalated(t *testing.T) {

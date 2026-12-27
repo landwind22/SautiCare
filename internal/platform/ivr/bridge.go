@@ -45,9 +45,9 @@ type BridgeStore interface {
 	BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error)
 	BridgeCallAnswered(ctx context.Context, id uuid.UUID) error
 	FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error
-	// OpenIncidentForCaller finds an open incident reported from a number,
-	// assigned or not (zero: none). One that waits for a helper comes first.
-	OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error)
+	// OpenReportsForCaller finds the open incidents reported from a number,
+	// assigned or not: first those that nobody has accepted, then the latest.
+	OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error)
 	// Escalate records an incident.escalated event for reason, once per
 	// scope, and with every > 0 once per server-side window of that length.
 	Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error
@@ -286,10 +286,13 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 		// The same answer, keys and timing for an unknown number, one with
 		// nothing open, and one whose report has nobody assigned yet: the
 		// bridge never tells who is registered or who has reported
-		// (ADR-0028). 0 reaches a coordinator; an open report is escalated
-		// quietly, off this call's path, so the coordinator line rings.
-		if id := r.open.IncidentID; id != (uuid.UUID{}) {
-			go b.escalateQuietly(context.WithoutCancel(ctx), id)
+		// (ADR-0028). 0 reaches a coordinator; each open report that nobody has
+		// accepted (if none, the latest) is escalated quietly, off this call's
+		// path, so the coordinator line rings.
+		for i, o := range r.open {
+			if i == 0 || o.Unaccepted {
+				go b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID)
+			}
 		}
 		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
@@ -338,7 +341,7 @@ type reach struct {
 	asResp   []dispatch.BridgeTarget // the callers of the incidents they hold an open assignment on
 	asCaller []dispatch.BridgeTarget // the responders assigned to the open incidents the number reported
 	self     uuid.UUID               // the responder, if the number is one
-	open     dispatch.OpenReport     // with nobody to reach, the newest open incident the number reported
+	open     []dispatch.OpenReport   // with nobody to reach, the open incidents the number reported
 }
 
 // recognise finds what this number may reach. Nobody reaches themselves: an
@@ -385,7 +388,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 		}
 	}
 	if len(r.asResp) == 0 && len(r.asCaller) == 0 {
-		r.open, err = store.OpenIncidentForCaller(ctx, macs)
+		r.open, err = store.OpenReportsForCaller(ctx, macs)
 	}
 	return r, err
 }
