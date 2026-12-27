@@ -15,46 +15,52 @@ import (
 // setDispatch suspends or resumes dispatch. It says when nothing changed, and
 // whose decision stands: this one is then in no register (F-50).
 func setDispatch(ctx context.Context, store *opstore.Store, suspend bool, reason string, staff uuid.UUID, yes bool, out io.Writer) error {
-	word, state, set := "resume", "active", store.ResumeDispatch
-	effect := "Resuming dispatch alerts responders about every open incident at once."
+	word, effect := "resume", "Resuming dispatch alerts responders about every open incident at once."
 	if suspend {
-		word, state, set = "suspend", "suspended", store.SuspendDispatch
+		word = "suspend"
 		effect = "Suspending dispatch stops every new alert to responders. Callers hear that a coordinator will call them back, so somebody must."
 	}
-	on, err := store.DispatchSuspended(ctx)
+	was, err := store.DispatchControl(ctx)
 	if err != nil {
 		return err
 	}
-	if on != suspend {
-		if err := confirm(yes, word, effect); err != nil {
+	if was.Suspended != suspend {
+		if err := confirm(yes, word, "Dispatch is "+standing(was)+".\n"+effect); err != nil {
 			return err
 		}
-		changed, err := set(ctx, reason, staff)
+		changed, err := store.DecideDispatch(ctx, suspend, reason, staff, was)
 		if err != nil {
 			return err
 		}
 		if changed {
-			fmt.Fprintf(out, "dispatch is now %s: %s, by %s\n", state, reason, staff)
+			fmt.Fprintf(out, "dispatch is now %s: %s, by %s\n", stateName(suspend), reason, staff)
 			return nil
 		}
+		if was, err = store.DispatchControl(ctx); err != nil {
+			return err
+		}
+		return fmt.Errorf("another decision came first: dispatch is %s. Nothing changed. If yours still applies, run the command again", standing(was))
 	}
-	log, err := store.ControlLog(ctx, 1)
-	if err != nil {
-		return err
-	}
-	last := ""
-	if len(log) > 0 {
-		last = fmt.Sprintf(" since %s (%s, by %s)", log[0].At.Format(time.RFC3339), log[0].Reason, decidedBy(log[0]))
-	}
-	fmt.Fprintf(out, "dispatch was already %s%s. Nothing changed, and this decision is not in the register.\n", state, last)
+	fmt.Fprintf(out, "dispatch was already %s. Nothing changed, and this decision is not in the register.\n", standing(was))
 	return nil
 }
 
-func decidedBy(e dispatch.ControlEntry) string {
-	if e.StaffID == nil {
+func stateName(suspended bool) string {
+	if suspended {
+		return "suspended"
+	}
+	return "active"
+}
+
+func standing(c dispatch.Control) string {
+	return fmt.Sprintf("%s since %s (%s, by %s)", stateName(c.Suspended), c.At.Format(time.RFC3339), c.Reason, decidedBy(c.StaffID))
+}
+
+func decidedBy(staff *uuid.UUID) string {
+	if staff == nil {
 		return "automatic"
 	}
-	return e.StaffID.String()
+	return staff.String()
 }
 
 type statusReport struct {
@@ -93,7 +99,7 @@ func dispatchStatus(ctx context.Context, store *opstore.Store, asJSON bool, out 
 	if asJSON {
 		r := statusReport{Suspended: on, Surge: sg.Surge, Waiting: sg.Waiting, Free: sg.Available, Register: []registerRow{}}
 		for _, e := range log {
-			r.Register = append(r.Register, registerRow{At: e.At, Action: e.Action, Reason: e.Reason, By: decidedBy(e), Failures: e.Failures, Window: e.Window})
+			r.Register = append(r.Register, registerRow{At: e.At, Action: e.Action, Reason: e.Reason, By: decidedBy(e.StaffID), Failures: e.Failures, Window: e.Window})
 		}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -108,7 +114,7 @@ func dispatchStatus(ctx context.Context, store *opstore.Store, asJSON bool, out 
 	}
 	fmt.Fprintf(out, "dispatch: %s\nsurge: %s (%d waiting, %d free responders)\n", state, surge, sg.Waiting, sg.Available)
 	for _, e := range log {
-		fmt.Fprintf(out, "%s  %s %s  by %s", e.At.Format(time.RFC3339), e.Action, e.Reason, decidedBy(e))
+		fmt.Fprintf(out, "%s  %s %s  by %s", e.At.Format(time.RFC3339), e.Action, e.Reason, decidedBy(e.StaffID))
 		if e.Action == "stopping_rule_breached" {
 			fmt.Fprintf(out, "  (%d of %d red incidents failed)", e.Failures, e.Window)
 		}

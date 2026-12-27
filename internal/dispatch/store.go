@@ -94,6 +94,14 @@ type HeldAlert struct {
 	Ward                             string
 }
 
+// Control is the decision that stands: dispatch suspended or active.
+type Control struct {
+	Suspended bool
+	At        time.Time
+	Reason    string
+	StaffID   *uuid.UUID // nil: automatic (the stopping rule)
+}
+
 // ControlEntry is one row of the dispatch control log: the dated register
 // of suspensions, resumptions and stopping-rule breaches (O6).
 type ControlEntry struct {
