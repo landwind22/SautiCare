@@ -294,6 +294,8 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1, 0},
 		"a finished report, a short window":  {0, &bridgeStore{complete: true, responders: alert, alertWaits: true}, "", true, 0, alertOfferMax},
 		"an old report, a short window":      {time.Hour, &bridgeStore{}, "", true, 0, doorOpTimeout},
+		"runs out within a short window":     {time.Second / 2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, time.Second},
+		"accepted, a short window":           {time.Second / 2, &bridgeStore{accepted: true, responders: alert, alertWaits: true}, "", false, 0, time.Second},
 	} {
 		resume := cmp.Or(tc.resume, resumeWindow)
 		synctest.Test(t, func(t *testing.T) {

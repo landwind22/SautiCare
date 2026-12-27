@@ -113,9 +113,12 @@ func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync
 			if offer == OfferAlert {
 				margin = alertOfferMax
 			}
-			window := max(resume-margin, time.Second) // the store takes no shorter one
+			open, window := r.open, resume-margin
+			if window <= 0 { // any report may run out meanwhile
+				open.Finished, window = true, resume
+			}
 			beside.Go(func() {
-				if err := escalateWaiting(context.WithoutCancel(ctx), store, r.open, window); err != nil {
+				if err := escalateWaiting(context.WithoutCancel(ctx), store, open, window); err != nil {
 					count(failed)
 					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
 				}
