@@ -2,8 +2,11 @@ package sim
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
+
+	"sautihealth.com/sauti/internal/platform/egress"
 )
 
 // A test presses a key when Playing names a prompt. The IVR ignores a key that
@@ -27,14 +30,17 @@ func TestPlayingIsNeverAheadOfItsEvent(t *testing.T) {
 	}
 
 	f.emitMu.Lock() // the event waits
+	release := sync.OnceFunc(f.emitMu.Unlock)
+	t.Cleanup(release) // before Close, which waits for the handler
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.URL()+"/ari/channels/chan-1/play/p-1?media=sound:hello", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.SetBasicAuth("sauti", "test")
+	client := egress.NewClient([]string{"127.0.0.1"}, 10*time.Second)
 	done := make(chan error, 1)
 	go func() {
-		res, err := http.DefaultClient.Do(req)
+		res, err := client.Do(req)
 		if err == nil {
 			err = res.Body.Close()
 		}
@@ -42,7 +48,7 @@ func TestPlayingIsNeverAheadOfItsEvent(t *testing.T) {
 	}()
 	eventually("the prompt to start", active)
 	early := f.Playing("chan-1")
-	f.emitMu.Unlock()
+	release()
 	if early != "" {
 		t.Errorf("Playing says %q before its event is on the stream", early)
 	}
