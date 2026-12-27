@@ -594,6 +594,10 @@ func (a *heldARI) ListChannels(context.Context) ([]ari.Channel, error) {
 
 type nopForwards struct{ ivr.ForwardStore }
 
+func (nopForwards) ForwardAcknowledged(context.Context, uuid.UUID, string) (bool, error) {
+	return false, nil
+}
+
 func (nopForwards) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
 	return dispatch.MessageFacts{Reference: "1234567894"}, nil
 }

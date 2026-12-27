@@ -262,6 +262,12 @@ WHERE f.acknowledged_at IS NULL AND f.timed_out_at IS NULL AND i.state NOT IN ('
   AND NOT EXISTS (SELECT 1 FROM op.forward_attempts x WHERE x.incident_id = f.incident_id AND x.facility_id = f.facility_id AND x.channel = 'voice')
 ORDER BY f.sent_at LIMIT sqlc.arg(max_rows)::int;
 
+-- name: ForwardAcknowledged :many
+-- Whether the health centre has acknowledged the forward (op_ivr): a call that a
+-- new leader finds may ask for it once more.
+SELECT (f.acknowledged_at IS NOT NULL)::boolean AS acknowledged FROM op.forwards f
+WHERE f.incident_id = sqlc.arg(incident_id)::uuid AND f.facility_id = sqlc.arg(facility_id)::text;
+
 -- name: ClaimCoordinatorCalls :many
 SELECT c.incident_id::uuid AS incident_id, c.seq::bigint AS seq, c.reasons::text[] AS reasons, c.roles::text[] AS roles,
        c.reference::text AS reference, c.calls::int AS calls, c.severity::text AS severity

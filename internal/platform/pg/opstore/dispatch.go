@@ -118,6 +118,12 @@ func (s *Store) AcknowledgeForward(ctx context.Context, incidentID uuid.UUID, fa
 	return ok, mapErr(err)
 }
 
+// ForwardAcknowledged reports whether the facility has acknowledged (op_ivr).
+func (s *Store) ForwardAcknowledged(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error) {
+	a, err := s.q.ForwardAcknowledged(ctx, opdb.ForwardAcknowledgedParams{IncidentID: pgID(incidentID), FacilityID: facility})
+	return len(a) == 1 && a[0], mapErr(err)
+}
+
 // TimeOutForward records that the facility did not acknowledge in time
 // (op_dispatch).
 func (s *Store) TimeOutForward(ctx context.Context, incidentID uuid.UUID, facility string) (bool, error) {

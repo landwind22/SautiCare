@@ -25,6 +25,8 @@ import (
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
+	// IncidentFlagged reports whether the incident has the flag.
+	IncidentFlagged(ctx context.Context, id uuid.UUID, flag string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
 }
 
@@ -214,20 +216,15 @@ func (d *DeskCalls) Handle(ctx context.Context, e Event) {
 			return nil
 		}
 		return &menuCall{incident: id, closing: base(d.c.Language) + "ems-desk-confirmed",
+			done: e.Found && alreadyDone(ctx, d.c.Log, "912 desk", id, func(c context.Context) (bool, error) {
+				return d.c.Store.IncidentFlagged(c, id, incident.FlagDeskSeen)
+			}),
 			menu: func(context.Context) []string { return d.sounds(facts) },
 			acknowledge: func(c context.Context) error {
 				_, err := d.c.Store.FlagIncident(c, id, 0, incident.FlagDeskSeen, "ems-desk:seen")
 				return err
 			}}
 	})
-}
-
-// HangUpAll ends the calls of this process when its term ends: the desk is rung
-// again about an incident that nobody has confirmed.
-func (d *DeskCalls) HangUpAll(ctx context.Context) {
-	for _, ch := range d.live.forget() {
-		_ = hangupFresh(ctx, d.c.ARI, ch)
-	}
 }
 
 // sounds say what the desk needs to find the place. A landmark that the caller

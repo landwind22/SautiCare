@@ -85,6 +85,10 @@ func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, 
 	return true, nil
 }
 
+func (s *deskStore) IncidentFlagged(_ context.Context, _ uuid.UUID, flag string) (bool, error) {
+	return s.count(flag) > 0, s.broke
+}
+
 func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: s.ward, Landmark: "w01_market"}, nil
 }
@@ -273,14 +277,5 @@ func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
 		if len(a.originated)+st.count(incident.FlagDeskUnanswered) != 1 {
 			t.Errorf("%s: %d calls, flags %v after it ended", name, len(a.originated), st.keys)
 		}
-	}
-}
-
-func TestTheEndOfATermHangsUp(t *testing.T) {
-	d, a, st := desk(t, gazetteer(t))
-	d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "c", Args: []string{"ems-desk", st.id.String()}})
-	d.HangUpAll(t.Context())
-	if a.hangups("c") != 1 || len(d.live.calls) != 0 {
-		t.Errorf("%d hang-ups, %d calls left", a.hangups("c"), len(d.live.calls))
 	}
 }

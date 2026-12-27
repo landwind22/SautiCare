@@ -116,17 +116,13 @@ func TestAnAnsweredCallIsServedByTheNextLeader(t *testing.T) {
 func TestALeaderServesTheCallsItLeftBehind(t *testing.T) {
 	foundRigs(t, func(t *testing.T, r foundRig) {
 		p := r.process()
-		if p.Desk != nil {
-			return // desk calls end with the term, and are placed again
-		}
 		term, end := context.WithCancel(t.Context())
 		if err := p.Adopt(term); err != nil {
 			t.Fatal(err)
 		}
 		end()
 		p.Forget()
-		after(time.Millisecond)
-		if err := p.Adopt(t.Context()); err != nil {
+		if err := p.Adopt(t.Context()); err != nil { // in the same moment
 			t.Fatal(err)
 		}
 		if played, _ := r.ari.names(); len(played) != 3 || played[1] == played[2] {
@@ -135,6 +131,34 @@ func TestALeaderServesTheCallsItLeftBehind(t *testing.T) {
 		after(time.Hour) // nobody presses a key: the call ends
 		if n := r.ari.hangups(r.ch); len(r.ari.played()) != 5 || n != 1 {
 			t.Fatalf("plays %d hangups %d", len(r.ari.played()), n)
+		}
+	})
+}
+
+// The leader ended after key 1 was recorded, and before the call said so. The
+// next one does not ask for it again: the call says that it is recorded, and ends.
+func TestWhatTheLastLeaderRecordedIsNotAskedAgain(t *testing.T) {
+	foundRigs(t, func(t *testing.T, r foundRig) {
+		last := r.process()
+		if last.Alerts != nil {
+			return // TestAnAlertThatHasItsAnswerIsNotSaidAsLive
+		}
+		if err := last.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		last.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
+		last.Forget()
+		said := r.ari.played()
+		next := r.process()
+		if err := next.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if p := r.ari.played(); len(p) != len(said)+1 || !slices.Equal(p[len(said)], said[len(said)-1]) || slices.Equal(p[len(said)], r.first) {
+			t.Fatalf("heard %v, want only the end once more", p[len(said):])
+		}
+		r.ari.finish(t, next, r.ch)
+		if r.recorded() != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("recorded %d, hung up %d", r.recorded(), r.ari.hangups(r.ch))
 		}
 	})
 }

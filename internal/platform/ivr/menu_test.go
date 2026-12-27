@@ -152,6 +152,64 @@ func TestACallThatSautiEndedIsForgotten(t *testing.T) {
 	})
 }
 
+// The call is over, and its key still waits behind slow events of other calls. It
+// is not forgotten before the key has had its turn.
+func TestACallIsNotForgottenWhileItsKeyWaits(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.live().waiting.Add(1)
+		after(time.Hour)
+		if r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("%d hang-ups of a silent call", r.ari.hangups(r.ch))
+		}
+		r.press(t, "1")
+		if r.acked() != 1 {
+			t.Fatal("the key is lost")
+		}
+		r.live().waiting.Add(-1)
+		after(time.Minute)
+		if n := len(r.live().calls); n != 0 {
+			t.Fatalf("%d calls held with nothing waiting", n)
+		}
+	})
+}
+
+// Lanes knows of each event that is not handled yet, also of the one that is
+// being handled.
+func TestLanesCountsWhatWaits(t *testing.T) {
+	f, err := NewForwardCalls(ForwardCallsConfig{ARI: &alertARI{}, Store: &forwardStore{}, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, wait := Outbound{Forwards: f}.Lanes(t.Context())
+	f.live.run.Lock() // the first one takes long
+	for range 3 {
+		handle(Event{Type: EventDTMF, ChannelID: "gone", Digit: "1"})
+	}
+	if n := f.live.waiting.Load(); n != 3 {
+		t.Errorf("%d events wait, want 3", n)
+	}
+	f.live.run.Unlock()
+	wait()
+	if n := f.live.waiting.Load(); n != 0 {
+		t.Errorf("%d events wait after all are handled", n)
+	}
+}
+
+// Asterisk cannot play the prompt and refuses the hang-up. Only the hang-up is
+// tried again: nobody can hear the prompt.
+func TestAPromptThatFailedIsNotPlayedAgain(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.refuseHangup(r.ch, true)
+		r.calls.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[0], PlaybackState: playbackFailed})
+		after(2 * hangupRetry)
+		r.ari.refuseHangup(r.ch, false)
+		after(hangupRetry)
+		if len(r.ari.played()) != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("plays %d hangups %d", len(r.ari.played()), r.ari.hangups(r.ch))
+		}
+	})
+}
+
 // F-29: a silent call frees the coordinator line for the next escalation.
 func TestASilentCallFreesTheCoordinatorLine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

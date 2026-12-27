@@ -161,3 +161,32 @@ func (q *Queries) GazetteerStatus(ctx context.Context, version string) ([]Gazett
 	}
 	return items, nil
 }
+
+const incidentFlagged = `-- name: IncidentFlagged :many
+SELECT ($1::text = ANY (i.flags))::boolean AS flagged FROM op.incidents i WHERE i.id = $2::uuid
+`
+
+type IncidentFlaggedParams struct {
+	Flag string
+	ID   pgtype.UUID
+}
+
+func (q *Queries) IncidentFlagged(ctx context.Context, arg IncidentFlaggedParams) ([]bool, error) {
+	rows, err := q.db.Query(ctx, incidentFlagged, arg.Flag, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []bool
+	for rows.Next() {
+		var flagged bool
+		if err := rows.Scan(&flagged); err != nil {
+			return nil, err
+		}
+		items = append(items, flagged)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

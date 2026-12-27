@@ -1025,6 +1025,38 @@ func (q *Queries) FinishNoticeAttempt(ctx context.Context, arg FinishNoticeAttem
 	return changed, err
 }
 
+const forwardAcknowledged = `-- name: ForwardAcknowledged :many
+SELECT (f.acknowledged_at IS NOT NULL)::boolean AS acknowledged FROM op.forwards f
+WHERE f.incident_id = $1::uuid AND f.facility_id = $2::text
+`
+
+type ForwardAcknowledgedParams struct {
+	IncidentID pgtype.UUID
+	FacilityID string
+}
+
+// Whether the health centre has acknowledged the forward (op_ivr): a call that a
+// new leader finds may ask for it once more.
+func (q *Queries) ForwardAcknowledged(ctx context.Context, arg ForwardAcknowledgedParams) ([]bool, error) {
+	rows, err := q.db.Query(ctx, forwardAcknowledged, arg.IncidentID, arg.FacilityID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []bool
+	for rows.Next() {
+		var acknowledged bool
+		if err := rows.Scan(&acknowledged); err != nil {
+			return nil, err
+		}
+		items = append(items, acknowledged)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const heldAlerts = `-- name: HeldAlerts :many
 SELECT a.id, a.responder_id, a.incident_id, i.severity, i.zone_col, i.zone_row, i.ward, i.location_quality
 FROM op.alerts a JOIN op.incidents i ON i.id = a.incident_id

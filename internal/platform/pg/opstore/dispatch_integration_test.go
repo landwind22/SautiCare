@@ -285,8 +285,14 @@ func TestDispatchLifecycleIsRecordedAndConsistent(t *testing.T) {
 	if ok, err := r.dispatcher.TimeOutForward(ctx, r.incident, "hc_1"); err != nil || !ok {
 		t.Fatalf("forward timeout: %v %v", ok, err)
 	}
+	if ok, err := r.ivr.ForwardAcknowledged(ctx, r.incident, "hc_1"); err != nil || ok {
+		t.Fatalf("acknowledged before anybody answered: %v %v", ok, err)
+	}
 	if ok, err := r.ivr.AcknowledgeForward(ctx, r.incident, "hc_1"); err != nil || !ok {
 		t.Fatalf("late acknowledgement: %v %v", ok, err)
+	}
+	if ok, err := r.ivr.ForwardAcknowledged(ctx, r.incident, "hc_1"); err != nil || !ok {
+		t.Fatalf("acknowledged: %v %v", ok, err)
 	}
 	for _, kind := range []string{dispatch.CallerHelperOnTheWay, dispatch.CallerHelperOnTheWay} {
 		if _, err := r.dispatcher.NotifyCaller(ctx, r.incident, kind, ""); err != nil {
