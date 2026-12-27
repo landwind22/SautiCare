@@ -37,6 +37,7 @@ Press Ctrl+C to stop the server.
 | `expiring` | an idle session that is about to end |
 | `empty` | no incidents |
 | `ems_lost` | the same as `busy`, with the link to 912 lost four minutes ago |
+| `ems_late` | `busy` with one call to 912, which nobody confirms: Sauti gives up on it 15 seconds after the board opens |
 | `down` | a sign-in that works and a board that cannot be loaded |
 
 The test server keeps no changes. It accepts an action, and the console confirms it, but the record stays as it was. Tell the participant before the first task.
@@ -92,7 +93,8 @@ Use the readers that the staff use. Without staff who use one, start with NVDA o
 | 4 | Press "Close incident" | the question and its consequences are read, and focus is on "Go back". The user does not confuse this button with "Close incident details", which only hides the panel. |
 | 5 | Start `expiring` and sign in | the sign-out warning is read once, without a move of focus |
 | 6 | In `busy`, stop the server and wait a minute | the lost connection is read once, and the growing age is not read again |
-| 7 | Use the page with the screen off, or with your eyes closed, for task 4 of the coordinator tasks | the task can be done |
+| 7 | Start `ems_late`, sign in, open an incident within 15 seconds, and wait | "912 did not confirm 1 incident" is read once, without a move of focus |
+| 8 | Use the page with the screen off, or with your eyes closed, for task 4 of the coordinator tasks | the task can be done |
 
 The test server never adds an escalation by itself. To hear a new one announced, use the [local console](run-the-console-locally.md) with a real `console-api` and a synthetic incident.
 

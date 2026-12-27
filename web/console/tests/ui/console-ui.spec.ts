@@ -214,6 +214,35 @@ test("an unconfirmed call to 912 leads from any page to the incident", async ({
   expect(violations.map((v) => v.id)).toEqual([]);
 });
 
+test("a call that 912 did not confirm is announced over an open incident", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await signIn(context, baseURL, "ems_late");
+  await openView(page, "board");
+  await page.getByRole("button", { name: "100-204-7710" }).first().click();
+  const status = page.getByRole("dialog").locator("p[role=status]");
+  await expect(status).toBeAttached();
+  await expect(status).toHaveText("");
+  // A reader speaks when the text of a region changes, so the region itself must stay.
+  const region = await status.elementHandle();
+  const words = "912 did not confirm 1 incident.";
+  await expect(status).toHaveText(words, { timeout: 25_000 });
+  expect(await region?.evaluate((el) => el.isConnected && el.textContent)).toBe(words);
+
+  // What Chrome gives to a screen reader: the words once, as a polite status of the dialog.
+  const cdp = await context.newCDPSession(page);
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+  const said = nodes.filter(
+    (n) => !n.ignored && n.role?.value === "StaticText" && n.name?.value === words,
+  );
+  expect(said).toHaveLength(1);
+  const holder = nodes.find((n) => n.nodeId === said[0]?.parentId);
+  expect(holder?.role?.value).toBe("status");
+  expect(holder?.properties?.find((x) => x.name === "live")?.value.value).toBe("polite");
+});
+
 test("a lost 912 link never reads as an answer or as none", async ({ page, context, baseURL }) => {
   await signIn(context, baseURL, "ems_lost");
   await openView(page, "ems");

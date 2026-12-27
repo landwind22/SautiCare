@@ -273,30 +273,47 @@ type Thread struct {
 	RequestID   *uuid.UUID         `json:"request_id,omitzero"`
 	RequestedAt *time.Time         `json:"requested_at,omitzero"`
 	Answers     []Message          `json:"answers"`
+	// MoreUnits counts the units that Answers leaves out, beyond maxUnits.
+	MoreUnits int `json:"more_units,omitzero"`
 }
 
-// topic is what an answer is about: the incident, a request, or a unit.
-type topic struct {
-	kind    Type
-	request uuid.UUID
-	unit    string
+// maxUnits is how many units one incident shows. The console reads all incidents
+// in one reply, so a fault at 912 on one of them must not crowd out the others.
+const maxUnits = 20
+
+// counts reports whether an answer is about the incident as it stands: 912 has
+// seen it, it decides on the request that it has now, or it tells of a unit.
+func (t *Thread) counts(m Message) bool {
+	if a := m.Ambulance; a != nil {
+		return a.Unit != "" || (t.RequestID != nil && a.RequestID != nil && *a.RequestID == *t.RequestID)
+	}
+	return m.Acknowledgement != nil
 }
 
-func topicOf(m Message) topic {
-	t := topic{kind: m.Type}
-	if m.Ambulance == nil {
-		return t
+// trim leaves out the units with the oldest news, beyond maxUnits.
+func (t *Thread) trim() {
+	var units []int // places in Answers
+	for i, m := range t.Answers {
+		if m.Ambulance != nil && m.Ambulance.Unit != "" {
+			units = append(units, i)
+		}
 	}
-	if t.unit = m.Ambulance.Unit; t.unit == "" && m.Ambulance.RequestID != nil {
-		t.request = *m.Ambulance.RequestID
+	if len(units) <= maxUnits {
+		return
 	}
-	return t
+	slices.SortStableFunc(units, func(a, b int) int { return t.Answers[b].OccurredAt.Compare(t.Answers[a].OccurredAt) })
+	t.MoreUnits = len(units) - maxUnits
+	old := units[maxUnits:]
+	slices.Sort(old)
+	for _, i := range slices.Backward(old) {
+		t.Answers = slices.Delete(t.Answers, i, i+1)
+	}
 }
 
 // Threads lists the incidents that were shared and are neither over nor erased,
 // the first one first. Of several answers about the same thing only the newest
-// is there, by 912's own time, as the contract says. So the list grows with the
-// open incidents and their units, and not with all that was ever said.
+// is there, by 912's own time, as the contract says. So an incident takes a few
+// kilobytes at most, whatever was said about it.
 func (j *Journal) Threads() []Thread {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
@@ -326,21 +343,28 @@ func (j *Journal) Threads() []Thread {
 	}
 	type place struct {
 		thread int
-		topic
+		kind   Type
+		unit   string
 	}
 	newest := map[place]int{}
 	for _, m := range j.order {
 		i, ok := at[m.Reference]
-		if !ok || (m.Acknowledgement == nil && m.Ambulance == nil) {
+		if !ok || !out[i].counts(m) {
 			continue
 		}
-		p := place{i, topicOf(m)}
+		p := place{thread: i, kind: m.Type}
+		if m.Ambulance != nil {
+			p.unit = m.Ambulance.Unit
+		}
 		if n, ok := newest[p]; !ok {
 			newest[p] = len(out[i].Answers)
 			out[i].Answers = append(out[i].Answers, m)
 		} else if !m.OccurredAt.Before(out[i].Answers[n].OccurredAt) {
 			out[i].Answers[n] = m
 		}
+	}
+	for i := range out {
+		out[i].trim()
 	}
 	return out
 }

@@ -284,8 +284,10 @@ message EMSIncident {
   // The request that stands in the feed. Empty when there is none.
   string request_id = 2;
   google.protobuf.Timestamp requested_at = 3;
-  // The newest of each kind: seen, the answer to each request, and each unit's status.
+  // The newest of each kind: seen, the answer to this request, and each unit's status.
   repeated EMSAnswer answers = 4;
+  // Units that are left out above, those with the oldest news.
+  int32 more_units = 5;
 }
 
 // GetEMSLinkResponse is what 912 has answered, and how far that can be trusted.

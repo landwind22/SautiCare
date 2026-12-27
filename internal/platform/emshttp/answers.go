@@ -33,8 +33,8 @@ const (
 	answersTimeout = 2 * time.Second
 	// answersFor is how long one reading serves every open console.
 	answersFor = 2 * time.Second
-	// answersBytes protects this process. It holds about 20,000 answers, and
-	// ems-link gives only those that still count, on open incidents.
+	// answersBytes protects this process. An open incident takes 12 KB at most
+	// (emslink.Journal.Threads), so this holds more than 600 of them.
 	answersBytes = 8 << 20
 )
 

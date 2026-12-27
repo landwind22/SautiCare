@@ -169,6 +169,7 @@ it("shows what 912 decided and where its unit is, with an open request first", a
             { status: "accepted", requestId: "q", at: ago(3 * MIN) },
             { status: "dispatched", unit: "unit-4", requestId: "q", at: ago(2 * MIN) },
           ],
+          moreUnits: 2,
         },
         { reference: "ref-2", requestId: "p", requestedAt: ago(5 * MIN) },
       ],
@@ -184,7 +185,9 @@ it("shows what 912 decided and where its unit is, with an open request first", a
   const rows = [...container.querySelectorAll("tbody tr")].map((tr) => tr.textContent ?? "");
   expect(rows).toHaveLength(2);
   expect(rows[0]).toContain("ref-2");
-  expect(rows[1]).toMatch(/ref-1.*Accepted.*unit-4.*Dispatched.*Seen by 912.*TEST-7/);
+  expect(rows[1]).toMatch(
+    /ref-1.*Accepted.*unit-4.*Dispatched.*And 2 more units, with older news.*Seen by 912.*TEST-7/,
+  );
   expect(text()).not.toContain("912 has not been given this request");
 });
 

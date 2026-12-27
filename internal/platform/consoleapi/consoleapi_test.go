@@ -1362,7 +1362,7 @@ func TestTheConsoleSaysHowFar912sAnswersCanBeTrusted(t *testing.T) {
 	at, arrival, request := emsAt, emsAt.Add(9*time.Minute), uuid.NewV7()
 	say := func(m emslink.Message) emslink.Message { m.OccurredAt = at; return m }
 	src := &fakeEMS{readAt: at.Add(time.Minute), a: emshttp.Answers{KeptSince: at, FeedReadAt: at, LastContact: &at, Withheld: 2, Incidents: []emslink.Thread{
-		{Reference: "483-920-1756", RequestID: &request, RequestedAt: &at, Answers: []emslink.Message{
+		{Reference: "483-920-1756", RequestID: &request, RequestedAt: &at, MoreUnits: 3, Answers: []emslink.Message{
 			say(emslink.Message{Acknowledgement: &emslink.Acknowledgement{PartnerIncidentID: "TEST-7"}}),
 			say(emslink.Message{Ambulance: &emslink.Ambulance{RequestID: &request, Status: "dispatched", Unit: "unit-4", ExpectedArrivalAt: &arrival}}),
 			say(emslink.Message{Ambulance: &emslink.Ambulance{Status: "at_facility", Unit: "unit-5", FacilityID: "hc_test_1"}}),
@@ -1385,7 +1385,7 @@ func TestTheConsoleSaysHowFar912sAnswersCanBeTrusted(t *testing.T) {
 		t.Fatalf("current: %+v", got)
 	}
 	x := got.GetIncidents()[0]
-	if x.GetReference() != "483-920-1756" || x.GetRequestId() != request.String() || !x.GetRequestedAt().AsTime().Equal(at) || len(x.GetAnswers()) != 3 {
+	if x.GetReference() != "483-920-1756" || x.GetRequestId() != request.String() || !x.GetRequestedAt().AsTime().Equal(at) || x.GetMoreUnits() != 3 || len(x.GetAnswers()) != 3 {
 		t.Fatalf("the thread: %+v", x)
 	}
 	if a := x.GetAnswers()[0]; a.GetStatus() != "seen" || a.GetPartnerIncidentId() != "TEST-7" || !a.GetAt().AsTime().Equal(at) {

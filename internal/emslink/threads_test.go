@@ -2,6 +2,8 @@ package emslink
 
 import (
 	"context"
+	"encoding/json/v2"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -83,7 +85,7 @@ func TestAThreadHasTheRequestThatStandsAndTheAnswersOf912(t *testing.T) {
 			counts = append(counts, strings.TrimSpace(a.Unit+" "+a.Status))
 		}
 	}
-	if want := []string{"declined", "accepted", "u2 standby", "u1 on_scene"}; !slices.Equal(counts, want) {
+	if want := []string{"declined", "u2 standby", "u1 on_scene"}; !slices.Equal(counts, want) {
 		t.Errorf("what counts is %q, want %q", counts, want)
 	}
 
@@ -125,5 +127,50 @@ func TestThreadsHoldOnlyIncidentsThatAreOpen(t *testing.T) {
 		if got := j.Threads(); len(got) != x.want {
 			t.Errorf("%s: %d threads, want %d", x.status, len(got), x.want)
 		}
+	}
+}
+
+// The console reads all incidents in one reply, so what 912 says about one must
+// not crowd out the others: neither many units, nor many requests taken back.
+func TestOneIncidentCannotFillTheReply(t *testing.T) {
+	j := &Journal{Now: func() time.Time { return begin.Add(10 * time.Hour) }}
+	events := upTo(sampleOf(t, incident.SevRed), incident.EvArrived)
+	say := func(after time.Duration, a Ambulance) {
+		t.Helper()
+		m := Message{ID: uuid.NewV7(), SchemaVersion: SchemaVersion, Type: AmbulanceReported, Reference: j.Threads()[0].Reference, OccurredAt: begin.Add(after), Ambulance: &a}
+		if _, err := j.Record(context.Background(), "912", EMS912().Reads, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 30 {
+		for _, f := range []string{incident.FlagAmbulanceNeeded, incident.FlagAmbulanceNotNeeded} {
+			events = add(t, events, incident.EvFlagged, incident.ActorSystem, map[string]any{"flag": f})
+			if err := j.Publish(build(t, redOnly(t), events)...); err != nil {
+				t.Fatal(err)
+			}
+			if id := j.Threads()[0].RequestID; id != nil {
+				say(time.Duration(i)*time.Minute, Ambulance{RequestID: id, Status: "accepted"})
+			}
+		}
+	}
+	if got := j.Threads()[0]; got.RequestID != nil || len(got.Answers) != 0 {
+		t.Errorf("after 30 requests taken back, %d answers still count", len(got.Answers))
+	}
+	const units = 500
+	for i := range units { // the newest does not come last
+		n := (i + 7) % units
+		say(time.Hour+time.Duration(n)*time.Minute/2, Ambulance{Status: "dispatched", Unit: fmt.Sprintf("%064d", n)})
+	}
+	got := j.Threads()[0]
+	if len(got.Answers) != maxUnits || got.MoreUnits != units-maxUnits {
+		t.Fatalf("%d units and %d more, want %d and %d", len(got.Answers), got.MoreUnits, maxUnits, units-maxUnits)
+	}
+	for _, m := range got.Answers {
+		if m.Ambulance.Unit < fmt.Sprintf("%064d", units-maxUnits) {
+			t.Errorf("unit %s is older than one that was left out", m.Ambulance.Unit)
+		}
+	}
+	if data, err := json.Marshal(got); err != nil || len(data) > 12<<10 {
+		t.Errorf("one incident takes %d bytes (%v)", len(data), err)
 	}
 }

@@ -29,7 +29,10 @@ const CSP = [
   "form-action 'self'",
 ].join("; ");
 
-type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost";
+type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost" | "ems_late";
+
+/** In `ems_late`, how long after the board opens Sauti gives up on a call to 912. */
+const LATE_MS = 15_000;
 
 const ago = (ms: number) => timestampFromMs(Date.now() - ms);
 const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
@@ -116,8 +119,11 @@ function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSche
   };
 }
 
-function snapshot(s: Scenario) {
+function snapshot(s: Scenario, openMs = 0) {
   const incidents = s === "empty" ? [] : Array.from({ length: 14 }, (_, i) => incident(i));
+  const early = s === "ems_late" && openMs < LATE_MS;
+  if (s === "ems_late")
+    for (const [n, i] of incidents.entries()) if (n > 0 || early) i.ems = undefined;
   return {
     generatedAt: ago(0),
     control:
@@ -156,8 +162,8 @@ function snapshot(s: Scenario) {
         : {
             unackedEscalations: 2,
             locationCallbacks: 2,
-            deskUnanswered: 2,
-            deskWaiting: 1,
+            deskUnanswered: s === "ems_late" ? (early ? 0 : 1) : 2,
+            deskWaiting: s === "ems_late" ? 0 : 1,
             followUpsPending: 3,
             dsrsOpen: 2,
             dsrsOverdue: 1,
@@ -569,13 +575,16 @@ const server = createServer(async (req, res) => {
       if (scenario === "down")
         return json(res, 503, { code: "unavailable", message: "stream unavailable" });
       res.writeHead(200, { "Content-Type": "application/connect+json" });
+      const opened = Date.now();
       const send = () =>
         res.write(
           envelope(
             0,
             toJson(
               pb.WatchBoardResponseSchema,
-              create(pb.WatchBoardResponseSchema, { snapshot: snapshot(scenario) }),
+              create(pb.WatchBoardResponseSchema, {
+                snapshot: snapshot(scenario, Date.now() - opened),
+              }),
             ),
           ),
         );

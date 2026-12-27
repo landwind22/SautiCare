@@ -84,6 +84,9 @@ export function EmsAnswers({ incident, link }: { incident: IncidentSummary; link
           ) : null}
         </li>
       ))}
+      {thread && thread.moreUnits > 0 ? (
+        <li>And {thread.moreUnits} more units, with older news.</li>
+      ) : null}
       {delivery === "missing" ? (
         <li>
           <Badge tone="red">Not received</Badge> 912 has not been given this request.
