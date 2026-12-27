@@ -668,30 +668,17 @@ func TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber(t *testing.T) 
 		t.Fatalf("escalations: open %v unknown %v", e, unknown.escalations())
 	}
 
-	// With several reports, each that nobody has accepted rings, and if a responder
-	// has accepted them all, the latest. The caller hears the same.
+	// With several reports, each rings: also one that a responder had accepted, who
+	// may be the helper that this caller asked for. The caller hears the same.
 	second, third := uuid.NewV7(), uuid.NewV7()
-	for name, tc := range map[string]struct {
-		st   *bridgeStore
-		want []uuid.UUID
-	}{
-		"two wait": {&bridgeStore{more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}, []uuid.UUID{inc, second}},
-		"none":     {&bridgeStore{accepted: true, more: []dispatch.OpenReport{{IncidentID: second}, {IncidentID: third}}}, []uuid.UUID{inc}},
-	} {
-		tc.st.open = open.open
-		if got := run(tc.st); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: distinguishable: %+v", name, got)
-		}
-		var rung []string
-		for _, id := range tc.want {
-			rung = append(rung, id.String()+" bridge_unanswered bridge-open every 10m0s")
-		}
-		waitFor(t, "the quiet escalations", func() bool { return len(tc.st.escalations()) >= len(rung) })
-		got := tc.st.escalations()
-		slices.Sort(got)
-		slices.Sort(rung)
-		if !slices.Equal(got, rung) {
-			t.Errorf("%s: escalated %v, want %v", name, got, rung)
+	several := &bridgeStore{open: open.open, more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}
+	if got := run(several); !reflect.DeepEqual(got, want) {
+		t.Errorf("several open reports are distinguishable: %+v", got)
+	}
+	waitFor(t, "the quiet escalations", func() bool { return len(several.escalations()) == 3 })
+	for _, id := range []uuid.UUID{inc, second, third} {
+		if e := id.String() + " bridge_unanswered bridge-open every 10m0s"; !slices.Contains(several.escalations(), e) {
+			t.Errorf("escalated %v, want also %s", several.escalations(), e)
 		}
 	}
 }
@@ -774,11 +761,12 @@ func TestBridgeEndsWhenTheOtherPhoneIsUnreachable(t *testing.T) {
 // bridge not wired in this process, hands the call to a coordinator — it
 // never plays "nothing to connect" or hangs up.
 func TestBridgeFailuresGoToACoordinator(t *testing.T) {
-	st := &bridgeStore{failLookup: true}
-	b, a, _ := bridgeRig(t, st, 30*time.Second)
-	dialIn(b, "in-1", responderNum)
-	if !slices.Equal(a.continued, []string{"in-1→" + FallbackContext}) || slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-no-assignment") {
-		t.Fatalf("database failure: continued %v plays %v", a.continued, a.plays)
+	for name, st := range map[string]*bridgeStore{"the caller": {failLookup: true}, "their reports": {failOpen: true}} {
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		dialIn(b, "in-1", responderNum)
+		if !slices.Equal(a.continued, []string{"in-1→" + FallbackContext}) || slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-coordinator-option") {
+			t.Fatalf("%s cannot be looked up: continued %v plays %v", name, a.continued, a.plays)
+		}
 	}
 	unwired := newBridgeARI()
 	Outbound{ARI: unwired}.Handle(context.Background(), Event{Type: EventStasisStart, ChannelID: "in-2", Args: []string{"bridge"}})

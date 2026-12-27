@@ -59,10 +59,10 @@ const doorOpTimeout = 3 * time.Second
 // began or ended.
 const offerMax = 46 * time.Second
 
-// alertOfferMax is longer than an offer keeps a caller from the questions: the
+// offeredMax is longer than an offer keeps a caller from the questions: the
 // lookup, offerMax, and three operations (the prompt is stopped, is the caller
 // still there, and the start of the questions).
-const alertOfferMax = time.Minute
+const offeredMax = time.Minute
 
 // OffersFunc finds what waits for a caller's number, and the incident it is
 // about, if any. An error means that there may be more than was found.
@@ -85,47 +85,48 @@ type DoorStore interface {
 //
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
-// Each report of theirs that waits rings the coordinator line, as it does for a
-// caller on the bridge: Sauti cannot know which one they ring about. That is worked
-// out beside the call, so the wait does not say it either. resume is how long a caller can go on with an unfinished report, and
+// Each report of theirs that waits rings the coordinator line, also if they have a
+// helper for another one: Sauti cannot know which one they ring about. That is
+// worked out beside the call, so the wait does not say it either. resume is how long a caller can go on with an unfinished report, and
 // failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
+		offer, about := OfferNothing, uuid.UUID{}
 		if targets := slices.Concat(r.asResp, r.asCaller); err == nil && len(targets) > 0 {
-			return OfferConnection, targets[0].IncidentID, nil
-		}
-		offer := OfferNothing
-		if r.self != (uuid.UUID{}) { // known also if the look for a report of theirs failed
+			offer, about = OfferConnection, targets[0].IncidentID
+		} else if r.self != (uuid.UUID{}) {
 			waits, alertErr := store.AlertWaits(ctx, r.self)
 			if waits && alertErr == nil {
 				offer = OfferAlert
 			}
 			err = errors.Join(err, alertErr)
 		}
+		open, openErr := r.openReports(ctx, store)
+		err = errors.Join(err, openErr)
 		// The questions ask the store again whether a report can go on. One that
 		// runs out before they do counts as waiting: the coordinator rings once too
 		// often, never not at all.
 		margin := doorOpTimeout
-		if offer == OfferAlert {
-			margin = alertOfferMax
+		if offer != OfferNothing {
+			margin = offeredMax
 		}
-		for _, open := range r.open {
-			if !open.Unaccepted {
+		for _, report := range open {
+			if !report.Unaccepted {
 				continue
 			}
 			window := resume - margin
 			if window <= 0 { // any report may run out meanwhile
-				open.Finished, window = true, resume
+				report.Finished, window = true, resume
 			}
 			beside.Go(func() {
-				if err := escalateWaiting(context.WithoutCancel(ctx), store, open, window); err != nil {
+				if err := escalateWaiting(context.WithoutCancel(ctx), store, report, window); err != nil {
 					count(failed)
-					log.Error("ivr repeat call not escalated", "incident", open.IncidentID, "err", err)
+					log.Error("ivr repeat call not escalated", "incident", report.IncidentID, "err", err)
 				}
 			})
 		}
-		return offer, uuid.UUID{}, err
+		return offer, about, err
 	}
 }
 

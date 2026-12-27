@@ -269,6 +269,10 @@ func TestOffers(t *testing.T) {
 	if got, _, err := Offers(&bridgeStore{responders: isResponder, alertWaits: true, failOpen: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferAlert {
 		t.Errorf("a report cannot be looked up, and an alert waits: offered %v, %v", got, err)
 	}
+	helped := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {mine}}, failOpen: true}
+	if got, about, err := Offers(helped, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil || got != OfferConnection || about != mine.IncidentID {
+		t.Errorf("a report cannot be looked up, and a helper is coming: offered %v about %v, %v", got, about, err)
+	}
 	// The connection that was found may not be the one that the bridge would make.
 	half := &bridgeStore{responders: isResponder, byCaller: map[string][]dispatch.BridgeTarget{responderNum: {mine}}, failMine: true}
 	if got, _, err := Offers(half, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
@@ -300,9 +304,9 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"finished, but not waiting":          {0, &bridgeStore{complete: true, accepted: true}, "", false, 0, 0},
 		"too old to go on with":              {resumeWindow + time.Second, &bridgeStore{}, "", true, 0, 0},
 		"runs out as the call begins":        {resumeWindow - time.Second, &bridgeStore{}, "", true, 0, 0},
-		"the caller can go on with it":       {resumeWindow - alertOfferMax/2, &bridgeStore{}, "", false, 0, 0},
-		"runs out while an alert is offered": {resumeWindow - alertOfferMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, 0},
-		"an alert, and time to go on":        {resumeWindow - 2*alertOfferMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0, 0},
+		"the caller can go on with it":       {resumeWindow - offeredMax/2, &bridgeStore{}, "", false, 0, 0},
+		"runs out while an alert is offered": {resumeWindow - offeredMax/2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, 0},
+		"an alert, and time to go on":        {resumeWindow - 2*offeredMax, &bridgeStore{responders: alert, alertWaits: true}, "", false, 0, 0},
 		"too old, the store is slow":         {resumeWindow + time.Second, &bridgeStore{slowWaits: slow}, "", true, 0, 0},
 		"the store is slow, they finish it":  {resumeWindow - time.Second, &bridgeStore{slowWaits: slow}, "finished", false, 0, 0},
 		"the first looks fail":               {resumeWindow + time.Second, &bridgeStore{failWaits: 2}, "", true, 0, 0},
@@ -312,7 +316,7 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0, 0},
 		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, "", true, 0, 0},
 		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1, 0},
-		"a finished report, a short window":  {0, &bridgeStore{complete: true, responders: alert, alertWaits: true}, "", true, 0, alertOfferMax},
+		"a finished report, a short window":  {0, &bridgeStore{complete: true, responders: alert, alertWaits: true}, "", true, 0, offeredMax},
 		"an old report, a short window":      {time.Hour, &bridgeStore{}, "", true, 0, doorOpTimeout},
 		"runs out within a short window":     {time.Second / 2, &bridgeStore{responders: alert, alertWaits: true}, "", true, 0, time.Second},
 		"accepted, a short window":           {time.Second / 2, &bridgeStore{accepted: true, responders: alert, alertWaits: true}, "", false, 0, time.Second},
@@ -360,15 +364,24 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 
 // Sauti cannot know which of their reports a caller rings about. Each one that
 // waits rings the coordinator, whatever the others are: one that they can go on
-// with, their latest, hides none.
+// with, their latest, hides none, and nor does one whose helper is on the way.
 func TestEachReportThatWaitsIsEscalated(t *testing.T) {
+	for _, want := range []Offer{OfferNothing, OfferConnection} {
+		eachReportThatWaits(t, want)
+	}
+}
+
+func eachReportThatWaits(t *testing.T, offer Offer) {
 	synctest.Test(t, func(t *testing.T) {
 		latest, old, finished, accepted := uuid.NewV7(), uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 		st := &bridgeStore{open: map[string]uuid.UUID{callerNum: latest}, goesOn: latest, more: []dispatch.OpenReport{
 			{IncidentID: old, Unaccepted: true}, {IncidentID: finished, Unaccepted: true, Finished: true}, {IncidentID: accepted, Finished: true}}}
+		if offer == OfferConnection {
+			st.byCaller = map[string][]dispatch.BridgeTarget{callerNum: {{IncidentID: accepted, Role: responder.RoleVHT, ResponderID: uuid.NewV7()}}}
+		}
 		var beside sync.WaitGroup
-		if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, &beside, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != OfferNothing {
-			t.Fatalf("offered %v %v", got, err)
+		if got, _, err := Offers(st, bridgeKeys{}, resumeWindow, &beside, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err != nil || got != offer {
+			t.Fatalf("offered %v %v, want %v", got, err, offer)
 		}
 		beside.Wait()
 		rung := []string{}
@@ -378,7 +391,7 @@ func TestEachReportThatWaitsIsEscalated(t *testing.T) {
 		slices.Sort(rung)
 		slices.Sort(st.escalated)
 		if !slices.Equal(st.escalated, rung) {
-			t.Fatalf("escalated %v, want %v", st.escalated, rung)
+			t.Fatalf("with offer %v escalated %v, want %v", offer, st.escalated, rung)
 		}
 	})
 }
@@ -454,8 +467,8 @@ func TestAnOfferEndsHoweverLateItsPromptIsReported(t *testing.T) {
 			if stopped := slices.Equal(a.stops, []string{pb}); stopped != (tc.ended > tc.questions) {
 				t.Errorf("began after %v, ended after %v: stopped %v", tc.began, tc.ended, a.stops)
 			}
-			if most := offerWithin + offerMax + 3*c.opt.OpTimeout; most >= alertOfferMax {
-				t.Errorf("an offer can take %v, and the margin is %v", most, alertOfferMax)
+			if most := offerWithin + offerMax + 3*c.opt.OpTimeout; most >= offeredMax {
+				t.Errorf("an offer can take %v, and the margin is %v", most, offeredMax)
 			}
 		})
 	}

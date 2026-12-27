@@ -283,16 +283,21 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 	st.asResp, st.asCaller = r.asResp, r.asCaller
 	switch {
 	case len(r.asResp) == 0 && len(r.asCaller) == 0:
+		open, err := r.openReports(octx, b.c.Store)
+		if err != nil {
+			b.c.Log.Error("bridge caller's reports not found", "err", err)
+			b.toCoordinator(ctx, st)
+			return
+		}
 		// The same answer, keys and timing for an unknown number, one with
 		// nothing open, and one whose report has nobody assigned yet: the
 		// bridge never tells who is registered or who has reported
-		// (ADR-0028). 0 reaches a coordinator; each open report that nobody has
-		// accepted (if none, the latest) is escalated quietly, off this call's
-		// path, so the coordinator line rings.
-		for i, o := range r.open {
-			if i == 0 || o.Unaccepted {
-				go b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID)
-			}
+		// (ADR-0028). 0 reaches a coordinator. They asked for a helper who is gone
+		// since the front door offered them, and Sauti cannot know for which report:
+		// each open one is escalated quietly, off this call's path, so the
+		// coordinator line rings.
+		for _, o := range open {
+			go b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID)
 		}
 		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
@@ -341,13 +346,20 @@ type reach struct {
 	asResp   []dispatch.BridgeTarget // the callers of the incidents they hold an open assignment on
 	asCaller []dispatch.BridgeTarget // the responders assigned to the open incidents the number reported
 	self     uuid.UUID               // the responder, if the number is one
-	open     []dispatch.OpenReport   // with nobody to reach, the open incidents the number reported
+	macs     []crypto.MAC            // the number's lookup hashes (nil: withheld or malformed)
+}
+
+// openReports finds the open incidents that the number reported.
+func (r reach) openReports(ctx context.Context, store BridgeStore) ([]dispatch.OpenReport, error) {
+	if len(r.macs) == 0 {
+		return nil, nil
+	}
+	return store.OpenReportsForCaller(ctx, r.macs)
 }
 
 // recognise finds what this number may reach. Nobody reaches themselves: an
 // incident the responder reported is not one of their callers, and they are
-// not one of their own helpers. Every number with nobody to reach is looked up
-// for an open report, so the lookups take the same course for all of them.
+// not one of their own helpers.
 func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from string) (reach, error) {
 	var r reach
 	p, perr := pii.ParsePhone(from)
@@ -360,6 +372,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 	if err != nil {
 		return r, err
 	}
+	r.macs = macs
 	self, isResponder, err := store.ResponderByPhone(ctx, macs)
 	if err != nil {
 		return r, err
@@ -387,10 +400,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 			}
 		}
 	}
-	if len(r.asResp) == 0 && len(r.asCaller) == 0 {
-		r.open, err = store.OpenReportsForCaller(ctx, macs)
-	}
-	return r, err
+	return r, nil
 }
 
 func roleBy(r responder.Role) string {
