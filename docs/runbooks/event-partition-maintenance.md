@@ -73,7 +73,7 @@ Platform lead.
 
 ## Verification
 
-`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. Then wait until the script ended more than 5 minutes ago, and run `sautictl verify-coverage`: it leaves out younger records, so before that it can pass over an event that the script moved.
+`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. Then wait until the script ended more than 5 minutes ago and `sauti_outbox_lag_seconds` is 0, and run `sautictl verify-coverage`: it leaves out younger records, so before that it can pass over an event that the script moved. It must report `coverage OK`. If it names a gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
 
 ## References
 

@@ -62,7 +62,9 @@ END
 $$;
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.incident_events
     FOR EACH STATEMENT EXECUTE FUNCTION op.append_only();
-SELECT op.ensure_event_partitions(3);
+--    Only the triggers. The relay makes the partitions: an event in the DEFAULT
+--    partition stops that, and must not stop this migration.
+SELECT op.ensure_event_partitions(-1);
 
 -- 2. What the check reads. The records of all four logs, in one form.
 CREATE VIEW op.audit_records AS
@@ -126,7 +128,7 @@ AS $$
         UNION ALL
         SELECT 'gone', x.* FROM (SELECT * FROM entry EXCEPT ALL SELECT * FROM record) x
     )
-    SELECT CASE WHEN count(DISTINCT odd.side) = 2 THEN 'changed' ELSE min(odd.side) END, odd.id, min(odd.type), (array_agg(odd.inc))[1]
+    SELECT CASE WHEN count(DISTINCT odd.side) = 2 THEN 'changed' ELSE min(odd.side) END, odd.id, coalesce(min(odd.type), ''), (array_agg(odd.inc))[1]
       FROM odd GROUP BY odd.id ORDER BY min(odd.at), odd.id
 $$;
 

@@ -139,6 +139,8 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 		// Nor does one whose entry is gone, or names no ID that can be read.
 		{"DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'session.started' AND id <> $1", ids[0]},
 		{`UPDATE op.outbox SET payload = payload || '{"event_id":"Jane Doe","incident_id":"Jane Doe","staff_id":"Jane Doe"}' WHERE payload ->> 'event_id' = $1::uuid::text`, ids[5]},
+		{`INSERT INTO op.outbox (id, topic, payload)
+			SELECT uuidv7(), 'audit', jsonb_build_object('occurred_at', recorded_at) FROM op.incident_events WHERE id = $1`, ids[0]}, // no type
 		{`UPDATE op.outbox SET payload = payload || '{"occurred_at":"Jane Doe"}' WHERE payload ->> 'event_id' = $1::uuid::text`, ids[6]},
 	} {
 		if _, err := pgtest.Rewrite(ctx, owner, change.sql, change.id); err != nil {
@@ -162,7 +164,7 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{audit.GapChanged + " incident.flagged", audit.GapChanged + " incident.flagged", audit.GapNoRecord + " incident.flagged",
-		audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " incident.flagged",
+		audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " ",
 		audit.GapNoEntry + " session.started", audit.GapNoEntry + " incident.escalated",
 		audit.GapNoEntry + " incident.flagged", audit.GapNoRecord + " incident.flagged", // the entry names no ID
 		audit.GapNoEntry + " incident.flagged"} // the entry has no time
@@ -214,48 +216,59 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var row, event, good string
-	if err := owner.QueryRow(ctx, "SELECT id::text, payload ->> 'event_id', payload::text FROM op.outbox WHERE payload ->> 'incident_id' = $1", o.IncidentID.String()).Scan(&row, &event, &good); err != nil {
-		t.Fatal(err)
-	}
 	other, err := s.OpenIncident(ctx, openParams(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.outbox SET payload = '{"occurred_at":"never","more":"x"}' WHERE id = $1`, row); err != nil {
-		t.Fatal(err)
+	entry := func(incident uuid.UUID) (id, payload string) {
+		t.Helper()
+		if err := owner.QueryRow(ctx, "SELECT id::text, payload::text FROM op.outbox WHERE payload ->> 'incident_id' = $1", incident.String()).Scan(&id, &payload); err != nil {
+			t.Fatal(err)
+		}
+		return id, payload
 	}
-	var older string // it has no entry either
-	if _, err := pgtest.Rewrite(ctx, owner, `INSERT INTO op.incident_events (incident_id, seq, recorded_at, type, actor_kind, payload, idem_key)
-		VALUES ($1, 1000, now() - interval '2 minutes', 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID); err != nil {
-		t.Fatal(err)
+	row, good := entry(o.IncidentID)
+	second, others := entry(other.IncidentID)
+	rewrite := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pgtest.Rewrite(ctx, owner, sql, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := owner.QueryRow(ctx, "SELECT id::text FROM op.incident_events WHERE idem_key = 'by-hand'").Scan(&older); err != nil {
-		t.Fatal(err)
-	}
-	correct := func(row, event string) error {
+	// A record of the same moment that has no entry is not this row's.
+	rewrite(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID)
+	correct := func(row string) error {
 		return pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
-			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<event_id>", event).Replace(string(m[1])))
+			_, err := tx.Exec(ctx, strings.ReplaceAll(string(m[1]), "<outbox_id>", row))
 			return err
 		})
 	}
-	for name, err := range map[string]error{
-		"another record, which has its entry": correct(row, other.EventID.String()),
-		"a record of another time":            correct(row, older),
-		"no such record":                      correct(row, row),
-		"no such row":                         correct(event, event),
+	const broken = "UPDATE op.outbox SET payload = $2 WHERE id = $1"
+	for name, payload := range map[string]string{
+		"a row without its hash":      `{"event_id":"` + o.EventID.String() + `"}`,
+		"the hash of another entry's": others,
 	} {
-		if pgCode(err) != "P0001" {
+		rewrite(broken, row, payload)
+		if err := correct(row); pgCode(err) != "P0001" {
 			t.Errorf("%s: %v, want a refusal", name, err)
 		}
+	}
+	var sum string
+	if err := owner.QueryRow(ctx, "SELECT $1::jsonb ->> 'payload_sha256'", good).Scan(&sum); err != nil {
+		t.Fatal(err)
+	}
+	// Whatever else the row says, its hash names the record.
+	rewrite(broken, row, `{"payload_sha256":"`+sum+`","event_id":"`+other.EventID.String()+`","occurred_at":"never","more":"x"}`)
+	if err := correct(o.EventID.String()); pgCode(err) != "P0001" {
+		t.Errorf("no such row: %v, want a refusal", err)
 	}
 	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
 		t.Errorf("after a refusal: %v, want SA403", err)
 	}
-	if err := correct(row, event); err != nil {
+	if err := correct(row); err != nil {
 		t.Fatalf("the script: %v", err)
 	}
-	if err := correct(row, event); err != nil {
+	if err := correct(row); err != nil {
 		t.Errorf("the script again, before the relay has the row: %v", err)
 	}
 	var now string
@@ -265,6 +278,15 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
 		t.Errorf("after the script: %v, want SA403", err)
 	}
+	// A good row, but its ID is of two hours ago.
+	var odd string
+	rewrite("UPDATE op.outbox SET id = uuidv7(interval '-2 hours') WHERE id = $1", second)
+	if err := owner.QueryRow(ctx, "SELECT min(id::text) FROM op.outbox").Scan(&odd); err != nil {
+		t.Fatal(err)
+	}
+	if err := correct(odd); pgCode(err) != "P0001" {
+		t.Errorf("a row whose ID is of another time: %v, want a refusal", err)
+	}
 	batch, err := storeAs(t, c, "op_relay").Claim(ctx, audit.TopicAudit, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +295,7 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err := batch.Complete(ctx, []uuid.UUID{uuid.MustParse(row)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := correct(row, event); pgCode(err) != "P0001" {
+	if err := correct(row); pgCode(err) != "P0001" {
 		t.Errorf("a row that is delivered: %v, want a refusal", err)
 	}
 }

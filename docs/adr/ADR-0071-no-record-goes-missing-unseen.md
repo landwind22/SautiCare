@@ -30,7 +30,7 @@ Chosen option: **the logs refuse to be changed, and a command compares the store
 ### Consequences
 
 * Good: an event that was deleted, changed or written past the write path is named.
-* Neutral: a correction of the outbox needs a migration that switches the trigger off and on again. The runbook for a poison row has it.
+* Neutral: a correction of the outbox needs a migration that switches the trigger off and on again. The runbook for a poison row has it: its script takes the record that the row's salted hash proves to be its own, and refuses the row otherwise.
 * Neutral: the check reads the whole store. Run it at night, beside `verify-ledger`.
 * Limit: **a table's owner or a superuser can take the trigger off.** If they delete an event and its entry before the relay has delivered it, which takes seconds, neither store knows of it. Only a log on another machine can show that (pgAudit, R-16, P0). Until then it is an open risk. The operator and the Data Protection Officer must accept it before go-live.
 * Limit: **three columns of an event are in no hash:** `actor_kind` (a caller, a responder, staff or Sauti), `seq` and `idem_key`. Somebody who can take the trigger off can change them, and the check does not show it. The time, the type, the incident, the person, the logic version and the payload are covered. To add the others needs a second version of the hash, together with the event's ID (see below).
@@ -47,6 +47,8 @@ Chosen option: **the logs refuse to be changed, and a command compares the store
 
 ## Confirmation
 
+- `internal/platform/pg/schemas_integration_test.go::TestAStrayEventDoesNotStopTheUpgrade`.
+- `cmd/demo/board_test.go::TestASlowWriteIsNoGap`.
 - `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`, `::TestAuditGapsFindsARewrittenRecord`, `::TestTheRunbookMovesStrayEvents`, `::TestTheRunbookCorrectsAPoisonRow`.
 - `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap`, `::TestAGapShowsOnlySautisOwnTypes`, `::TestCoverageFailsWhenAStoreCannotBeRead`.
 - `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`, `::TestVerifyCoverageNeedsBothStores`.

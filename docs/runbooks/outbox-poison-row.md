@@ -35,10 +35,8 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
 1. Fix the producer in a pull request: a forward migration that corrects `op.enqueue_audit`, or relay code that accepts a new, reviewed field.
 2. A malformed row that cannot be relayed is corrected by a forward migration, under a deviation record. It is never deleted silently.
    1. Keep the row as it was (Diagnosis step 1) with the deviation record. If it holds personal data, keep it with the breach case instead, and write none of it into the migration.
-   2. Find its record. Do not take the row's `event_id` for true: what broke the row can have changed that as well, and a wrong entry cannot be taken back from the ledger. Run `sautictl verify-coverage --all`, more than 5 minutes after the row was written. It names the row as `an entry that cannot be read`, and those that wait behind it as `an entry that is not in the ledger`. Look for `a record without its entry`:
-      - There is one. That record is the one, whatever the row says. If there are several, compare their type and incident with what is left of the row. If more than one still fits, stop and call the platform lead.
-      - There is none. Then the row's own `event_id`, time, type and hash agree with a record, and only its form is wrong. That record is the one.
-   3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from the record. It fails, and changes nothing, unless it corrects exactly one row that is not delivered, from a record of the same minute that no other entry names:
+   2. See that the ledger does not have the entry. As `audit_reader`: `SELECT seq FROM audit.entries WHERE entry_id = '<outbox_id>';`. If it has, somebody changed the row after the relay had read it. The relay would leave the ledger's entry as it is and mark the row delivered. Do not correct the row: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)).
+   3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from its record. The row's `payload_sha256` says which record that is: the hash covers the record's own random salt, so no other record has it. The row's `event_id` is no proof, nor is a record that happens to have no entry. The script fails, and changes nothing, unless it corrects exactly one row that is not delivered, from a record that no other entry names and that was made within a minute of the row's own ID:
 
       ```sql
       ALTER TABLE op.outbox DISABLE TRIGGER append_only;
@@ -51,18 +49,21 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
                                               'incident_id', r.inc, 'staff_id', r.staff, 'logic_version', r.logic,
                                               'payload_sha256', op.payload_sum(r.salt, r.payload))
             FROM op.audit_records r
-           WHERE o.id = '<outbox_id>' AND o.delivered_at IS NULL AND r.id = '<event_id>'
-             AND r.at BETWEEN o.created_at - interval '1 minute' AND o.created_at + interval '1 minute'
+           WHERE o.id = '<outbox_id>' AND o.delivered_at IS NULL
+             AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute'
+             AND op.payload_sum(r.salt, r.payload) = o.payload ->> 'payload_sha256'
              AND NOT EXISTS (SELECT 1 FROM op.outbox x WHERE x.id <> o.id AND x.payload ->> 'event_id' = r.id::text);
           GET DIAGNOSTICS v_rows = ROW_COUNT;
           IF v_rows <> 1 THEN
-              RAISE EXCEPTION 'no row corrected: a wrong ID, a delivered row, or a record of another time or with an entry of its own';
+              RAISE EXCEPTION 'no row corrected: a wrong ID, a delivered row, or no record of its time that has its hash and no other entry';
           END IF;
       END
       $$;
       ALTER TABLE op.outbox ENABLE TRIGGER append_only;
       ```
-   4. A row that somebody wrote by hand has no record. It is evidence: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)) before you correct anything.
+   4. If the script fails, stop and call the platform lead. The row does not prove which record it belongs to, and a wrong entry cannot be taken back from the ledger. There are two causes:
+      - A fault in the producer, or a wrong clock. The next migration then needs its own proof, such as the producer's code and every row that it broke, and its own review. If the row's ID is not of its record's time, `verify-coverage` goes on to name it. The deviation record says so.
+      - Somebody wrote the row by hand or changed its record. It is evidence: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)) before you correct anything.
 3. Do nothing to the outbox-relay after a migration: it goes on within a minute. Relay code that accepts a new field needs a deployment.
 
 ## Escalation

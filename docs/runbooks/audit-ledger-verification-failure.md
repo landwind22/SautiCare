@@ -44,7 +44,7 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
    | `an entry whose record is gone` | Somebody deleted the record, or moved it to another time |
    | `a record that is not what was entered` | Somebody changed the record |
    | `an entry that is not what the ledger holds` | The outbox row or the ledger entry was changed. `verify-ledger` with the witness says whether it was the ledger |
-   | `a ledger entry that the operational store does not know` | Somebody removed the record and its outbox row. The ledger still has the time, the type and the incident |
+   | `a ledger entry that the operational store does not know` | Somebody removed its outbox row. The ledger still has the time, the type and the incident. If a line `a record without its entry` has the same type and incident, the record is still there. If none has, the record is gone too |
    | `an entry whose ID was not made when the record was` | The database's clock moved by more than an hour, or somebody wrote the row by hand. It also stands for an entry whose ID is of tomorrow or later |
    | `a record of a time that cannot be` | The record is dated tomorrow or later, or before 2026. Somebody changed it, or the database's clock was wrong when it was made |
    | `an entry that cannot be read` | See [outbox-poison-row.md](outbox-poison-row.md) |

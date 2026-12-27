@@ -595,6 +595,34 @@ func TestTheUpgradeKnowsWhichEscalationRang(t *testing.T) {
 	}
 }
 
+// A store that kept an event in the DEFAULT partition can make no partition for
+// that month. It gets the protection of its logs all the same (0054).
+func TestAStrayEventDoesNotStopTheUpgrade(t *testing.T) {
+	ctx := pgtest.Context(t)
+	owner, _ := emptyOperational(t)
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "0053")); err != nil {
+		t.Fatal(err)
+	}
+	inc := uuid.NewV7()
+	if _, err := owner.Exec(ctx, `DO $$ BEGIN EXECUTE 'DROP TABLE op.incident_events_y' || to_char(now() AT TIME ZONE 'UTC', 'YYYY"m"MM'); END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incidents (id, reference, channel, state, version, t1) VALUES ($1, '1234567894', 'ivr', 'dispatching', 1, now())`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1, 'incident.escalated', 'system', '{}', 'k')`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "9999")); err != nil {
+		t.Fatal(err)
+	}
+	var stray, bare int
+	if err := owner.QueryRow(ctx, `SELECT op.default_partition_rows(), (SELECT count(*) FROM pg_inherits h WHERE h.inhparent = 'op.incident_events'::regclass
+		AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = h.inhrelid AND t.tgname = 'no_truncate'))`).Scan(&stray, &bare); err != nil || stray != 1 || bare != 0 {
+		t.Errorf("%d stray events, %d partitions without the trigger, %v; want 1 and 0", stray, bare, err)
+	}
+}
+
 // operationalUpTo is the operational store's migrations to version last.
 func operationalUpTo(t *testing.T, last string) fstest.MapFS {
 	t.Helper()

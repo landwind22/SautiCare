@@ -139,11 +139,11 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, before, lat
 		}
 		for _, row := range page {
 			at := made(row.ID)
-			if !at.Before(before) && !at.After(latest) {
+			req, err := ParseOutboxPayload(row)
+			if young := !at.Before(before) && !at.After(latest); young && (err != nil || !req.OccurredAt.Before(before)) {
 				continue // perhaps still on its way
 			}
 			c.Queued++
-			req, err := ParseOutboxPayload(row)
 			gap := Gap{ID: row.ID, EventType: req.EventType, IncidentID: req.IncidentID}
 			switch {
 			case err != nil:

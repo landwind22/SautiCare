@@ -300,6 +300,16 @@ type auditResult struct {
 	Drift          int    `json:"drift"`
 }
 
+// settled looks twice if all that is wrong is that entries are not in the ledger:
+// a slow write that commits during the look shows the same.
+func settled(look func() ([]audit.Gap, error)) ([]audit.Gap, error) {
+	gaps, err := look()
+	if err != nil || len(gaps) == 0 || slices.ContainsFunc(gaps, func(g audit.Gap) bool { return g.Problem != audit.GapNotInLog }) {
+		return gaps, err
+	}
+	return look()
+}
+
 // verifyLedger signs a checkpoint of the ledger head, as `sautictl
 // checkpoint` does (anchored on the witness, so a rewritten history is
 // refused, never signed), then runs `sautictl verify-ledger` with the
@@ -356,18 +366,23 @@ func (st *stack) verifyLedger(ctx context.Context) (auditResult, error) {
 		return res, err
 	}
 	res.Projections, res.Drift = checked, len(drift)
-	// A record from a second before the count is written and queued by then.
-	var before time.Time
-	if err := st.ro.QueryRow(ctx, `SELECT op.audit_count(), count(*) FILTER (WHERE delivered_at IS NULL), statement_timestamp() - interval '1 second'
-		  FROM op.outbox WHERE topic = 'audit'`).Scan(&res.Records, &res.Pending, &before); err != nil {
+	gaps, err := settled(func() (gaps []audit.Gap, err error) {
+		// A record from a second before the count is nearly always queued by then.
+		var before time.Time
+		res.Compared = ""
+		if err := st.ro.QueryRow(ctx, `SELECT op.audit_count(), count(*) FILTER (WHERE delivered_at IS NULL), statement_timestamp() - interval '1 second'
+			  FROM op.outbox WHERE topic = 'audit'`).Scan(&res.Records, &res.Pending, &before); err != nil || res.Pending > 0 {
+			return nil, err
+		}
+		res.Compared = before.UTC().Format(time.RFC3339)
+		_, err = audit.VerifyCoverage(ctx, opstore.New(st.ro), reader, before, func(g audit.Gap) { gaps = append(gaps, g) })
+		return gaps, err
+	})
+	if err != nil {
 		return res, err
 	}
-	if res.Pending == 0 {
-		c, err := audit.VerifyCoverage(ctx, opstore.New(st.ro), reader, before, func(g audit.Gap) { res.Problem = cmp.Or(res.Problem, g.String()) })
-		if err != nil {
-			return res, err
-		}
-		res.Compared, res.Gaps = before.UTC().Format(time.RFC3339), c.Gaps
+	if res.Gaps = int64(len(gaps)); res.Gaps > 0 {
+		res.Problem = cmp.Or(res.Problem, gaps[0].String())
 	}
 	res.OK = rep.OK() && res.Problem == "" && len(drift) == 0 && res.Gaps == 0
 	return res, nil
