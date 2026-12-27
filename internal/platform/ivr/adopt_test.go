@@ -327,30 +327,45 @@ func lineRig(t *testing.T, cs *coordStore) (Outbound, *CoordinatorCalls, *alertA
 }
 
 // Asterisk names a call that the last leader placed. Its line is held from then
-// on, until the call is served, and not for ever if it never is. A call to the
-// backup line holds none.
+// on, however long it takes until the call is served. A call that is gone by then
+// holds it no longer, nor does one that is never served, once the event stream
+// is back. A call to the backup line holds none.
 func TestAFoundCallHoldsItsLineBeforeItIsServed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ours, backup bool // this process placed the call; the call is to the backup line
 		waited       time.Duration
+		then         func(ctx context.Context, k *CoordinatorCalls, serve func(context.Context))
 		want         int
 	}{
-		"at once":                              {want: 0},
-		"never served":                         {waited: lineUnknownFor + time.Second, want: 1},
+		"at once":     {want: 0},
+		"served late": {waited: time.Hour, want: 0},
+		"gone when it is served": {then: func(ctx context.Context, _ *CoordinatorCalls, serve func(context.Context)) {
+			serve(ctx)
+		}, want: 1},
+		"gone, and never served": {then: func(ctx context.Context, k *CoordinatorCalls, _ func(context.Context)) {
+			k.reconcile(ctx)
+		}, want: 1},
 		"the backup line":                      {backup: true, want: 1},
 		"placed by this process, and rings on": {ours: true, waited: lineUnknownFor + time.Second, want: 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, k, a, _ := lineRig(t, &coordStore{})
+				o, k, a, _ := lineRig(t, &coordStore{})
 				if !tc.ours {
 					k.freeLine("out-1")
 				}
 				if tc.backup {
 					a.channels[0].Args = append(slices.Clone(a.channels[0].Args), backupArg)
 				}
-				k.looked(a.channels, true)
+				serve, err := o.Adopt(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
 				after(tc.waited)
+				if tc.then != nil {
+					a.set(func() { a.gone = map[string]bool{"out-1": true} })
+					tc.then(t.Context(), k, serve)
+				}
 				if n, err := k.RunOnce(t.Context()); n != tc.want || err != nil {
 					t.Fatalf("rang %d %v, want %d", n, err, tc.want)
 				}
