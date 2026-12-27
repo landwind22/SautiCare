@@ -34,12 +34,12 @@
 1. As the store owner, run this script during low traffic. It is one transaction; save it to a file and run it with `psql -v ON_ERROR_STOP=1 -f <file>`, so any error stops it and the transaction rolls back.
    - The DEFAULT partition is detached first, because PostgreSQL refuses to create a partition for a range that rows in the DEFAULT partition already hold.
    - Once detached, a row whose month has no partition has nowhere to go. The script therefore creates a partition for **every month that holds stray rows** (Diagnosis step 2), including past months and months beyond the three-month window of `op.ensure_event_partitions`. It uses the same name pattern and UTC month bounds as that function.
+   - A new, empty DEFAULT partition replaces the old one. The old one is dropped, not emptied: nobody can `TRUNCATE` a table of the event log ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). `op.ensure_event_partitions` runs last, because it also gives every new partition that protection.
    - `DETACH PARTITION` blocks every write to `op.incident_events` until `COMMIT`, and intake connections give up after their 5 s `statement_timeout`, so keep the transaction short.
 
    ```sql
    BEGIN;
    ALTER TABLE op.incident_events DETACH PARTITION op.incident_events_default;
-   SELECT op.ensure_event_partitions(3);
    DO $$
    DECLARE
        v_month date;
@@ -60,8 +60,9 @@
    END
    $$;
    INSERT INTO op.incident_events SELECT * FROM op.incident_events_default;
-   TRUNCATE op.incident_events_default;
-   ALTER TABLE op.incident_events ATTACH PARTITION op.incident_events_default DEFAULT;
+   DROP TABLE op.incident_events_default;
+   CREATE TABLE op.incident_events_default PARTITION OF op.incident_events DEFAULT;
+   SELECT op.ensure_event_partitions(3);
    COMMIT;
    ```
 2. This moves rows without changing them, so their IDs, timestamps and hashes are preserved. Record it as a maintenance deviation, listing the partitions the script created.
@@ -72,8 +73,8 @@ Platform lead.
 
 ## Verification
 
-`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes.
+`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` and `sautictl verify-coverage` pass.
 
 ## References
 
-ADR-0003; `db/operational/migrations/0001_core.sql`; `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported`.
+ADR-0003; `db/operational/migrations/0001_core.sql`; `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported`; the script above runs in `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookMovesStrayEvents`.

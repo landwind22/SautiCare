@@ -521,7 +521,7 @@ func auditOK(t *testing.T, c client) {
 		if !res.OK {
 			t.Fatalf("audit failed: %+v", res)
 		}
-		return res.Pending == 0 && res.Entries == res.Events && res.Entries > 0 && res.CheckpointSeq == res.Entries
+		return res.Pending == 0 && res.Entries == res.Records && res.Entries > 0 && res.CheckpointSeq == res.Entries
 	})
 	if res.WitnessesOK == 0 || res.Drift != 0 {
 		t.Fatalf("audit %+v", res)

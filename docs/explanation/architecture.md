@@ -38,7 +38,7 @@ C4Container
 title Sauti Dispatch — containers (laboratory MVP, production controls remain P0)
 Container(intake, "intake-gw", "Go", "USSD callbacks, sessions, (M1) Tool 1 + triage")
 Container(relay, "outbox-relay", "Go", "Outbox to audit ledger; signed checkpoints")
-Container(ctl, "sautictl", "Go CLI", "migrate, verify-ledger, verify-projections, demo")
+Container(ctl, "sautictl", "Go CLI", "migrate, verify-ledger, verify-coverage, verify-projections, demo")
 Container(dispatch, "dispatch-worker", "Go + DBOS", "Rings, alert ladder, forwarding (M2)")
 Container(ivr, "ivr-controller", "Go + Asterisk ARI", "Tool 1 on the voice line (M1); alert calls, masked bridge (M2)")
 Container(console, "console-api + console", "Go Connect / React", "Live board (M5)")
@@ -111,7 +111,7 @@ Three properties follow from this design:
 | Defence in depth for PII | `internal/pii/pii.go` masking types, `internal/platform/logging/redact.go`, typed audit columns |
 | Egress allowlist | `internal/platform/egress/egress.go` |
 | One incident never holds up another on the draft 912 link | `internal/emslink/delivery.go` |
-| Verifiers | `sautictl verify-ledger`, `sautictl verify-projections` |
+| Verifiers | `sautictl verify-ledger`, `sautictl verify-coverage`, `sautictl verify-projections` |
 
 ## What is built, and what still waits
 

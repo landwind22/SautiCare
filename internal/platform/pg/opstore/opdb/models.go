@@ -48,6 +48,17 @@ type OpAssignment struct {
 	ReleasedAt  pgtype.Timestamptz
 }
 
+type OpAuditRecord struct {
+	ID      pgtype.UUID
+	At      pgtype.Timestamptz
+	Type    string
+	Inc     pgtype.UUID
+	Staff   pgtype.UUID
+	Logic   *string
+	Salt    []byte
+	Payload []byte
+}
+
 type OpAvailability struct {
 	ResponderID pgtype.UUID
 	Period      pgtype.Range[pgtype.Timestamptz]

@@ -23,6 +23,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/logging"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 	"sautihealth.com/sauti/internal/platform/sim"
 	"sautihealth.com/sauti/internal/platform/wiring"
 )
@@ -238,7 +239,7 @@ func TestACallerCutOffAtTheLastQuestionRingsBack(t *testing.T) {
 				t.Fatalf("not cut off at the last question: %+v", first)
 			}
 			owner := r.c.Owner(t, pg.StoreOperational)
-			if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = recorded_at - $2 * interval '1 second' WHERE incident_id = $1", first.ID, tc.later.Seconds()); err != nil {
+			if _, err := pgtest.Rewrite(ctx, owner, "UPDATE op.incident_events SET recorded_at = recorded_at - $2 * interval '1 second' WHERE incident_id = $1", first.ID, tc.later.Seconds()); err != nil {
 				t.Fatal(err)
 			}
 			fake := startIVR(t, r)

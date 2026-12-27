@@ -354,6 +354,10 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	if rep.LedgerEntries != int64(rep.Events) {
 		return rep, fmt.Errorf("step 4: ledger has %d entries for %d events", rep.LedgerEntries, rep.Events)
 	}
+	covered, err := audit.VerifyCoverage(ctx, opstore.New(roPool), reader, 0)
+	if err != nil || covered.Gaps > 0 {
+		return rep, fmt.Errorf("step 4: records and ledger do not agree: %v: %w", covered.First, err)
+	}
 	super, err := pgx.Connect(ctx, r.st.SuperDSN(pg.StoreAudit))
 	if err != nil {
 		return rep, err
@@ -372,7 +376,7 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	if rep.PIIInLedger {
 		return rep, errors.New("step 4: a phone number reached the audit ledger")
 	}
-	r.say("✓ step 4: %d ledger entries, one per event; no caller or responder number in any entry", rep.LedgerEntries)
+	r.say("✓ step 4: verify-coverage OK: %d ledger entries, one per event; no caller or responder number in any entry", rep.LedgerEntries)
 
 	// Step 5: checkpoint.
 	witnessDir := filepath.Join(work, "witness")

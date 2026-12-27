@@ -27,7 +27,7 @@ Add `--keep` to keep the databases for inspection. The run's work directory stay
 | 1 | A simulated caller completes Tool 1 on USSD (placeholder wording): the incident opens on the first callback with T1 from the database clock, is classified red by the signed triage table after screen 5, gets T2 after screen 7, and the closing screen carries the Damm-valid 3-3-4 reference |
 | 2 | Fixture events (classification, T2…T7, closure) pass the single write path |
 | 3 | outbox-relay delivers every outbox row to the audit ledger |
-| 4 | One ledger entry per event, and no phone number anywhere in the ledger |
+| 4 | One ledger entry per event, `verify-coverage` finds no gap, and no phone number anywhere in the ledger |
 | 5 | An ML-DSA-65 checkpoint is signed and written to the write-once witness |
 | 6 | `verify-ledger` and `verify-projections` pass |
 | 7 | Flipping one byte of entry 3 as a superuser makes verification fail at sequence 3 |

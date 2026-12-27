@@ -364,3 +364,13 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | A place without a name leaves no gap, and a typed ŋ is kept as ng' and normalised like the stored names | `internal/respond/ussd_test.go::TestAnUnnamedPlaceLeavesNoGap`; `internal/platform/channels/sms_test.go::TestAnSMSHasNoGapForAnUnnamedPlace`; `internal/intake/machine_test.go::TestLugandaEngIsAcceptedAsNgApostrophe`; `internal/location/gazetteer_test.go::TestNormalise` |
 | A file in which two places of one ward share a name, as a caller's text is compared, is refused. A version that was loaded before this rule is not checked again | `internal/location/gazetteer_test.go::TestPlacesOfAWardHaveDifferentNames` |
 | The approved wording, the real code and number, and the recordings | none: they need the PI, the networks and the studio |
+
+## No record goes missing unseen (ADR-0071)
+
+| Capability / invariant | Proof |
+|---|---|
+| Nobody changes or removes an event or an outbox row. The relay marks a row as delivered, once. No role that a program uses can take a trigger off | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers` |
+| A record that an owner deleted, changed or wrote past the write path is named, before the relay had it or after. The record alone is enough to find it | `internal/platform/pg/opstore/audit_integration_test.go::TestAuditGapsFindsARewrittenRecord`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`; `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap` |
+| A store that cannot be read is no proof | `internal/audit/reconcile_test.go::TestCoverageFailsWhenAStoreCannotBeRead`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverageNeedsBothStores` |
+| The runbook's script moves stray events and keeps the protection | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookMovesStrayEvents` |
+| An owner who deletes an event and its entry before the relay delivers it leaves a trace on another machine | none: it needs pgAudit on the real host (P0, R-16) |

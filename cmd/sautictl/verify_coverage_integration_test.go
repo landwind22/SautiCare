@@ -1,0 +1,134 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"sautihealth.com/sauti/internal/audit"
+	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/devkeys"
+	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/auditstore"
+	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
+)
+
+// F-47: the check passes on a healthy store, waits for the relay, and names a
+// record that somebody removed or changed, before the relay had it or after.
+func TestVerifyCoverage(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx := pgtest.Context(t)
+	pool := func(s pg.Store, role string) *pgxpool.Pool {
+		p, err := pg.Connect(ctx, c.DSN(s, role), "test", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+		return p
+	}
+	keys, err := devkeys.Open(devKeys(t), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := incident.NewService(opstore.New(pool(pg.StoreOperational, "op_intake")), crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, rand.Reader)
+	relay := audit.NewRelay(opstore.New(pool(pg.StoreOperational, "op_relay")), auditstore.New(pool(pg.StoreAudit, "audit_appender")), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, 50)
+	report := func() uuid.UUID {
+		t.Helper()
+		phone, _ := pii.ParsePhone("0772123456")
+		o, err := svc.StartSession(ctx, incident.StartSession{Channel: incident.ChannelUSSDAT, ProviderSessionID: "ATUid_" + uuid.NewV4().String(), Phone: phone, IdemKey: "start"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.IncidentID
+	}
+	deliver := func() {
+		t.Helper()
+		for n := 1; n > 0; {
+			if n, err = relay.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	verify := func(olderThan string, gaps int, want ...string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		got := Main([]string{"verify-coverage", "--dsn", c.DSN(pg.StoreOperational, "op_readonly"), "--audit-dsn", c.DSN(pg.StoreAudit, "audit_reader"), "--older-than", olderThan}, &out, &errOut)
+		if got != min(gaps, 1) || !strings.Contains(out.String(), fmt.Sprintf("gaps=%d\n", gaps)) || strings.Contains(out.String(), "coverage OK") != (gaps == 0) {
+			t.Errorf("exit %d, want %d gaps:\n%s%s", got, gaps, &out, &errOut)
+		}
+		for _, w := range want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("no %q in:\n%s", w, &out)
+			}
+		}
+	}
+
+	verify("0s", 0) // an empty store
+	first, second, third := report(), report(), report()
+	verify("1h", 0) // the relay may still be on its way
+	verify("0s", 3, audit.GapNotInLog, first.String(), second.String(), third.String())
+	deliver()
+	verify("0s", 0, "entries queued=3 in the ledger=3 gaps=0")
+
+	owner := c.Owner(t, pg.StoreOperational)
+	exec := func(sql string, id uuid.UUID) {
+		t.Helper()
+		if _, err := pgtest.Rewrite(ctx, owner, sql, [16]byte(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("DELETE FROM op.incident_events WHERE incident_id = $1", first)
+	verify("0s", 1, audit.GapNoRecord+": ", "incident="+first.String())
+	exec("UPDATE op.incident_events SET type = 'incident.flagged', payload = '{\"flag\":\"x\"}' WHERE incident_id = $1", second)
+	verify("0s", 2, "incident="+first.String(), audit.GapChanged+": ")
+
+	// Whoever makes the entry fit, and hides it behind a date, meets the ledger.
+	if _, err := owner.Exec(context.WithoutCancel(ctx), `ALTER TABLE op.outbox DISABLE TRIGGER append_only;
+		UPDATE op.outbox o SET created_at = 'infinity', payload = o.payload || jsonb_build_object('event_type', e.type, 'payload_sha256',
+			encode(sha256(e.payload_salt || convert_to(e.payload::text, 'UTF8')), 'hex'))
+		  FROM op.incident_events e WHERE (o.payload ->> 'event_id')::uuid = e.id AND e.type = 'incident.flagged';
+		ALTER TABLE op.outbox ENABLE TRIGGER append_only`); err != nil {
+		t.Fatal(err)
+	}
+	verify("0s", 2, "incident="+first.String(), audit.GapLedger+": ", "incident="+second.String())
+
+	// Whoever removes the entry as well meets the ledger.
+	if _, err := owner.Exec(context.WithoutCancel(ctx), `ALTER TABLE op.outbox DISABLE TRIGGER no_delete;
+		DELETE FROM op.outbox WHERE (payload ->> 'incident_id')::uuid IN (SELECT id FROM op.incidents) AND (payload ->> 'event_type') IN ('session.started', 'incident.flagged');
+		ALTER TABLE op.outbox ENABLE TRIGGER no_delete`); err != nil {
+		t.Fatal(err)
+	}
+	exec("DELETE FROM op.incident_events WHERE incident_id <> $1", uuid.UUID{})
+	verify("0s", 3, audit.GapNotQueued, first.String(), second.String(), third.String())
+}
+
+func TestVerifyCoverageNeedsBothStores(t *testing.T) {
+	t.Setenv("SAUTI_DSN", "")
+	t.Setenv("SAUTI_AUDIT_DSN", "")
+	for name, args := range map[string][]string{
+		"no store":         {},
+		"no ledger":        {"--dsn", unreachableDSN},
+		"no records":       {"--audit-dsn", unreachableDSN},
+		"a negative delay": {"--dsn", unreachableDSN, "--audit-dsn", unreachableDSN, "--older-than", "-1s"},
+	} {
+		var out, errOut bytes.Buffer
+		start := time.Now()
+		if code := Main(append([]string{"verify-coverage"}, args...), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "--") || time.Since(start) > time.Second {
+			t.Errorf("%s: exit %d after %v: %s", name, code, time.Since(start), &errOut)
+		}
+	}
+}

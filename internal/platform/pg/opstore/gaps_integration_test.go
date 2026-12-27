@@ -16,6 +16,7 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 )
 
 // ADR-0068: a second emergency near a first one, whose patient has already
@@ -80,7 +81,7 @@ func TestTheMostDangerousCaseIsRungFirst(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	owner := r.c.Owner(t, pg.StoreOperational)
-	if _, err := owner.Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
+	if _, err := pgtest.Rewrite(ctx, owner, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
 		t.Fatal(err)
 	}
 	// Recorded oldest first, in the reverse of the order they must ring in.

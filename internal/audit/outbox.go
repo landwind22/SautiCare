@@ -1,13 +1,11 @@
 package audit
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"time"
@@ -25,7 +23,9 @@ var ErrInvalidPoll = errors.New("audit: relay poll interval must be positive")
 // TopicAudit is the outbox topic relayed into the ledger.
 const TopicAudit = "audit"
 
-// outboxPayload is exactly what op.enqueue_audit writes. Decoding is strict.
+// outboxPayload is exactly what op.enqueue_audit writes. Decoding is strict: a
+// name counts only as it is written here, as in PostgreSQL. A reader that also took
+// "payload_ſha256" could be shown another hash than op.audit_gaps.
 type outboxPayload struct {
 	EntryID       string  `json:"entry_id"`
 	EventID       string  `json:"event_id"`
@@ -53,14 +53,9 @@ func ParseOutboxPayload(r OutboxRow) (AppendRequest, error) {
 	poison := func(why string, args ...any) (AppendRequest, error) {
 		return AppendRequest{}, fmt.Errorf("%w: row %s: %s", ErrPoisonRow, r.ID, fmt.Sprintf(why, args...))
 	}
-	dec := json.NewDecoder(bytes.NewReader(r.Payload))
-	dec.DisallowUnknownFields()
 	var p outboxPayload
-	if err := dec.Decode(&p); err != nil {
+	if err := json.Unmarshal(r.Payload, &p, json.RejectUnknownMembers(true)); err != nil {
 		return poison("decode: %v", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return poison("trailing data after the payload")
 	}
 	entryID, err := uuid.Parse(p.EntryID)
 	if err != nil || entryID != r.ID {

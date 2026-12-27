@@ -1,0 +1,221 @@
+//go:build integration
+
+package opstore_test
+
+import (
+	"context"
+	"os"
+	"regexp"
+	"slices"
+	"testing"
+	"time"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/audit"
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
+)
+
+// F-47: nobody changes or removes what was recorded, not even the owner of the
+// tables, unless they take the trigger off first. Only the owner can do that.
+func TestTheRecordsCannotBeChanged(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
+	if _, err := storeAs(t, c, "op_intake").OpenIncident(ctx, openParams(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `
+		CREATE TABLE op.incident_events_y2001m01 PARTITION OF op.incident_events FOR VALUES FROM ('2001-01-01 00:00+00') TO ('2001-02-01 00:00+00');
+		SELECT op.ensure_event_partitions(3)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"UPDATE op.incident_events SET seq = seq",
+		"DELETE FROM op.incident_events",
+		"TRUNCATE op.incident_events",
+		"TRUNCATE op.incident_events_default",
+		"TRUNCATE op.incident_events_y2001m01", // made by hand, and protected by the relay's daily call
+		"DELETE FROM op.outbox",
+		"TRUNCATE op.outbox",
+		"UPDATE op.outbox SET payload = '{}'",
+		"UPDATE op.outbox SET payload = '{}', delivered_at = now()",
+		"UPDATE op.outbox SET created_at = now(), delivered_at = now()",
+	} {
+		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
+			t.Errorf("the owner: %s: %v, want SA403", sql, err)
+		}
+	}
+	// The relay still delivers, once.
+	relay := storeAs(t, c, "op_relay")
+	batch, err := relay.Claim(ctx, audit.TopicAudit, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Abort(ctx) // or the pool never closes
+	if len(batch.Rows()) == 0 {
+		t.Fatal("no row to deliver")
+	}
+	row := batch.Rows()[0].ID
+	if err := batch.Complete(ctx, []uuid.UUID{row}); err != nil {
+		t.Fatalf("the relay cannot mark a row as delivered: %v", err)
+	}
+	for _, sql := range []string{"UPDATE op.outbox SET delivered_at = now() WHERE id = $1", "UPDATE op.outbox SET delivered_at = NULL WHERE id = $1"} {
+		if _, err := owner.Exec(ctx, sql, [16]byte(row)); pgCode(err) != "SA403" {
+			t.Errorf("a delivered row: %s: %v, want SA403", sql, err)
+		}
+	}
+	for _, role := range pg.StoreOperational.RuntimeRoles() {
+		conn := pgtest.Connect(t, c.DSN(pg.StoreOperational, role))
+		for _, sql := range []string{
+			"ALTER TABLE op.incident_events DISABLE TRIGGER append_only",
+			"ALTER TABLE op.outbox DISABLE TRIGGER no_delete",
+			"DROP TRIGGER append_only ON op.incident_events",
+			"SET session_replication_role = replica",
+			"SET ROLE op_owner",
+		} {
+			if _, err := conn.Exec(ctx, sql); pgCode(err) != "42501" {
+				t.Errorf("%s: %s: %v, want 42501", role, sql, err)
+			}
+		}
+	}
+}
+
+// No role that a program uses may become an owner, make roles, or read past the
+// rules of a table. The roles come from the catalogue, so a new one is covered.
+func TestNoRuntimeRoleHasAnOwnersPowers(t *testing.T) {
+	c := pgtest.Cluster(t)
+	var bad []string
+	if err := c.Superuser(t, pg.StoreOperational).QueryRow(pgtest.Context(t), `SELECT coalesce(array_agg(r.rolname::text), '{}')
+		FROM pg_roles r WHERE r.rolname ~ '^(op|audit|an|lk|md)_' AND r.rolname NOT IN ('op_owner', 'audit_owner', 'an_owner', 'lk_owner', 'md_owner')
+		  AND (r.rolsuper OR r.rolcreaterole OR r.rolbypassrls OR r.rolreplication OR EXISTS (SELECT 1 FROM pg_roles o
+		       WHERE o.rolname IN ('op_owner', 'audit_owner', 'an_owner', 'lk_owner', 'md_owner') AND pg_has_role(r.oid, o.oid, 'MEMBER')))`).Scan(&bad); err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) > 0 {
+		t.Errorf("these roles have more power than a program needs: %v", bad)
+	}
+}
+
+// F-47: the owner takes the trigger off and rewrites the records. The check
+// names each one, and shows no payload.
+func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx, owner := pgtest.Context(t), r.c.Owner(t, pg.StoreOperational)
+	for _, flag := range []string{"one", "two", "three", "four", "five"} {
+		appendEv(t, r.intake, r.incident, incident.EvFlagged, `{"flag":"`+flag+`"}`, "")
+	}
+	began, now, err := r.ro.AuditSpan(ctx)
+	if err != nil || began.IsZero() || !began.Before(now) {
+		t.Fatalf("span %v to %v, %v", began, now, err)
+	}
+	to := now.Add(time.Minute)
+	if gaps, err := r.ro.AuditGaps(ctx, began, to); err != nil || len(gaps) != 0 {
+		t.Fatalf("a store that nobody touched: %v %v", gaps, err)
+	}
+	var ids [][16]byte
+	if err := owner.QueryRow(ctx, "SELECT array_agg(id ORDER BY seq) FROM op.incident_events WHERE type = 'incident.flagged'").Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []struct {
+		sql string
+		id  [16]byte
+	}{
+		{"UPDATE op.incident_events SET payload = '{\"flag\":\"other\"}' WHERE id = $1", ids[0]},
+		{"UPDATE op.incident_events SET recorded_at = recorded_at - interval '1 second' WHERE id = $1", ids[1]},
+		{"DELETE FROM op.incident_events WHERE id = $1", ids[2]},
+		{"UPDATE op.incident_events SET recorded_at = 'infinity' WHERE id = $1", ids[3]},
+		{"UPDATE op.incident_events SET recorded_at = '-infinity' WHERE id = $1", ids[4]},
+		// An entry with an ID of another version, before all others.
+		{`INSERT INTO op.outbox (id, topic, payload)
+			SELECT overlay((op.id_from(clock_timestamp() - interval '3 days'))::text PLACING '4' FROM 15 FOR 1)::uuid, 'audit', '{}'
+			  FROM op.incident_events WHERE id = $1`, ids[0]},
+	} {
+		if _, err := pgtest.Rewrite(ctx, owner, change.sql, change.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An event that somebody writes past the write path has no entry.
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key)
+		VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, [16]byte(r.incident)); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does one whose entry is gone.
+	if _, err := owner.Exec(ctx, `ALTER TABLE op.outbox DISABLE TRIGGER no_delete;
+		DELETE FROM op.outbox WHERE payload ->> 'event_type' = 'session.started';
+		ALTER TABLE op.outbox ENABLE TRIGGER no_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := r.ro.AuditSpan(ctx); err != nil || !again.Before(now.Add(-72*time.Hour)) {
+		t.Errorf("the span begins at %v, %v", again, err)
+	}
+	gaps, err := r.ro.AuditGaps(ctx, began, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	misdated, err := r.ro.AuditMisdated(ctx, to)
+	if err != nil || len(misdated) != 2 || misdated[0].ID != ids[4] || misdated[1].ID != ids[3] || misdated[0].Problem != audit.GapMisdated {
+		t.Errorf("misdated: %v %v", misdated, err)
+	}
+	var got []string
+	for _, g := range gaps {
+		got = append(got, g.Problem+" "+g.EventType)
+	}
+	slices.Sort(got)
+	want := []string{audit.GapChanged + " incident.flagged", audit.GapChanged + " incident.flagged", audit.GapNoRecord + " incident.flagged",
+		audit.GapNoRecord + " incident.flagged", audit.GapNoRecord + " incident.flagged",
+		audit.GapNoEntry + " session.started", audit.GapNoEntry + " incident.escalated"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("gaps\n got %q\nwant %q", got, want)
+	}
+}
+
+// The runbook moves events out of the DEFAULT partition. The script is run as it
+// is written there.
+func TestTheRunbookMovesStrayEvents(t *testing.T) {
+	doc, err := os.ReadFile("../../../../docs/runbooks/event-partition-maintenance.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)```sql\n(   BEGIN;.*?COMMIT;)\n").FindSubmatch(doc)
+	if m == nil {
+		t.Fatal("the runbook has no script")
+	}
+	c := pgtest.Cluster(t)
+	ctx, owner := context.Background(), c.Owner(t, pg.StoreOperational)
+	var part string
+	if err := owner.QueryRow(ctx, "SELECT 'op.incident_events_y' || to_char(now() AT TIME ZONE 'UTC', 'YYYY') || 'm' || to_char(now() AT TIME ZONE 'UTC', 'MM')").Scan(&part); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, "DROP TABLE "+part); err != nil {
+		t.Fatal(err)
+	}
+	s, ro := storeAs(t, c, "op_intake"), storeAs(t, c, "op_readonly")
+	o, err := s.OpenIncident(ctx, openParams(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ro.DefaultPartitionRows(ctx); err != nil || n != 1 {
+		t.Fatalf("%d stray rows, %v; want 1", n, err)
+	}
+	if _, err := owner.Exec(ctx, string(m[1])); err != nil {
+		t.Fatalf("the script: %v", err)
+	}
+	if n, err := ro.DefaultPartitionRows(ctx); err != nil || n != 0 {
+		t.Fatalf("%d stray rows after the script, %v", n, err)
+	}
+	if evs, err := s.Events(ctx, o.IncidentID); err != nil || len(evs) != 1 {
+		t.Fatalf("%d events after the script, %v; want 1", len(evs), err)
+	}
+	appendEv(t, s, o.IncidentID, incident.EvFlagged, `{"flag":"test_call"}`, "")
+	if _, drift, err := opstore.VerifyProjections(ctx, ro); err != nil || len(drift) != 0 {
+		t.Fatalf("drift %v %v", drift, err)
+	}
+	for _, sql := range []string{"DELETE FROM op.incident_events", "TRUNCATE op.incident_events_default", "TRUNCATE " + part} {
+		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
+			t.Errorf("after the script: %s: %v, want SA403", sql, err)
+		}
+	}
+}

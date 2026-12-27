@@ -100,7 +100,7 @@ func TestCoordinatorCalls(t *testing.T) {
 func TestCoordinatorCallsBySeverityAndOpenOnly(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
+	if _, err := pgtest.Rewrite(ctx, r.c.Owner(t, pg.StoreOperational), "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
 		t.Fatal(err)
 	}
 	yellow := dispatchedAs(t, r.intake, incident.SevYellow).IncidentID
@@ -165,7 +165,7 @@ func TestUnacknowledgedEscalationsKeepRinging(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"dispatch_stalled"}`, "")
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx,
+	if _, err := pgtest.Rewrite(ctx, r.c.Owner(t, pg.StoreOperational),
 		"UPDATE op.incident_events SET recorded_at = recorded_at - interval '2 days' WHERE incident_id = $1 AND type = 'incident.escalated'", r.incident); err != nil {
 		t.Fatal(err)
 	}

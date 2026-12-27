@@ -13,6 +13,7 @@ import (
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/pg"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 	"sautihealth.com/sauti/internal/responder"
 )
 
@@ -135,7 +136,7 @@ func TestRedDispatchOutcomes(t *testing.T) {
 	// caller's or coordinator's decision, not judged.
 	cancelled := red(10*time.Minute, nil)
 	appendEv(t, r.intake, cancelled, incident.EvClosed, `{"reason":"caller_cancelled"}`, "")
-	if _, err := owner.Exec(ctx, `UPDATE op.incident_events e SET recorded_at = i.t2 + interval '1 minute'
+	if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.incident_events e SET recorded_at = i.t2 + interval '1 minute'
 		FROM op.incidents i WHERE i.id = e.incident_id AND e.incident_id = $1 AND e.type = 'incident.closed'`, cancelled); err != nil {
 		t.Fatal(err)
 	}

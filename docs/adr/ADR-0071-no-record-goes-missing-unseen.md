@@ -1,0 +1,56 @@
+---
+status: accepted
+date: 2026-12-27
+decision-makers: Sauti engineering (repository owner)
+consulted: ADR-0003; ADR-0005; ADR-0051; ADR-0068; the November 2026 UX audit
+informed: Principal Investigator, Data Protection Officer, technical operator
+---
+# ADR-0071: No record goes missing unseen: the logs refuse to be changed, and a command compares them with the ledger
+
+## Context and Problem Statement
+
+Sauti triages without a person. If a call ends badly, the review can rely only on what the system recorded. The [November 2026 audit](../explanation/ux-audit-2026-11.md) found that nothing protects these records from an owner of the tables. They could delete an event before it reached the audit ledger, or change one afterwards, and every check still passed (F-47).
+
+How can a review trust that the records are all there, and unchanged?
+
+## Decision Drivers
+
+* The ledger never holds a name, a number or free text (hard constraint 8).
+* No caller and no alert waits longer for the audit trail.
+* What Sauti cannot prevent, it must be able to show.
+
+## Decision Outcome
+
+Chosen option: **the logs refuse to be changed, and a command compares the stores**. Migration `0054_tamper_evident_logs`.
+
+**1. The logs refuse to be changed.** `op.incident_events` refuses every `UPDATE`, `DELETE` and `TRUNCATE`, whoever asks. `op.outbox` allows one change: the relay marks a row as delivered, once. The logs of the console, of revealed numbers and of a stopped dispatch refuse changes already (migrations 0046, 0045 and 0016). No role that a program uses owns a table, so none can take a trigger off.
+
+**2. A command compares the stores.** `sautictl verify-coverage` checks that each record has its entry, with the same time, type, incident, person and hash, that each entry has its record, and that the ledger holds the same entries as the outbox. It works each hash out again from the record, so a changed payload shows. It relies on no time that somebody could change unseen: a record of tomorrow or later, or from before 2026, is named, and an entry's time is read from its ID, which the ledger holds too. Go reads an entry as PostgreSQL does: a name in it counts only if it is written exactly so, and only once. It prints IDs and codes only. Records of the last 5 minutes are left out, because the relay may still be on its way. Every database test runs the first half of this check at its end.
+
+### Consequences
+
+* Good: an event that was deleted, changed or written past the write path is named.
+* Neutral: the check reads the whole store. Run it at night, beside `verify-ledger`.
+* Limit: **a table's owner or a superuser can take the trigger off.** If they delete an event and its entry before the relay has delivered it, which takes seconds, neither store knows of it. Only a log on another machine can show that (pgAudit, R-16, P0). Until then it is an open risk. The operator and the Data Protection Officer must accept it before go-live.
+* Limit: **three columns of an event are in no hash:** `actor_kind` (a caller, a responder, staff or Sauti), `seq` and `idem_key`. Somebody who can take the trigger off can change them, and the check does not show it. The time, the type, the incident, the person, the logic version and the payload are covered. To add the others needs a second version of the hash, together with the event's ID (see below).
+* Limit: nothing removes old rows from the outbox yet. The retention of a later milestone (M6) must allow the removal of delivered rows, and teach the check about months that were dropped.
+* Limit: **a change that is no incident event has no record here:** a responder's checks, a new gazetteer, a bridge call, a ring of the coordinator's line (F-44, F-45). A log of them needs a new table, and a new table needs the approval of the Data Protection Officer before it is merged (T-012).
+
+## Considered Options
+
+* **A log that refuses changes, and a check** (chosen).
+* **The check without the triggers.** Rejected: a mistake at a terminal is better refused than found the next night.
+* **The triggers without the check.** Rejected: an owner can take a trigger off, and nothing would say so.
+* **Give the ledger the event's ID.** Then the ledger alone could be compared with the events. Rejected for now: it changes what is hashed, so it needs a second version of the encoding. The outbox holds the ID and the entry together.
+* **pgAudit instead.** It sees the owner, and this does not. Sauti needs both, and pgAudit needs the real host (P0).
+
+## Confirmation
+
+- `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`, `::TestAuditGapsFindsARewrittenRecord`, `::TestTheRunbookMovesStrayEvents`.
+- `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap`, `::TestCoverageShowsTheFirstGaps`, `::TestCoverageFailsWhenAStoreCannotBeRead`.
+- `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`, `::TestVerifyCoverageNeedsBothStores`.
+
+## More Information
+
+* Runbooks: [audit-ledger-verification-failure.md](../runbooks/audit-ledger-verification-failure.md), [event-partition-maintenance.md](../runbooks/event-partition-maintenance.md).
+* OWASP ASVS 5.0, V16 (what a security log holds, and that it is protected): <https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x25-V16-Security-Logging-and-Error-Handling.md>. NIST SP 800-53r5, AU-3 and AU-9: <https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final>.

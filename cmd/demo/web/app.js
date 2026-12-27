@@ -583,7 +583,7 @@ async function verify() {
     r.entries + " ledger entries in an unbroken SHA-256 hash chain" + (r.firstBadSeq ? ", broken at entry " + r.firstBadSeq : ""),
     r.checkpointSeq >= 0 ? "Checkpoint at entry " + r.checkpointSeq + " signed with ML-DSA-65 and written to the witness" : "Nothing to sign yet: the ledger is empty",
     r.checkpointsOk + " signed checkpoint(s) and " + r.witnessesOk + " witness note(s) verified" + (r.checkpointsBad + r.witnessesBad ? ", " + (r.checkpointsBad + r.witnessesBad) + " failed" : ""),
-    r.events + " incident events; " + r.pending + " waiting for the relay",
+    r.records + " recorded actions, " + (r.pending ? r.pending + " waiting for the relay" : r.gaps ? r.gaps + " without a matching entry" : "each with its entry"),
     r.projections + " incident projection(s) rebuilt from their events" + (r.drift ? ", " + r.drift + " differ" : ", all match"),
   ];
   if (r.problem) lines.push("Problem: " + r.problem);

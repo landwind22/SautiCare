@@ -25,6 +25,7 @@ import (
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"sautihealth.com/sauti/db"
 	"sautihealth.com/sauti/internal/platform/pg"
@@ -264,7 +265,33 @@ func Cluster(tb testing.TB) *TestCluster {
 			tb.Fatalf("pgtest: migrate %s: %v", s, err)
 		}
 	}
+	tb.Cleanup(func() { c.noAuditGaps(tb) })
 	return c
+}
+
+// rewritten marks a store whose log a test has changed.
+const rewritten = "a test has changed the log"
+
+// noAuditGaps fails a test that left a record without its audit entry, or with
+// another (ADR-0071): whatever the test did, the ledger must be able to tell.
+func (c *TestCluster) noAuditGaps(tb testing.TB) {
+	if tb.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
+	defer cancel()
+	rows, err := c.Owner(tb, pg.StoreOperational).Query(ctx, `SELECT problem || ' ' || event_type || ' ' || event_id
+		  FROM op.audit_gaps('2000-01-01', now() + interval '1 day')
+		 WHERE obj_description('op.incident_events'::regclass) IS DISTINCT FROM $1 LIMIT 10`, rewritten)
+	if err == nil {
+		var gaps []string
+		if gaps, err = pgx.CollectRows(rows, pgx.RowTo[string]); err == nil && len(gaps) > 0 {
+			tb.Errorf("pgtest: records and audit entries that do not agree: %v", gaps)
+		}
+	}
+	if err != nil {
+		tb.Errorf("pgtest: audit gaps: %v", err)
+	}
 }
 
 // Database returns the database name of a store.
@@ -279,6 +306,25 @@ func (c *TestCluster) DSN(s pg.Store, role string) string {
 func (c *TestCluster) Owner(tb testing.TB, s pg.Store) *pgx.Conn {
 	tb.Helper()
 	return connect(tb, c.DSN(s, s.Owner()))
+}
+
+// Rewrite changes op.incident_events as only its owner can: with the trigger
+// that keeps the log off for one transaction (ADR-0071). Tests use it to make an
+// event older, or to take it away.
+func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only"); err != nil {
+			return err
+		}
+		var err error
+		if tag, err = tx.Exec(ctx, sql, args...); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; COMMENT ON TABLE op.incident_events IS '"+rewritten+"'")
+		return err
+	})
+	return tag, err
 }
 
 // Superuser returns a superuser connection to the store's database, for
