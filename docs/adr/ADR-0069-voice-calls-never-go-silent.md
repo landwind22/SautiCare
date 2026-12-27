@@ -43,11 +43,11 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 **An answered call that nobody serves** (`Outbound.Adopt` in `outbound.go`):
 
 - A call can lose its process: the leader ends, or somebody picks up while the event stream is down. The person then heard nothing, their keys did nothing, and the coordinator's only line stayed in use. This replaces what ADR-0068 says of a key pressed after a change of leader.
-- Each time the leader connects, it asks Asterisk for the answered outbound calls. It serves those that it does not know, before it places any. Such a call begins again from its message, because it is not known what the person has heard. One call is served by one worker, also when Asterisk's list and the call's own event come together.
+- Each time the leader connects, it asks Asterisk for the answered outbound calls. It serves those that it does not know. If Asterisk answers, it does so before it places any. Such a call begins again from its message, because it is not known what the person has heard. One call is served by one worker, also when Asterisk's list and the call's own event come together.
 - A coordinator call that is found asks the database first whether its escalation is acknowledged. If so, it says that, and ends. The key may have been stored just before the leader ended, or it was pressed on the other tier's phone.
 - If Asterisk does not list its calls, a coordinator may be on the line about another incident. The line is then not rung for 15 seconds, while Sauti asks again. After that it is rung: being rung during a call is a smaller harm than not hearing of an emergency.
 - An acknowledgement ends the rings about what the call announced, and no others (migration 0053). A newer escalation that rings already keeps its count, so the backup line is rung when it should be.
-- The old leader leaves its calls alone once its term has ended. It does not hang up a call because the term ended while it was asking the database. Only calls to the 912 desk still end with the term, because they are placed again.
+- The old leader leaves its calls alone once its term has ended. It hangs up only a call whose answer is stored. It learns that it has lost its place at its next check of the lock, which comes every 5 seconds and takes 5 seconds at most. Until then its timers still run, so a call that reaches the end of its silence in that time is ended, although the next leader may already serve it. Only calls to the 912 desk still end with the term, because they are placed again.
 - A responder and a health centre are called once. If the term ends just after such a call was claimed, the old leader still places it, and the next one hears the answer.
 
 **Alert calls** (`alerts.go`, migration 0053):

@@ -273,6 +273,51 @@ func TestAKeyAfterTheTermArmsNoTimer(t *testing.T) {
 	})
 }
 
+// The next leader may serve the call already. A prompt that failed as the term
+// ended does not hang it up. After key 1 there is nothing left to lose.
+func TestTheOldLeaderHangsUpOnlyAnAcknowledgedCall(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		term, end := context.WithCancel(t.Context())
+		end()
+		grace := context.WithValue(context.WithoutCancel(term), termKey{}, term)
+		failed := Event{Type: EventPlaybackFinished, ChannelID: r.ch, PlaybackID: r.ari.pbs[0], PlaybackState: playbackFailed}
+		r.calls.Handle(grace, failed)
+		if n := r.ari.hangups(r.ch); n != 0 {
+			t.Fatalf("hung up %d times a call that the next leader serves", n)
+		}
+		r.ari.failPlay = true
+		r.calls.Handle(grace, Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
+		if r.acked() != 1 || r.ari.hangups(r.ch) != 1 {
+			t.Fatalf("acknowledged %d hangups %d", r.acked(), r.ari.hangups(r.ch))
+		}
+	})
+}
+
+// Keys 3 and 1 wait when the menu ends. Key 3 finds that the call is over: the
+// line is free, and key 1 still counts. The call is forgotten also when its end
+// is never reported.
+func TestAKeyAfterARepeatThatCannotPlayStillCounts(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.set(func() { r.ari.gone = map[string]bool{r.ch: true} })
+		r.press(t, "3")
+		if c, ok := r.calls.(*CoordinatorCalls); ok && len(c.busy) != 0 {
+			t.Error("the line of a call that is over is held")
+		}
+		r.press(t, "1")
+		if r.acked() != 1 {
+			t.Error("the key is lost")
+		}
+	})
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.set(func() { r.ari.gone = map[string]bool{r.ch: true} })
+		r.press(t, "3")
+		after(time.Minute)
+		if n := len(r.live().calls); n != 0 {
+			t.Errorf("%d calls that are over are still held", n)
+		}
+	})
+}
+
 // A process that no longer leads leaves its calls to the next leader: it says
 // nothing more, and does not hang up on a person whom that leader serves.
 func TestAnOldLeaderLeavesItsCallsToTheNext(t *testing.T) {
