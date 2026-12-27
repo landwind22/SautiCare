@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
@@ -103,6 +104,36 @@ func TestAnOldLeaderNeverHangsUpACallTheNextOneServes(t *testing.T) {
 			t.Fatal("the old leader hung up a person who is with a coordinator")
 		}
 	})
+}
+
+// The same while the call is still in the application, with the next leader: an
+// old wait must neither ask again, nor hang up, nor hand the call over.
+func TestAnOldLeadersWaitsEndWithItsTerm(t *testing.T) {
+	resp := uuid.NewV7()
+	for name, keys := range map[string]string{"while asked to choose": "", "while a phone rings": "1"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := &bridgeStore{responders: map[string]uuid.UUID{responderNum: resp},
+					byResp: map[uuid.UUID][]dispatch.BridgeTarget{resp: {target("1234567894", responder.RoleVHT)}}}
+				old, a, _ := bridgeRig(t, st, 30*time.Second)
+				dialIn(old, "in-1", responderNum)
+				press(old, "in-1", keys)
+				synctest.Wait()
+				done := func() string {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return fmt.Sprint(a.plays, a.hungUp, a.continued, a.endpoints, a.ops, a.destroyed)
+				}
+				before := done()
+				old.Forget()
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+				if after := done(); after != before {
+					t.Fatalf("before the term ended:\n%s\nafter:\n%s", before, after)
+				}
+			})
+		})
+	}
 }
 
 // A closing prompt refused because the channel has left the application is no

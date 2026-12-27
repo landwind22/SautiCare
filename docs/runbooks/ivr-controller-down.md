@@ -62,7 +62,7 @@ Alert: `SautiIVRHandoverLost` (`increase(sauti_ivr_handover_escalation_lost_tota
 3. Check with `sautictl escalations` that the incident is listed, and tell the coordinator lead by voice.
 
 ### An unsupported Asterisk
-The voice line works, so this can wait for a quiet hour, but not for weeks. Releases before 22.10.1 let a user of ARI run functions that write files or start programs ([advisories of 8 December 2026](https://www.openwall.com/lists/oss-security/2026/12/08/7)). ARI listens on loopback only, which limits who could.
+The voice line works, so this can wait for a quiet hour, but not for weeks. Releases before 22.10.1 let a user of ARI run functions that write files or start programs ([release notes of 22.10.1](https://github.com/asterisk/asterisk/releases/tag/22.10.1)). ARI listens on loopback only, which limits who could.
 1. Read the version: `asterisk -rx "core show version"`.
 2. Check `asterisk -rx "core show settings"`: live dangerously must be off (`telephony/asterisk/asterisk.conf.example`).
 3. Upgrade one site at a time, after the other site has taken the calls. Make a test call before you go on to the next.
