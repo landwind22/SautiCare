@@ -1205,3 +1205,107 @@ func TestTheClosingMessageSaysTheReferenceInGroups(t *testing.T) {
 		t.Error("the catalogue asks for a recording of silence")
 	}
 }
+
+// atCallback brings a call from from to the call-back question.
+func atCallback(t *testing.T, from string) (*Controller, *fakeARI, *scripted) {
+	t.Helper()
+	a, s := &fakeARI{}, &scripted{prompts: prompts()}
+	c := New(a, s, slog.New(slog.DiscardHandler), Options{NoInput: 15 * time.Second, MaxReprompts: 2, PromptMax: 30 * time.Second})
+	c.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: from})
+	hear(t, c, a)
+	keys(t, c, "1")
+	hear(t, c, a)
+	return c, a, s
+}
+
+// hear plays the last prompt to its end.
+func hear(t *testing.T, c *Controller, a *fakeARI) {
+	t.Helper()
+	synctest.Wait()
+	pb, _ := a.lastPlay()
+	c.Handle(t.Context(), Event{Type: EventPlaybackStarted, ChannelID: "ch1", PlaybackID: pb})
+	c.Handle(t.Context(), Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb})
+	synctest.Wait()
+}
+
+func keys(t *testing.T, c *Controller, digits string) {
+	t.Helper()
+	for _, d := range digits {
+		c.Handle(t.Context(), key("ch1", string(d)))
+	}
+	synctest.Wait()
+}
+
+// F-33 (ADR-0029 rule 2): a caller with a hidden number types hers and waits,
+// because nothing told her to press #. Her number is taken after the silence.
+func TestACallbackNumberIsKeptOnSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, s := atCallback(t, "")
+		keys(t, c, "0772999888")
+		after(15*time.Second - time.Millisecond)
+		if got := s.answered(); len(got) != 1 {
+			t.Fatalf("submitted before the silence was over: %v", got)
+		}
+		after(time.Millisecond)
+		if got := s.answered(); len(got) != 2 || got[1] != "0772999888" {
+			t.Fatalf("inputs %v, want the number she typed", got)
+		}
+		if _, p := a.lastPlay(); p[0] != "sauti/en/complete" {
+			t.Fatalf("hears %v", p)
+		}
+	})
+}
+
+// Digits that are not a number are not submitted: the question is asked again
+// from the start, and three silences still reach a coordinator.
+func TestAnUnfinishedCallbackNumberIsAskedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, s := atCallback(t, "")
+		for range 2 {
+			before := a.playCount()
+			keys(t, c, "0772")
+			after(15 * time.Second)
+			if got := s.answered(); len(got) != 1 || a.playCount() != before+1 {
+				t.Fatalf("inputs %v plays %d, want the question again", got, a.playCount()-before)
+			}
+			hear(t, c, a)
+		}
+		keys(t, c, "0772")
+		after(15 * time.Second)
+		if a.count(&a.continues) != 1 {
+			t.Fatal("not handed to a coordinator after three silences")
+		}
+	})
+}
+
+// F-33 (ADR-0029 rule 1): * clears the digits, and the question is said again.
+func TestStarClearsTheCallbackNumber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, s := atCallback(t, "")
+		_, question := a.lastPlay()
+		before := a.playCount()
+		keys(t, c, "0772111*")
+		if _, p := a.lastPlay(); a.playCount() != before+1 || !slices.Equal(p, question) {
+			t.Fatalf("after * hears %v, want %v", p, question)
+		}
+		hear(t, c, a)
+		keys(t, c, "0772999888#")
+		if got := s.answered(); len(got) != 2 || got[1] != "0772999888" {
+			t.Fatalf("inputs %v", got)
+		}
+	})
+}
+
+// Too many digits never leave the call in silence: each key starts the wait
+// again.
+func TestTooManyCallbackDigitsStillReachTheNextStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, _ := atCallback(t, "")
+		before := a.playCount()
+		keys(t, c, strings.Repeat("7", maxCallbackDigits+3))
+		after(15 * time.Second)
+		if a.playCount() != before+1 {
+			t.Fatal("silence after too many digits")
+		}
+	})
+}
