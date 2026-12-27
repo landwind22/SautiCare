@@ -54,8 +54,14 @@ const offerWithin = time.Second
 // doorOpTimeout bounds the work done off the call's path.
 const doorOpTimeout = 3 * time.Second
 
-// alertOfferMax is longer than the prompt of an alert can keep a caller from the
-// questions: its recording (Options.PromptMax) and the silence after it.
+// offerMax bounds an offer, from its prompt to the end of the silence after it.
+// The questions begin then, also if Asterisk says late, or never, that the prompt
+// began or ended.
+const offerMax = 50 * time.Second
+
+// alertOfferMax is longer than an offer keeps a caller from the questions: the
+// lookup, offerMax, and two operations (is the caller still there, and the start
+// of the questions).
 const alertOfferMax = time.Minute
 
 // OffersFunc finds what waits for a caller's number, and the incident it is
@@ -161,7 +167,7 @@ func (c *Controller) offer(ctx context.Context, st *call, e Event) bool {
 	if o == OfferNothing {
 		return false
 	}
-	st.offered = o
+	st.offered, st.offerEnds = o, time.Now().Add(offerMax)
 	st.turn.Call.IncidentID = id // escalated if the call has to be handed over from here
 	c.play(ctx, st, []string{offerSound[o]}, false)
 	return true

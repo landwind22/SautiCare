@@ -116,7 +116,8 @@ type item struct {
 type call struct {
 	ch        string
 	phone     pii.Phone
-	offered   Offer // being heard at the front door: no report yet
+	offered   Offer     // being heard at the front door: no report yet
+	offerEnds time.Time // when the questions begin at the latest
 	turn      intake.IVRTurn
 	digits    string
 	seq       int
@@ -898,6 +899,9 @@ func (c *Controller) stopTimer(st *call) {
 // the call's own worker, never touching the call from the timer goroutine.
 func (c *Controller) startTimer(st *call, after time.Duration) {
 	c.stopTimer(st)
+	if st.offered != OfferNothing {
+		after = min(after, time.Until(st.offerEnds)) // however late the events of its prompt come
+	}
 	gen, ch := st.timerGen, st.ch
 	st.timer = time.AfterFunc(after, func() {
 		c.enqueue(ch, item{ev: Event{Type: evNoInput, ChannelID: ch}, gen: gen})

@@ -13,6 +13,8 @@ import (
 
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/responder"
@@ -349,11 +351,55 @@ func TestAStopWaitsForAReportThatIsBeingEscalated(t *testing.T) {
 	})
 }
 
-// The offer of an alert ends within alertOfferMax, however it ends.
-func TestAnAlertIsOfferedForLessThanItsMargin(t *testing.T) {
-	c := New(&fakeARI{}, &scripted{}, slog.New(slog.DiscardHandler), Options{})
-	if most := offerWithin + c.opt.PromptMax + c.opt.NoInput + 2*c.opt.OpTimeout; most >= alertOfferMax {
-		t.Errorf("an offer can take %v, and the margin is %v", most, alertOfferMax)
+// timed tells when the questions begin.
+type timed struct {
+	*scripted
+	began chan time.Time
+}
+
+func (i timed) StartIVR(ctx context.Context, id string, p pii.Phone) (intake.IVRTurn, error) {
+	i.began <- time.Now()
+	return i.scripted.StartIVR(ctx, id, p)
+}
+
+// The questions begin within offerMax, however late Asterisk says that the
+// prompt began and ended, so a report is not open for longer than its margin.
+func TestAnOfferEndsHoweverLateItsPromptIsReported(t *testing.T) {
+	const never = time.Hour
+	for _, tc := range []struct{ began, ended, questions time.Duration }{
+		{0, 5 * time.Second, 20 * time.Second},
+		{0, 30 * time.Second, 45 * time.Second},
+		{0, never, 45 * time.Second},
+		{30 * time.Second, never, offerMax},
+		{44 * time.Second, 49 * time.Second, offerMax},
+		{never, never, 45 * time.Second},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c, a, _ := doorController(&scripted{prompts: prompts()}, offering(OfferAlert, nil))
+			questions := make(chan time.Time, 1)
+			c.in, c.opt.NoInput = timed{c.in.(*scripted), questions}, 15*time.Second
+			ctx, cancel := context.WithCancel(t.Context())
+			defer func() { cancel(); c.Wait() }()
+			start := time.Now()
+			c.Handle(ctx, arrive(callerNum))
+			synctest.Wait()
+			pb, _ := a.lastPlay()
+			time.AfterFunc(tc.began, func() { c.Handle(ctx, Event{Type: EventPlaybackStarted, ChannelID: "ch1", PlaybackID: pb}) })
+			time.AfterFunc(tc.ended, func() { c.Handle(ctx, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb}) })
+			if after := (<-questions).Sub(start); after != tc.questions {
+				t.Errorf("began after %v, ended after %v: the questions began after %v, want %v", tc.began, tc.ended, after, tc.questions)
+			}
+			synctest.Wait()
+			asked, _ := a.lastPlay()
+			time.Sleep(c.opt.PromptMax + c.opt.NoInput - time.Second) // the offer's end is not the question's
+			synctest.Wait()
+			if now, _ := a.lastPlay(); now != asked || c.OpenCalls() != 1 {
+				t.Error("the first question did not get its full time")
+			}
+			if most := offerWithin + offerMax + 2*c.opt.OpTimeout; most >= alertOfferMax {
+				t.Errorf("an offer can take %v, and the margin is %v", most, alertOfferMax)
+			}
+		})
 	}
 }
 
