@@ -5,9 +5,11 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"sautihealth.com/sauti/internal/platform/metrics"
@@ -55,13 +57,26 @@ func (s Store) RuntimeRoles() []string {
 	return nil
 }
 
+// ErrDSN is what a connection string that does not parse is reported as.
+var ErrDSN = errors.New("pg: the connection string is not valid (it is not shown: it may hold a password)")
+
+// HideDSN returns err, or ErrDSN if err is about a connection string that does
+// not parse. That error quotes the string, and pgx masks a password there only
+// in its usual spellings: with password = '...' it is printed (F-49).
+func HideDSN(err error) error {
+	if _, ok := errors.AsType[*pgconn.ParseConfigError](err); ok {
+		return ErrDSN
+	}
+	return err
+}
+
 // Connect opens a pool with a statement timeout, so no query on the dispatch
 // path can hang indefinitely (spec §7.5), and an application_name for
 // pg_stat_activity.
 func Connect(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("pg: parse dsn: %w", err)
+		return nil, HideDSN(err)
 	}
 	cfg.MaxConns = maxConns
 	cfg.ConnConfig.RuntimeParams["application_name"] = appName

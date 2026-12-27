@@ -21,6 +21,8 @@ var (
 	wholeNumber = regexp.MustCompile(`^[0-9][0-9X -]{4,14}[0-9X]$`)
 	typedCode   = regexp.MustCompile(`\*[0-9][0-9*]*#`)
 	typedNumber = regexp.MustCompile(`[0-9][0-9X ()./-]{6,}[0-9X]`)
+	// shortNumbers is a choice of emergency numbers, such as 999 / 112.
+	shortNumbers = regexp.MustCompile(`^[0-9]{3}( ?/ ?[0-9]{3})+$`)
 )
 
 // write puts the code and the number into every text that names them, and
@@ -35,7 +37,8 @@ func (d FrontDoor) write(b *Bundle) error {
 	var problems []string
 	tokens := strings.NewReplacer("{code}", d.USSDCode, "{number}", d.FreeNumber)
 	filled := func(where, lang, text string) string {
-		if typedCode.MatchString(text) || typedNumber.MatchString(text) {
+		number := slices.ContainsFunc(typedNumber.FindAllString(text, -1), func(n string) bool { return !shortNumbers.MatchString(n) })
+		if typedCode.MatchString(text) || number {
 			problems = append(problems, fmt.Sprintf("%s/%s: a code or a number is written into the text: use {code} or {number}", where, lang))
 		}
 		return tokens.Replace(text)
