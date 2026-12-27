@@ -5,7 +5,7 @@
 | Owner | On-call engineer |
 | Severity | SEV-1 (tier 3 cannot page while this lasts) |
 | Alert / trigger | `SautiEscalationSignalStale`: `max(sauti_escalation_gauges_leader) < 1 or absent(sauti_escalation_gauges_leader)` for 2 minutes (`build/prometheus/sauti-rules.yml`) |
-| Last reviewed: | 2026-11-15 |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -16,6 +16,7 @@ intake-gw's leader exports the age of the oldest unacknowledged escalation: the 
 `SautiEscalationSignalStale` pages the on-call engineer after 2 minutes of any of these:
 - No intake-gw target is scraped, because every instance is down or Prometheus cannot reach them. The series is absent.
 - No instance leads: no intake-gw holds advisory lock 7347003, and every instance exports `sauti_escalation_gauges_leader 0`.
+- The leader is frozen as a whole. It answers no scrape, and keeps the lock.
 - The leader's read of the escalations fails, or does not answer within 10 seconds (a hung database connection). The leader gauge is 0 from that moment until a read succeeds, and the log shows `escalation gauges not updated` once the read returns.
 
 When the leader stops or restarts cleanly, the standby takes the lock within about 5 seconds, and nothing pages. A leader whose host dies keeps the lock until PostgreSQL drops its session. If that takes longer than 2 minutes, the alert pages, because the signal really is stale.
@@ -37,7 +38,7 @@ If every intake-gw is down, USSD intake is down as well ([intake-gateway-errors.
 1. **Tell the coordinator on duty by voice** that unacknowledged escalations will not page. Until this alert clears, the coordinator runs `sautictl escalations` every minute and acts on each line as [no-eligible-responders.md](no-eligible-responders.md) says.
 2. If `/readyz` reports `operational_db: fail`, restore the database first (database runbooks). intake-gw cannot read or lead without it.
 3. Restart intake-gw one instance at a time with `systemctl restart sauti-intake-gw@<n>`. Wait for `/readyz` to return `ok` before you restart the next. The first instance to take lock 7347003 leads; the other stands by.
-4. If an instance holds the lock but its leader gauge stays at 0, restart that instance. The lock passes to the other.
+4. If an instance holds the lock but its leader gauge stays at 0, or its `/metrics` does not answer, restart that instance. The lock passes to the other.
 5. Never edit escalation or event rows by hand.
 
 ## Escalation
