@@ -266,13 +266,6 @@ func TestOffers(t *testing.T) {
 	if got, _, err := Offers(&bridgeStore{responders: isResponder, failAlertWaits: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
 		t.Errorf("the alert cannot be looked up: offered %v, %v", got, err)
 	}
-	if got, _, err := Offers(&bridgeStore{responders: isResponder, alertWaits: true, failOpen: true}, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferAlert {
-		t.Errorf("a report cannot be looked up, and an alert waits: offered %v, %v", got, err)
-	}
-	helped := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {mine}}, failOpen: true}
-	if got, about, err := Offers(helped, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), callerNum); err == nil || got != OfferConnection || about != mine.IncidentID {
-		t.Errorf("a report cannot be looked up, and a helper is coming: offered %v about %v, %v", got, about, err)
-	}
 	// The connection that was found may not be the one that the bridge would make.
 	half := &bridgeStore{responders: isResponder, byCaller: map[string][]dispatch.BridgeTarget{responderNum: {mine}}, failMine: true}
 	if got, _, err := Offers(half, bridgeKeys{}, resumeWindow, &sync.WaitGroup{}, nil, slog.New(slog.DiscardHandler))(t.Context(), responderNum); err == nil || got != OfferNothing {
@@ -316,6 +309,14 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 		"accepted, the store is slow":        {0, &bridgeStore{complete: true, slowWaits: slow}, "accepted", false, 0, 0},
 		"accepted before the second try":     {0, &bridgeStore{complete: true, failRaises: 1}, "accepted", false, 0, 0},
 		"they finish it before the second":   {resumeWindow + time.Second, &bridgeStore{failRaises: 1}, "finished", false, 0, 0},
+		"the reports are found late":         {0, &bridgeStore{complete: true, slowOpen: slow}, "", true, 0, 0},
+		"found late, a connection waits":     {0, &bridgeStore{complete: true, slowOpen: slow, byCaller: helper}, "", true, 0, 0},
+		"found late, an alert waits":         {0, &bridgeStore{complete: true, slowOpen: slow, responders: alert, alertWaits: true}, "", true, 0, 0},
+		"the reports are found at last":      {0, &bridgeStore{complete: true, failOpen: 2}, "", true, 0, 0},
+		"the reports cannot be found":        {0, &bridgeStore{complete: true, failOpen: 1000}, "", false, 1, 0},
+		"all of it is slow":                  {0, &bridgeStore{complete: true, slowOpen: slow, slowWaits: slow - time.Millisecond}, "", true, 0, 0},
+		"the caller cannot be looked up":     {0, &bridgeStore{complete: true, failLookup: true}, "", true, 0, 0},
+		"the alert cannot be looked up":      {0, &bridgeStore{complete: true, responders: alert, failAlertWaits: true}, "", true, 0, 0},
 		"it is written at the third try":     {resumeWindow + time.Second, &bridgeStore{failRaises: 2}, "", true, 0, 0},
 		"it cannot be written":               {0, &bridgeStore{complete: true, failRaises: 1000}, "", false, 1, 0},
 		"a finished report, a short window":  {0, &bridgeStore{complete: true, responders: alert, alertWaits: true}, "", true, 0, offeredMax},
@@ -335,7 +336,7 @@ func TestACallerWhoRingsBackUnhelpedIsEscalated(t *testing.T) {
 				want = OfferConnection
 			}
 			var beside sync.WaitGroup
-			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); err != nil || got != want || time.Since(began) != 0 {
+			if got, _, err := Offers(st, bridgeKeys{}, resume, &beside, reg.Counter("failed", ""), slog.New(slog.DiscardHandler))(ctx, callerNum); (err != nil) != (st.failLookup || st.failAlertWaits) || got != want || time.Since(began) != 0 {
 				t.Fatalf("%s: offered %v %v after %v, want %v at once", name, got, err, time.Since(began), want)
 			}
 			cancel()

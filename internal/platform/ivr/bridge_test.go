@@ -322,7 +322,8 @@ type bridgeStore struct {
 	complete       bool                  // the report has all its answers
 	accepted       bool                  // a responder has accepted it, or none is looked for yet
 	failAlertWaits bool
-	failOpen       bool          // the look for a report fails
+	failOpen       int           // how many looks for a report fail first
+	slowOpen       time.Duration // how long the look for a report takes
 	failMine       bool          // the look for a responder's own incidents fails
 	failWaits      int           // how many looks at whether the report waits fail first
 	slowWaits      time.Duration // how long each look takes
@@ -354,10 +355,16 @@ func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, wi
 	return !s.accepted && r.IncidentID != s.goesOn && (r.Finished || time.Since(s.heard) > window), nil
 }
 
-func (s *bridgeStore) OpenReportsForCaller(_ context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
+func (s *bridgeStore) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(s.slowOpen):
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.failOpen {
+	if s.failOpen > 0 {
+		s.failOpen--
 		return nil, errors.New("db down")
 	}
 	id, ok := s.open[string(macs[0].Sum)]
@@ -762,7 +769,7 @@ func TestBridgeEndsWhenTheOtherPhoneIsUnreachable(t *testing.T) {
 // bridge not wired in this process, hands the call to a coordinator — it
 // never plays "nothing to connect" or hangs up.
 func TestBridgeFailuresGoToACoordinator(t *testing.T) {
-	for name, st := range map[string]*bridgeStore{"the caller": {failLookup: true}, "their reports": {failOpen: true}} {
+	for name, st := range map[string]*bridgeStore{"the caller": {failLookup: true}, "their reports": {failOpen: 1}} {
 		b, a, _ := bridgeRig(t, st, 30*time.Second)
 		dialIn(b, "in-1", responderNum)
 		if !slices.Equal(a.continued, []string{"in-1→" + FallbackContext}) || slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-coordinator-option") {

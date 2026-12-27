@@ -89,8 +89,8 @@ type Options struct {
 	Offers OffersFunc
 	// Beside is the work that Offers does beside the calls. Wait waits for it.
 	Beside *sync.WaitGroup
-	// LookupFailures counts callers whose number, or whose waiting report, could
-	// not be looked up.
+	// LookupFailures counts callers whose number could not be looked up, and
+	// reports that could not ring the coordinator line.
 	// DroppedAtDoor counts calls that ended, or went to a coordinator, while
 	// an offer was heard: they opened no report of their own.
 	LookupFailures, DroppedAtDoor *metrics.Counter
