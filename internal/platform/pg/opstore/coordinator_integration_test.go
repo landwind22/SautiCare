@@ -5,8 +5,10 @@ package opstore_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
@@ -158,6 +160,51 @@ func TestClaimReturnsEachRoleOfAReason(t *testing.T) {
 	if err != nil || len(calls) != 1 || !slices.Equal(calls[0].Roles, []string{"transporter", "vht"}) || calls[0].Seq != c.Event.Seq {
 		t.Fatalf("claim %+v %v", calls, err)
 	}
+}
+
+// The coordinator line, the console and sautictl put the same case first: the
+// one that nobody has acknowledged for the longest, also when it was escalated
+// again since.
+func TestEveryQueueOfEscalationsHasTheSameOrder(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	second := dispatchedIncident(t, r.intake).IncidentID
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []uuid.UUID{r.incident, second, r.incident} {
+		if e := appendEv(t, r.intake, id, incident.EvEscalated, `{"reason":"dispatch_suspended"`+strings.Repeat(" ", i)+`}`, ""); e.Duplicate {
+			t.Fatal("the same event twice")
+		}
+	}
+	first := func(line string, err error, refs ...incident.Reference) {
+		t.Helper()
+		var want incident.Reference
+		if err := r.c.Owner(t, pg.StoreOperational).QueryRow(ctx, "SELECT reference FROM op.incidents WHERE id = $1", r.incident).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		if err != nil || len(refs) != 2 || refs[0] != want {
+			t.Errorf("%s: %v (%v), want %s first of two", line, refs, err, want)
+		}
+	}
+	listed, err := r.ro.OpenEscalations(ctx)
+	var refs []incident.Reference
+	for _, e := range listed {
+		refs = append(refs, e.Reference)
+	}
+	first("sautictl", err, refs...)
+	board, err := r.console.ConsoleBoardSnapshot(ctx, false, 10)
+	refs = nil
+	for _, e := range board.Escalations {
+		refs = append(refs, e.Reference)
+	}
+	first("console", err, refs...)
+	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
+	refs = nil
+	for _, c := range calls {
+		refs = append(refs, c.Reference)
+	}
+	first("coordinator line", err, refs...)
 }
 
 // Task 1.2 amendment: the incident of a voice call, from its call ID (the
