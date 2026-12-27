@@ -37,7 +37,7 @@ Press Ctrl+C to stop the server.
 | `expiring` | an idle session that is about to end |
 | `empty` | no incidents |
 | `ems_lost` | the same as `busy`, with the link to 912 lost four minutes ago |
-| `ems_late` | `busy` with one call to 912, which nobody confirms: Sauti gives up on it 15 seconds after the board opens |
+| `ems_late` | `busy` with one call to 912, which nobody confirms: Sauti gives up on it 15 seconds after the board first opens. Sign in again to start over |
 | `down` | a sign-in that works and a board that cannot be loaded |
 
 The test server keeps no changes. It accepts an action, and the console confirms it, but the record stays as it was. Tell the participant before the first task.

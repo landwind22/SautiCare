@@ -241,6 +241,10 @@ test("a call that 912 did not confirm is announced over an open incident", async
   const holder = nodes.find((n) => n.nodeId === said[0]?.parentId);
   expect(holder?.role?.value).toBe("status");
   expect(holder?.properties?.find((x) => x.name === "live")?.value.value).toBe("polite");
+
+  // A refresh must not take the board back in time, or the words are read out again.
+  const again = await page.request.post("/sauti.v1.ConsoleService/GetBoardSnapshot", { data: {} });
+  expect(JSON.stringify(await again.json())).toContain('"deskUnanswered":1');
 });
 
 test("a lost 912 link never reads as an answer or as none", async ({ page, context, baseURL }) => {

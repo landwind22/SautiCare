@@ -31,7 +31,7 @@ const CSP = [
 
 type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost" | "ems_late";
 
-/** In `ems_late`, how long after the board opens Sauti gives up on a call to 912. */
+/** In `ems_late`, how long after the first board of a sign-in Sauti gives up on a call to 912. */
 const LATE_MS = 15_000;
 
 const ago = (ms: number) => timestampFromMs(Date.now() - ms);
@@ -120,7 +120,7 @@ function emsLink(s: Scenario): MessageInitShape<typeof pb.GetEMSLinkResponseSche
   };
 }
 
-function snapshot(s: Scenario, openMs = 0) {
+function snapshot(s: Scenario, openMs: number) {
   const incidents = s === "empty" ? [] : Array.from({ length: 14 }, (_, i) => incident(i));
   const early = s === "ems_late" && openMs < LATE_MS;
   if (s === "ems_late")
@@ -193,13 +193,13 @@ const responders = Array.from({ length: 9 }, (_, i) => ({
   onShiftNow: i % 2 === 0,
 }));
 
-type Handler = (body: Record<string, unknown>, s: Scenario) => unknown;
+type Handler = (body: Record<string, unknown>, s: Scenario, openMs: number) => unknown;
 
 function reply<D extends DescMessage>(
   schema: D,
-  init: (b: Record<string, unknown>, s: Scenario) => MessageInitShape<D>,
+  init: (b: Record<string, unknown>, s: Scenario, openMs: number) => MessageInitShape<D>,
 ): Handler {
-  return (body, s) => toJson(schema, create(schema, init(body, s)));
+  return (body, s, openMs) => toJson(schema, create(schema, init(body, s, openMs)));
 }
 
 const interval = (count: number, medianSeconds: number, p90Seconds: number) => ({
@@ -209,8 +209,8 @@ const interval = (count: number, medianSeconds: number, p90Seconds: number) => (
 });
 
 const RPC: Record<string, Handler> = {
-  GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s) => ({
-    snapshot: snapshot(s),
+  GetBoardSnapshot: reply(pb.GetBoardSnapshotResponseSchema, (_b, s, openMs) => ({
+    snapshot: snapshot(s, openMs),
   })),
   GetEMSLink: reply(pb.GetEMSLinkResponseSchema, (_b, s) => emsLink(s)),
   GetIncident: reply(pb.GetIncidentResponseSchema, (b) => {
@@ -557,6 +557,7 @@ const server = createServer(async (req, res) => {
     res.setHeader("Set-Cookie", [
       `mock_role=${next}; Path=/; SameSite=Strict`,
       "mock_extended=; Path=/; Max-Age=0",
+      "mock_opened=; Path=/; Max-Age=0",
     ]);
     return json(res, 200, session(next, scenario, false));
   }
@@ -572,11 +573,14 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith("/sauti.v1.ConsoleService/")) {
     const method = url.pathname.split("/").pop() ?? "";
     const raw = await readBody(req);
+    // Also per browser: the stream and a refresh must show the board at the same moment.
+    const opened = Number(jar["mock_opened"]) || Date.now();
+    if (!jar["mock_opened"] && (method === "WatchBoard" || method === "GetBoardSnapshot"))
+      res.appendHeader("Set-Cookie", `mock_opened=${opened}; Path=/`);
     if (method === "WatchBoard") {
       if (scenario === "down")
         return json(res, 503, { code: "unavailable", message: "stream unavailable" });
       res.writeHead(200, { "Content-Type": "application/connect+json" });
-      const opened = Date.now();
       const send = () =>
         res.write(
           envelope(
@@ -598,13 +602,15 @@ const server = createServer(async (req, res) => {
       return json(res, 503, { code: "unavailable", message: "store unavailable" });
     // As on the server, a call that nobody asked for does not extend the session.
     if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
-      res.setHeader("Set-Cookie", "mock_extended=1; Path=/");
+      res.appendHeader("Set-Cookie", "mock_extended=1; Path=/");
     const handler = RPC[method];
     // Writes answer with an empty message: the UI refetches, tests assert the request.
     return json(
       res,
       200,
-      handler ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario) : {},
+      handler
+        ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario, Date.now() - opened)
+        : {},
     );
   }
 
