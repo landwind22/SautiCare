@@ -6,7 +6,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,7 +16,7 @@ import (
 )
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(); err != nil {
 		log.Error("retention-agent stopped", "err", err)
 		os.Exit(1)

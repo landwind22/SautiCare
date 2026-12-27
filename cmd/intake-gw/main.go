@@ -61,7 +61,7 @@ const sweepEvery = 15 * time.Second
 const gaugeReadTimeout = 10 * time.Second
 
 func main() {
-	log := slog.New(logging.NewHandler(os.Stderr, slog.LevelInfo))
+	log := logging.Setup(os.Stderr)
 	if err := run(log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("intake-gw stopped", "err", err)
 		os.Exit(1)
