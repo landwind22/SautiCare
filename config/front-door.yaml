@@ -1,0 +1,6 @@
+# What people dial: Sauti's one USSD code and one free number (ADR-0067).
+# Callers and responders use the same ones. Every text takes them from here
+# with {code} and {number}, so a code that the network assigns is changed in
+# this file only. Not gated: the wording around it is.
+ussd_code: "*384*1#"         # the sandbox's; intake-gw must serve it (SAUTI_USSD_SERVICE_CODES)
+free_number: "0800-XXX-XXX"  # "XXX" blocks production

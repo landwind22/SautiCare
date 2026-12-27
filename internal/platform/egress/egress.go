@@ -25,10 +25,20 @@ func BaseURL(raw string) (*url.URL, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, errors.New("egress: the base URL must be https://host[:port]")
 	}
-	if u.Scheme == "http" && !Loopback(u) {
-		return nil, fmt.Errorf("egress: refusing plain http to %s: use https, or a loopback address", u.Hostname())
+	if err := inClear(u); err != nil {
+		return nil, err
 	}
 	return u, nil
+}
+
+// ErrInClear reports a request that a network could read.
+var ErrInClear = errors.New("egress: refusing plain http to another machine")
+
+func inClear(u *url.URL) error {
+	if u.Scheme != "https" && !Loopback(u) {
+		return fmt.Errorf("%w: %s", ErrInClear, u.Hostname())
+	}
+	return nil
 }
 
 // Loopback reports whether u is on this machine.
@@ -46,6 +56,11 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := strings.ToLower(req.URL.Hostname())
 	if !g.allow[host] {
 		return nil, fmt.Errorf("%w: %s", ErrDenied, host)
+	}
+	// On every hop: a redirect from https to http would send the key and the
+	// number again, in clear.
+	if err := inClear(req.URL); err != nil {
+		return nil, err
 	}
 	return g.next.RoundTrip(req)
 }

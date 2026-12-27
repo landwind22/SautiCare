@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,3 +102,26 @@ func TestBaseURLRefusesPlainHTTPOffThisMachine(t *testing.T) {
 		}
 	}
 }
+
+// A server that answers with a redirect to plain http gets no second request:
+// it would carry the key and the number again, in clear.
+func TestARedirectToPlainHTTPIsRefused(t *testing.T) {
+	var sent []string
+	next := roundTripper(func(req *http.Request) (*http.Response, error) {
+		sent = append(sent, req.URL.String())
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Request: req, Body: http.NoBody,
+			Header: http.Header{"Location": {"http://api.example/again"}}}, nil
+	})
+	c := NewClientWithTransport([]string{"api.example"}, time.Second, next)
+	resp, err := c.Post("https://api.example/send", "text/plain", strings.NewReader("number"))
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrInClear) || len(sent) != 1 {
+		t.Fatalf("sent %v, error %v", sent, err)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

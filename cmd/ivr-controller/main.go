@@ -109,7 +109,7 @@ func run(log *slog.Logger) error {
 		if err := cfg.ProductionReady(); err != nil {
 			return err
 		}
-		if err := checkProductionVoice(env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"),
+		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"),
 			env.Default("SAUTI_SOUNDS_DIR", "/var/lib/asterisk/sounds")); err != nil {
 			return err
 		}

@@ -24,7 +24,7 @@ func placeholderDial(v string) bool {
 // checkProductionVoice refuses a production voice line that cannot ring a
 // coordinator, present Sauti's caller ID, dial the trunk, or play recorded
 // prompts. Lab and development keep the start-up warnings (UX-7, F-62).
-func checkProductionVoice(cataloguePath, soundsDir string) error {
+func checkProductionVoice(freeNumber, cataloguePath, soundsDir string) error {
 	for _, key := range []string{
 		"SAUTI_ARI_DIAL",
 		"SAUTI_ARI_CALLER_ID",
@@ -34,6 +34,11 @@ func checkProductionVoice(cataloguePath, soundsDir string) error {
 		if placeholderDial(os.Getenv(key)) {
 			return fmt.Errorf("ivr-controller: production requires a non-placeholder %s", key)
 		}
+	}
+	// The texts say that a call comes from this number. One from another number
+	// looks like a stranger's, and people do not answer (F-34).
+	if shown := os.Getenv("SAUTI_ARI_CALLER_ID"); national(shown) != national(freeNumber) {
+		return errors.New("ivr-controller: production: SAUTI_ARI_CALLER_ID is not the free_number of config/front-door.yaml, which every text names")
 	}
 	b, err := os.ReadFile(cataloguePath)
 	if err != nil {
@@ -47,6 +52,18 @@ func checkProductionVoice(cataloguePath, soundsDir string) error {
 		return fmt.Errorf("ivr-controller: production requires recorded prompts, catalogue status is %q", cat.Status)
 	}
 	return checkRecordings(cat.Sounds, soundsDir)
+}
+
+// national is a number's last nine digits: 0800 100 200 and +256800100200 are
+// one number.
+func national(number string) string {
+	digits := strings.Map(func(r rune) rune {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		return r
+	}, number)
+	return digits[max(0, len(digits)-9):]
 }
 
 // checkRecordings finds a file for every prompt. Asterisk plays silence for a

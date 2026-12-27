@@ -12,19 +12,20 @@ func TestCheckProductionVoice(t *testing.T) {
 	t.Setenv("SAUTI_ARI_CALLER_ID", "")
 	t.Setenv("SAUTI_COORDINATOR_DIAL", "")
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "")
+	const free = "0800 123 456"
 	dir := t.TempDir()
 	placeholder := filepath.Join(dir, "placeholder.yaml")
 	if err := os.WriteFile(placeholder, []byte("status: placeholder\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkProductionVoice(placeholder, dir); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
+	if err := checkProductionVoice(free, placeholder, dir); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
 		t.Fatalf("missing dial: %v", err)
 	}
 	t.Setenv("SAUTI_ARI_DIAL", "PJSIP/{number}@sauti-trunk")
-	t.Setenv("SAUTI_ARI_CALLER_ID", "0800123456")
+	t.Setenv("SAUTI_ARI_CALLER_ID", "+256800123456")
 	t.Setenv("SAUTI_COORDINATOR_DIAL", "PJSIP/sauti-coordinators")
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "PJSIP/sauti-coordinators-backup")
-	if err := checkProductionVoice(placeholder, dir); err == nil || !strings.Contains(err.Error(), "recorded prompts") {
+	if err := checkProductionVoice(free, placeholder, dir); err == nil || !strings.Contains(err.Error(), "recorded prompts") {
 		t.Fatalf("placeholder catalogue: %v", err)
 	}
 	recorded := filepath.Join(dir, "recorded.yaml")
@@ -44,15 +45,18 @@ func TestCheckProductionVoice(t *testing.T) {
 	}
 	record("en/danger.sln16", "audio")
 	record("lg/danger.wav", "")
-	if err := checkProductionVoice(recorded, dir); err == nil || !strings.Contains(err.Error(), "1 of 2") || !strings.Contains(err.Error(), "sauti/lg/danger") {
+	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "1 of 2") || !strings.Contains(err.Error(), "sauti/lg/danger") {
 		t.Fatalf("an empty recording: %v", err)
 	}
 	record("lg/danger.wav", "audio")
-	if err := checkProductionVoice(recorded, dir); err != nil {
+	if err := checkProductionVoice(free, recorded, dir); err != nil {
 		t.Fatal(err)
 	}
+	if err := checkProductionVoice("0800 123 457", recorded, dir); err == nil || !strings.Contains(err.Error(), "front-door.yaml") {
+		t.Fatalf("a caller ID that no text names: %v", err)
+	}
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "PJSIP/sauti-coordinators-backup-placeholder")
-	if err := checkProductionVoice(recorded, dir); err == nil || !strings.Contains(err.Error(), "BACKUP") {
+	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "BACKUP") {
 		t.Fatalf("placeholder backup: %v", err)
 	}
 }

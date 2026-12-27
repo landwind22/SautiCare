@@ -60,16 +60,14 @@ type SMS struct {
 	Templates map[string]Text `yaml:"templates"`
 }
 
-var (
-	smsPlaceholder = regexp.MustCompile(`\{([a-z_]+)\}`)
-	digitRun       = regexp.MustCompile(`[0-9][0-9 -]{6,}[0-9]`)
-)
+var smsPlaceholder = regexp.MustCompile(`\{([a-z_]+)\}`)
 
 // smsLimit is one GSM-7 SMS segment.
 const smsLimit = 160
 
 // Validate checks every template: present in every language, only its own
-// placeholders, no hard-coded number, GSM-7, one segment with long values.
+// placeholders, GSM-7, one segment with long values. {code} and {number} are
+// filled before this (FrontDoor).
 func (s SMS) Validate() error {
 	var problems []string
 	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
@@ -100,9 +98,6 @@ func (s SMS) Validate() error {
 				if !slices.Contains(smsPlaceholders[name], m[1]) {
 					bad("%s/%s: {%s} is not allowed in this message", name, lang, m[1])
 				}
-			}
-			if digitRun.MatchString(text) {
-				bad("%s/%s: a number is written into the text", name, lang)
 			}
 			out := s.render(name, text, worstCaseSMS)
 			if !IsGSM7(out) {
