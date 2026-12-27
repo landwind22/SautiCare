@@ -119,7 +119,7 @@ func (r *dispatchRig) voiceAttempt(t *testing.T, role responder.Role) (dispatch.
 	return a, inc, who, att
 }
 
-// F-24 (0052): an answered voice call knows the answer its alert already has.
+// F-24 (0053): an answered voice call knows the answer its alert already has.
 // Only an alert that an acceptance would still count for is live: a pending
 // one, or a lapsed one whose role is open (F-26).
 func TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas(t *testing.T) {
@@ -189,7 +189,7 @@ func TestAnAnsweredVoiceCallKnowsTheAnswerItsAlertHas(t *testing.T) {
 	}
 }
 
-// F-24 (0052): a decline stands. An acceptance of the same alert afterwards
+// F-24 (0053): a decline stands. An acceptance of the same alert afterwards
 // changes nothing: no assignment, no event, and the reason stays.
 func TestADeclinedAlertCannotBeAccepted(t *testing.T) {
 	r := newDispatchRig(t)
@@ -216,7 +216,7 @@ func TestADeclinedAlertCannotBeAccepted(t *testing.T) {
 	r.noDrift(t)
 }
 
-// F-30 (0052): people can tell an answered voice alert from one that only
+// F-30 (0053): people can tell an answered voice alert from one that only
 // rang. The first answer counts, and an SMS is never "answered".
 func TestAnAnsweredVoiceAlertIsRecordedOnce(t *testing.T) {
 	r := newDispatchRig(t)

@@ -40,7 +40,7 @@ Chosen: **build all that the listed recordings can say, and name what waits for 
 - The health centre also hears the ward and the landmark. All calls take these words from the same functions in `sounds.go`.
 - A landmark that a caller typed is never spoken: there is no recording of it.
 
-**Alert calls** (`alerts.go`, migration 0052):
+**Alert calls** (`alerts.go`, migration 0053):
 
 - When a responder answers, Sauti first reads what became of the alert. A call about a declined, accepted, taken or cancelled alert says that, and ends.
 - `op.accept_alert` leaves a decline as it is, with its reason. This is true on the code too.
