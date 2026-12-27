@@ -225,6 +225,12 @@ func TestAFailedOverdueReadIsVisible(t *testing.T) {
 
 // F-62: production does not start with texts that reach nobody.
 func TestProductionNeedsARealSMSAccount(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "production")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_AT_API_KEY", "")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "production SMS") {
+		t.Fatalf("started without an account: %v", err)
+	}
 	live := map[string]string{"SAUTI_AT_API_KEY": "k", "SAUTI_AT_SENDER_ID": "SAUTI", "SAUTI_AT_SMS_URL": "https://api.africastalking.com", "SAUTI_AT_USERNAME": "sauti"}
 	try := func(key, value string) error {
 		for k, v := range live {

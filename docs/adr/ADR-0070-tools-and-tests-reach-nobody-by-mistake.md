@@ -30,11 +30,11 @@ How does Sauti make each of these either impossible or plain to see, without new
 
 **A test system reaches nobody.** Outside production, SMS goes only to Africa's Talking's sandbox, as its `sandbox` user, or to a fake on the same machine. In production the opposite holds: dispatch-worker does not start with an SMS account that reaches nobody, or without a sender ID. ivr-controller does not start with a recording missing.
 
-**Secrets and numbers never cross a network in clear.** The one HTTP client that Sauti uses refuses plain `http`, except to the same machine. It checks each hop, so a redirect cannot get around it. `sautictl` takes every DSN from `SAUTI_DSN` too, so that no password has to be on a command line.
+**Secrets and numbers never cross a network in clear.** The one HTTP client that Sauti uses refuses plain `http`, except to the same machine. It checks each hop, so a redirect cannot get around it. Every `--dsn` of `sautictl` falls back to `SAUTI_DSN`, so that no password has to be on a command line. The development commands' `--admin-dsn`, and the `--lookup-dsn` of `responder import`, do not.
 
 **The operator confirms.** `dispatch suspend`, `dispatch resume` and `incident split` ask for the word to be typed. Where nobody is at a terminal, they need `--yes`. If dispatch is already in that state, the command says so, says whose decision stands, and says that this one is not in the register. `gazetteer load --dry-run` does every write and check, and takes them back.
 
-**The responder's menu tells the truth.** Its first screen says whether alerts reach the responder: until when, not at all, or off duty. "Not at all" means that a certificate, insurance or the kit check has lapsed (`alerts_paused`, a placeholder text). A responder refused for a lapsed certificate reads the same. Before, they read "no longer needed", which was false.
+**The responder's menu tells the truth.** Its first screen says until when the responder is on duty, that they are off duty, or that no alert reaches them because a certificate, insurance or the kit check has lapsed (`alerts_paused`, a placeholder text). It does not say that dispatch as a whole is suspended. A responder refused for a lapsed certificate reads the same. Before, they read "no longer needed", which was false.
 
 **Gates that wear out are renewed.** Dependabot opens updates monthly, a week after a release at the earliest, and security updates at once. The responder menu and the delivery reports are fuzzed. A `planned:` proof for a merged milestone fails the build.
 
@@ -47,7 +47,7 @@ How does Sauti make each of these either impossible or plain to see, without new
 
 ## Consequences
 
-* Good: a new code or number is a change of one line, and the texts, the gateway and the caller ID cannot disagree.
+* Good: a new code or number is one line in `front-door.yaml`, and `SAUTI_USSD_SERVICE_CODES` or the caller ID with it. A process that disagrees with the texts does not start.
 * Good: a monitor can read `sautictl dispatch status --json`.
 * Bad: a script that calls `dispatch suspend`, `dispatch resume` or `incident split` must now pass `--yes`.
 * Bad: an Asterisk on another host needs `https` for ARI. On the same host nothing changes.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,11 @@ func TestCheckProductionVoice(t *testing.T) {
 	t.Setenv("SAUTI_ARI_CALLER_ID", "")
 	t.Setenv("SAUTI_COORDINATOR_DIAL", "")
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "")
+	t.Setenv("SAUTI_ENV", "production")
+	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
+		t.Fatalf("started without a way to ring anybody: %v", err)
+	}
 	const free = "0800 123 456"
 	dir := t.TempDir()
 	placeholder := filepath.Join(dir, "placeholder.yaml")

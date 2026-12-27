@@ -19,26 +19,33 @@ func dsnFlag(fs *flag.FlagSet, usage string) *string {
 	return dsn
 }
 
-// operator is where a confirmation is typed: nil when nobody is at a terminal.
-var operator = func() io.Reader {
-	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		return nil
+// operator is where a confirmation is typed, nil when nobody is at a terminal,
+// and where it is asked for. That is not the output: in a file, nobody would
+// see the question.
+var operator = func() (io.Reader, io.Writer) {
+	fi, err := os.Stdin.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return nil, nil
 	}
-	return os.Stdin
+	// /dev/null is a character device too: cron and systemd give it.
+	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, null) {
+		return nil, nil
+	}
+	return os.Stdin, os.Stderr
 }
 
 // confirm makes the operator type the word before a change that callers or
 // responders feel at once (F-48): a command taken from the shell's history
 // under pressure stops here. Without a terminal, --yes is the confirmation.
-func confirm(out io.Writer, yes bool, word, effect string) error {
+func confirm(yes bool, word, effect string) error {
 	if yes {
 		return nil
 	}
-	in := operator()
+	in, ask := operator()
 	if in == nil {
 		return errors.New("nobody is at a terminal to confirm: add --yes to go ahead")
 	}
-	fmt.Fprintf(out, "%s\nType %q to go ahead: ", effect, word)
+	fmt.Fprintf(ask, "%s\nType %q to go ahead: ", effect, word)
 	typed, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err

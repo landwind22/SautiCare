@@ -98,7 +98,11 @@ func Main(args []string, out, errOut io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	if err := commands[args[0]].run(ctx, args[1:], out); errors.Is(err, flag.ErrHelp) {
+	asked := len(args) > 1 && slices.Contains([]string{"-h", "-help", "--help"}, args[1])
+	if asked {
+		fmt.Fprintln(out, "usage: sautictl", args[0], commands[args[0]].usage)
+	}
+	if err := commands[args[0]].run(ctx, args[1:], out); asked || errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
 		fmt.Fprintln(errOut, "sautictl "+args[0]+":", err)
@@ -557,7 +561,7 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 	if *dsn == "" {
 		return errors.New("--dsn or SAUTI_DSN (op_console) is required")
 	}
-	if err := confirm(out, *yes, "split", fmt.Sprintf("Splitting %s from %s sends helpers to it as an emergency of its own.", ids[1], ids[0])); err != nil {
+	if err := confirm(*yes, "split", fmt.Sprintf("Splitting %s from %s sends helpers to it as an emergency of its own.", ids[1], ids[0])); err != nil {
 		return err
 	}
 	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)

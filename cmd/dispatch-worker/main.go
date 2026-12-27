@@ -16,7 +16,7 @@
 //	SAUTI_AT_API_KEY   Africa's Talking API key (secret); unset: simulated delivery (dev/test only)
 //	SAUTI_AT_USERNAME  Africa's Talking application username (default sandbox)
 //	SAUTI_AT_SMS_URL   messaging base URL (default https://api.sandbox.africastalking.com)
-//	SAUTI_AT_SENDER_ID optional alphanumeric sender ID
+//	SAUTI_AT_SENDER_ID alphanumeric sender ID (required in production)
 package main
 
 import (
@@ -83,10 +83,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if senv == "production" {
-		if err := cfg.ProductionReady(); err != nil {
+		if err := checkProductionSMS(); err != nil {
 			return err
 		}
-		if err := checkProductionSMS(); err != nil {
+		if err := cfg.ProductionReady(); err != nil {
 			return err
 		}
 	}

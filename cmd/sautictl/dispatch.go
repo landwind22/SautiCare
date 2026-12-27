@@ -26,7 +26,7 @@ func setDispatch(ctx context.Context, store *opstore.Store, suspend bool, reason
 		return err
 	}
 	if on != suspend {
-		if err := confirm(out, yes, word, effect); err != nil {
+		if err := confirm(yes, word, effect); err != nil {
 			return err
 		}
 		changed, err := set(ctx, reason, staff)

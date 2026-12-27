@@ -189,11 +189,15 @@ func TestDispatchCommandsGateAndValidate(t *testing.T) {
 	}
 }
 
+// question is what the last confirmation asked.
+var question bytes.Buffer
+
 // atTerminal types in at the operator's terminal; nil is no terminal.
 func atTerminal(t *testing.T, in io.Reader) {
 	t.Helper()
 	was := operator
-	operator = func() io.Reader { return in }
+	question.Reset()
+	operator = func() (io.Reader, io.Writer) { return in, &question }
 	t.Cleanup(func() { operator = was })
 }
 
@@ -214,6 +218,14 @@ func TestHelpSucceeds(t *testing.T) {
 				t.Fatalf("%s is missing or out of order:\n%s", name, out.String())
 			}
 			at = i
+		}
+	}
+	for name, c := range commands {
+		for _, h := range []string{"-h", "--help"} {
+			var out, errOut bytes.Buffer
+			if code := Main([]string{name, h}, &out, &errOut); code != 0 || !strings.Contains(out.String(), name+" "+c.usage) || errOut.Len() > 0 {
+				t.Errorf("%s %s: exit %d, %s%s", name, h, code, out.String(), errOut.String())
+			}
 		}
 	}
 	var out, errOut bytes.Buffer

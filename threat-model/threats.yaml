@@ -115,7 +115,7 @@ threats:
     asset: dispatch decisions
     hard_constraints: [7]
     mitigations:
-      - No command chooses or skips a responder. Staff can suspend, resume, split and close, each recorded with their identity
+      - No command picks a responder for an incident. Staff can suspend, resume, split and close, and can change one responder's duty or checks, which decides whether alerts reach them. Each is recorded with their identity
       - Every decision is an event mirrored into the hash-chained audit ledger
     verified_by:
       - internal/platform/pg/relay_integration_test.go::TestRelayEndToEndAgainstPostgres

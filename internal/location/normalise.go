@@ -17,7 +17,8 @@ var fold = map[rune]string{
 
 // Normalise prepares a place name for fuzzy matching (Build Prompt §12):
 // lower case, ASCII-folded, every other character a separator, runs of
-// separators collapsed to one space, trimmed.
+// separators collapsed to one space, trimmed. ŋ, ng' and ng are one letter
+// written three ways, so none of them splits a word.
 func Normalise(s string) string {
 	var b strings.Builder
 	space := false
@@ -29,6 +30,9 @@ func Normalise(s string) string {
 			out = string(r)
 		default:
 			out = fold[r]
+		}
+		if (r == '\'' || r == '’') && !space && strings.HasSuffix(b.String(), "ng") {
+			continue
 		}
 		if out == "" {
 			space = b.Len() > 0

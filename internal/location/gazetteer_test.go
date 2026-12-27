@@ -111,6 +111,9 @@ func TestNormalise(t *testing.T) {
 		" Mulago-Hospital ": "mulago hospital",
 		"Ssebaggala's shop": "ssebaggala s shop",
 		"ÉGLISE  St. Peter": "eglise st peter",
+		"Eŋŋanda":           "engnganda",
+		"Eng'ng’anda":       "engnganda", // how intake keeps it (F-41)
+		"Ng'oma ring":       "ngoma ring",
 		"":                  "",
 		"***":               "",
 		"Kawempe*Mkt":       "kawempe mkt",

@@ -85,6 +85,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Everyone dials the same code (ADR-0067): a registered responder gets
+	// their menu, everyone else the emergency questions.
+	codes := env.List("SAUTI_USSD_SERVICE_CODES")
+	if err := servesNamedCode(codes, cfg.FrontDoor.USSDCode); err != nil {
+		return err
+	}
 	if senv == "production" {
 		if err := cfg.ProductionReady(); err != nil {
 			return err
@@ -129,12 +135,6 @@ func run(log *slog.Logger) error {
 	svc := built.Service
 	// The error screen comes before the caller's language is known.
 	errorText := cfg.Screens.InternalError["en"]
-	// Everyone dials the same code (ADR-0067): a registered responder gets
-	// their menu, everyone else the emergency questions.
-	codes := env.List("SAUTI_USSD_SERVICE_CODES")
-	if err := servesNamedCode(codes, cfg.FrontDoor.USSDCode); err != nil {
-		return err
-	}
 	menu, err := respond.New(respond.Config{Store: store, Keys: crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)},
 		Copy: cfg.Responder, Tool1: cfg.Tool1, Gazetteer: built.Gazetteer, AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended,
 		ScreenLimit: cfg.Intake.DefaultScreenCharLimit, MinPerZone: cfg.Field.MinPerZone(), Tool2: cfg.Tool2,

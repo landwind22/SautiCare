@@ -42,6 +42,7 @@ var services = []string{"intake-gw", "dispatch-worker", "outbox-relay"}
 
 type options struct {
 	pgBin, data, addr, binDir, configDir, rulesRoot string
+	code                                            string // the one code everyone dials (config/front-door.yaml)
 }
 
 func main() {
@@ -67,6 +68,7 @@ func run(log *slog.Logger, args, environ []string) error {
 	if err != nil {
 		return err
 	}
+	o.code = cfg.FrontDoor.USSDCode
 	raw, err := os.ReadFile(filepath.Join(o.configDir, "gated", "gazetteer.yaml"))
 	if err != nil {
 		return err

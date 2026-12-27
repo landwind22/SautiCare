@@ -48,14 +48,17 @@ func TestDispatchSuspendStatusResume(t *testing.T) {
 		t.Fatalf("status after three refusals: %s", s)
 	}
 	atTerminal(t, strings.NewReader("suspend\n"))
-	if s := run(suspend("coordinator_decision")...); !strings.Contains(s, "stops every new alert") || !strings.Contains(s, "dispatch is now suspended") {
-		t.Fatalf("suspend: %s", s)
+	if s := run(suspend("coordinator_decision")...); strings.Contains(s, "stops every new alert") || !strings.Contains(question.String(), "stops every new alert") ||
+		!strings.Contains(s, "dispatch is now suspended") {
+		t.Fatalf("suspend: %s, asked %s", s, question.String())
 	}
 	if s := run("dispatch", "status", "--dsn", ro); !strings.Contains(s, "dispatch: SUSPENDED") || !strings.Contains(s, "suspended coordinator_decision") {
 		t.Fatalf("status after suspend: %s", s)
 	}
-	// F-50: a second decision changes nothing, and the command says so.
-	if s := run(suspend("second_opinion", "--yes")...); !strings.Contains(s, "already suspended since") ||
+	// F-50: a second decision changes nothing, and the command says so. There
+	// is nothing to confirm, so it needs neither a terminal nor --yes.
+	atTerminal(t, nil)
+	if s := run(suspend("second_opinion")...); !strings.Contains(s, "already suspended since") ||
 		!strings.Contains(s, "coordinator_decision, by "+staff) || !strings.Contains(s, "Nothing changed") {
 		t.Fatalf("second suspend: %s", s)
 	}
@@ -68,9 +71,9 @@ func TestDispatchSuspendStatusResume(t *testing.T) {
 	}
 	run("dispatch", "resume", "--dsn", console, "--reason", "reviewed", "--staff", staff, "--yes")
 	// F-50: a colleague suspends while this one is still typing the word.
-	operator = func() io.Reader {
+	operator = func() (io.Reader, io.Writer) {
 		run(suspend("colleague_was_first", "--yes")...)
-		return strings.NewReader("suspend\n")
+		return strings.NewReader("suspend\n"), io.Discard
 	}
 	if s := run(suspend("typed_too_late")...); strings.Contains(s, "is now suspended") || !strings.Contains(s, "already suspended since") ||
 		!strings.Contains(s, "colleague_was_first") {

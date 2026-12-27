@@ -106,11 +106,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if senv == "production" {
-		if err := cfg.ProductionReady(); err != nil {
-			return err
-		}
 		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"),
 			env.Default("SAUTI_SOUNDS_DIR", "/var/lib/asterisk/sounds")); err != nil {
+			return err
+		}
+		if err := cfg.ProductionReady(); err != nil {
 			return err
 		}
 		return errors.New("ivr-controller: production key provider (OpenBao) arrives in P0; refusing to start")
