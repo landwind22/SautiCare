@@ -49,6 +49,7 @@ type bridgeARI struct {
 	deaf      bool              // Asterisk answers no hand-over
 	tones     map[string]string // channel → the ringing tone playing on it
 	failStops int               // how many requests to stop a playback fail first
+	mute      bool              // Asterisk hands over, but its answer is lost
 	onList    func()            // what happens once the live bridges have been read
 }
 
@@ -85,7 +86,11 @@ func (a *bridgeARI) ListBridges(context.Context) (map[string][]string, error) {
 func (a *bridgeARI) Continue(_ context.Context, ch, dialContext, _ string, _ int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.down || a.deaf {
+	if a.mute { // it does what it is asked, and the answer is lost
+		a.continued = append(a.continued, ch+"→"+dialContext)
+		a.channels = slices.DeleteFunc(a.channels, func(c ari.Channel) bool { return c.ID == ch })
+	}
+	if a.down || a.deaf || a.mute {
 		return context.DeadlineExceeded
 	}
 	if a.gone[ch] {

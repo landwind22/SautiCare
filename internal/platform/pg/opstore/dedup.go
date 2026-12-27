@@ -107,6 +107,12 @@ func (s *Store) DispatchOrMerge(ctx context.Context, r intake.DispatchRequest) (
 	ts := &Store{pool: s.pool, q: opdb.New(tx)}
 	var rows []opdb.DedupCandidatesRow
 	if r.Call().MayJoin() {
+		// Until ADR-0068 one lock for all served, under this same number. While
+		// a process of that version may still run, sharing it makes the two
+		// take turns, and holds back no other process of this version.
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", int64(dedupLockKey)); err != nil {
+			return out, fmt.Errorf("opstore: dedup lock of the version before: %w", err)
+		}
 		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, k) FROM unnest($2::int[]) AS k", int32(dedupLockKey),
 			joinLocks(r.Category, r.Zone, r.Rule.MaxZoneDistance)); err != nil {
 			return out, fmt.Errorf("opstore: dedup lock: %w", err)

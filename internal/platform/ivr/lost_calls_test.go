@@ -194,6 +194,7 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 		"Asterisk answers again":            {func(a *bridgeARI) { a.deaf = false }, true, false},
 		"the hand-over had worked":          {func(a *bridgeARI) { a.deaf, a.gone = false, map[string]bool{"in-1": true} }, false, false},
 		"it never works":                    {func(*bridgeARI) {}, false, true},
+		"the last try works, unheard":       {func(a *bridgeARI) { a.deaf, a.mute = false, true }, true, false},
 		"nor does the hang-up, for a while": {func(a *bridgeARI) { a.down = true }, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -216,6 +217,9 @@ func TestACallThatCannotBeHandedOverIsTriedAgain(t *testing.T) {
 				synctest.Wait()
 				if a.wasHungUp("in-1") {
 					t.Fatal("hung up after one try")
+				}
+				if name == "the last try works, unheard" {
+					time.Sleep((handOverTries - 2) * readoptAfter)
 				}
 				set(c.heal)
 				time.Sleep(time.Minute)
@@ -241,6 +245,7 @@ func TestACallThatIsNeverHandedOverIsEscalated(t *testing.T) {
 		st := &bridgeStore{byCaller: map[string][]dispatch.BridgeTarget{callerNum: {inc}}}
 		b, a, _ := bridgeRig(t, st, 30*time.Second)
 		a.deaf, a.failDial = true, true
+		a.channels = []ari.Channel{{ID: "in-1", App: "sauti-alerts", Arg: "bridge", Up: true}}
 		dialIn(b, "in-1", callerNum)
 		time.Sleep(time.Minute)
 		synctest.Wait()

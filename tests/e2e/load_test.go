@@ -6,13 +6,16 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/tests/load"
 )
@@ -96,6 +99,11 @@ func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []str
 	if err != nil || len(ids) != load.Sessions {
 		t.Fatalf("%d reports kept (%v), want %d", len(ids), err, load.Sessions)
 	}
+	cfg, err := config.Load(os.DirFS("../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := map[uuid.UUID]incident.Projection{}
 	for _, id := range ids {
 		p, err := r.ro.Projection(ctx, id)
 		if err != nil || p.LastScreen != 8 || p.T[2] == nil || p.State != incident.StateDispatching && p.State != incident.StateMerged {
@@ -103,6 +111,18 @@ func callAtOnce(t *testing.T, scene func(i int) (category, ward int, place []str
 		}
 		if p.State == incident.StateDispatching {
 			open++
+		}
+		reports[id] = p
+	}
+	for id, p := range reports {
+		if p.MergedInto == nil {
+			continue
+		}
+		into := reports[*p.MergedInto]
+		if into.MergedInto != nil || into.Category != p.Category || p.LocationQuality == incident.QualityWard || into.LocationQuality == incident.QualityWard ||
+			max(p.Zone.Col-into.Zone.Col, into.Zone.Col-p.Zone.Col, p.Zone.Row-into.Zone.Row, into.Zone.Row-p.Zone.Row) > cfg.Intake.DedupMaxZoneDistance {
+			t.Errorf("report %s (%s, %s, zone %v) joined %s (%s, %s, zone %v), which may be another emergency",
+				id, p.Category, p.LocationQuality, *p.Zone, into.ID, into.Category, into.LocationQuality, *into.Zone)
 		}
 	}
 	r.noDrift(t)

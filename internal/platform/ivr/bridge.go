@@ -749,18 +749,39 @@ func (b *Bridge) toCoordinator(ctx context.Context, st *bridgeCall) {
 		st.stranded = 0
 	default:
 		if st.stranded++; st.stranded >= handOverTries {
-			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up", "channel", st.inbound, "tries", st.stranded, "err", err)
+			b.c.Log.Error("bridge hand-over to a coordinator failed; hanging up if the caller is still here", "channel", st.inbound, "tries", st.stranded, "err", err)
 			if st.stranded == handOverTries && st.incident != (uuid.UUID{}) {
 				b.escalate(ctx, st, st.incident)
 			}
-			if err := b.hangup(ctx, st.inbound); err == nil || errors.Is(err, ari.ErrNotInStasis) {
-				st.stranded = 0
+			if b.hangUpStranded(ctx, st) {
 				return
 			}
 		}
 		b.c.Log.Warn("bridge hand-over to a coordinator failed; trying again", "channel", st.inbound, "err", err)
 		b.arm(ctx, st, readoptAfter)
 	}
+}
+
+// hangUpStranded ends a call that cannot be handed over, if Asterisk says that
+// it is still here: the answer to the last hand-over may have been lost, and
+// the caller be talking to a coordinator. It reports whether the call is over
+// for this process.
+func (b *Bridge) hangUpStranded(ctx context.Context, st *bridgeCall) bool {
+	octx, cancel := b.op(context.WithoutCancel(ctx))
+	defer cancel()
+	chans, err := b.c.ARI.ListChannels(octx)
+	if err != nil {
+		return false
+	}
+	if !slices.ContainsFunc(chans, func(ch ari.Channel) bool { return ch.ID == st.inbound && ch.App == b.c.App }) {
+		delete(b.calls, st.inbound)
+		return true
+	}
+	if err := b.hangup(ctx, st.inbound); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
+		return false
+	}
+	st.stranded = 0
+	return true
 }
 
 // Forget stops the timers of every call and forgets the calls. outboundTerm
