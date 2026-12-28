@@ -14,6 +14,7 @@ import (
 
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 	"sautihealth.com/sauti/internal/platform/pg/pgtest"
@@ -184,6 +185,19 @@ func TestIncidentEscalateHandoverRecordsTheLostEscalationOnce(t *testing.T) {
 		AND type = 'incident.escalated' AND payload ->> 'reason' = 'voice_handed_over' AND idem_key = 'escalate:voice_handed_over:-:handover:ch-lost-1'`,
 		o.IncidentID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("escalations %d %v, want one with the hand-over's key", n, err)
+	}
+	// ADR-0073: a caller who never pressed a key has another reason, and so another key.
+	for reason, want := range map[string]int{"silent_caller": 0, "red_report": 1} {
+		var out, errOut bytes.Buffer
+		if code := Main([]string{"incident", "escalate-handover", "--dsn", dsn, "--call", "ch-lost-1", "--reason", reason}, &out, &errOut); code != want {
+			t.Errorf("--reason %s: exit %d, want %d: %s %s", reason, code, want, out.String(), errOut.String())
+		}
+	}
+	var reasons string
+	if err := c.Owner(t, pg.StoreOperational).QueryRow(ctx, `SELECT string_agg(payload ->> 'reason' || '=' || idem_key, ' ' ORDER BY seq) FROM op.incident_events
+		WHERE incident_id = $1 AND type = 'incident.escalated'`, o.IncidentID).Scan(&reasons); err != nil ||
+		reasons != "voice_handed_over=escalate:voice_handed_over:-:handover:ch-lost-1 silent_caller="+intake.HandOverKey(incident.ReasonSilentCaller, "ch-lost-1") {
+		t.Errorf("escalations %q, %v", reasons, err)
 	}
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"incident", "escalate-handover", "--dsn", dsn, "--call", "nobody"}, &out, &errOut); code == 0 {

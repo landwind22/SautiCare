@@ -43,7 +43,7 @@ Three more are built and switched off ([ADR-0073](../adr/ADR-0073-people-and-tel
 |---|---|---|---|
 | A red report has a place. A red caller on the voice line is also put through | at once, while responders are alerted | `red_report` | `red_to_coordinator` |
 | A caller to the voice line never pressed a key. The caller is also put through | after the first question and two repeats | `silent_caller` | `silent_to_coordinator` |
-| Nobody at the 912 desk confirmed Sauti's first call | about 3 minutes after dispatch began, or at once if the desk has no usable number | `ems_desk_unconfirmed` | `ems_desk_notify` |
+| Nobody at the 912 desk confirmed Sauti's first call | about 3 minutes after that call, about 3 minutes after dispatch began if no line was free for it, or at once if the desk has no usable number | `ems_desk_unconfirmed` | `ems_desk_notify` |
 
 The first two need a coordinator on duty day and night.
 

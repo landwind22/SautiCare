@@ -270,6 +270,55 @@ it("sends the same case again when the server did not say whether it has it", as
   expect(text()).toContain("483 920 1756");
 });
 
+it("lets the coordinator correct what the server refuses after it did not answer", async () => {
+  mocks.enterCase.mockRejectedValueOnce(new ConnectError("gone", Code.Unavailable));
+  mocks.enterCase.mockRejectedValueOnce(new ConnectError("no number", Code.InvalidArgument));
+  mocks.enterCase.mockRejectedValueOnce(new ConnectError("gone", Code.Unavailable));
+  mocks.enterCase.mockRejectedValueOnce(new ConnectError("signed out", Code.Unauthenticated));
+  await show();
+  await fill();
+  const locked = () => radio("danger?", "no").matches(":disabled");
+  for (const [answer, wanted] of [
+    ["no answer", true],
+    ["refused as it stands", false],
+    ["no answer", true],
+    ["refused for another reason", true],
+  ] as const) {
+    await press("Enter the case");
+    expect(locked(), answer).toBe(wanted);
+  }
+});
+
+it("does not ask whether to leave a case that is entered meanwhile", async () => {
+  let answer = (_: ReturnType<typeof reply>) => {};
+  mocks.enterCase.mockReturnValueOnce(
+    new Promise((done) => {
+      answer = done;
+    }),
+  );
+  await show();
+  await fill();
+  await press("Enter the case");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label^="Close the case"]')?.click(),
+  );
+  expect(text()).toContain("Leave this case?");
+  await act(async () => answer(reply()));
+  await settle();
+  expect(text()).toContain("483 920 1756");
+  expect(text()).not.toContain("Leave this case?");
+  await press("Enter another case");
+  expect(text()).not.toContain("Leave this case?");
+});
+
+it("says which answers are needed", async () => {
+  await show();
+  await press("Enter a case from 912");
+  const needed = [...container.querySelectorAll('[role="radiogroup"], input[type="tel"]')];
+  expect(needed.length).toBeGreaterThan(4);
+  expect(needed.filter((f) => f.getAttribute("aria-required") !== "true")).toEqual([]);
+});
+
 it("lets the coordinator correct what the server refuses", async () => {
   mocks.enterCase.mockRejectedValueOnce(
     new ConnectError("the number to call back is not a telephone number", Code.InvalidArgument),

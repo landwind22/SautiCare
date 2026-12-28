@@ -148,6 +148,13 @@ type coordStore struct {
 	hang    bool // MessageFacts answers only when its deadline has passed
 	// failKnown is what EscalationAcknowledged fails with.
 	failKnown error
+	// waits is how long the call that is due longest has been due.
+	waits     time.Duration
+	failWaits error
+}
+
+func (s *coordStore) CoordinatorCallWaits(context.Context, time.Duration) (time.Duration, error) {
+	return s.waits, s.failWaits
 }
 
 func (s *coordStore) MessageFacts(ctx context.Context, _ uuid.UUID) (dispatch.MessageFacts, error) {

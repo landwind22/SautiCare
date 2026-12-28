@@ -287,7 +287,7 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 		}
 		return fresh
 	}
-	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 {
+	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 || d[0].Overdue || !due(0)[0].Overdue {
 		t.Fatalf("due %+v, want the red incident %s and not %s", d, red, yellow)
 	}
 	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e == nil })
@@ -312,6 +312,12 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	})
 	stale := due(0)[0]
 	flag(red, incident.FlagDeskSeen, "ems-desk:seen")
+	if err := r.ivr.EscalateIf(r.ctx, red, stale.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); !errors.Is(err, incident.ErrVersionConflict) {
+		t.Errorf("a coordinator is told that nobody confirmed, on what was read before the confirmation: %v", err)
+	}
+	if p, err := r.intake.Projection(r.ctx, red); err != nil || p.Escalated {
+		t.Errorf("escalated %v, %v", p.Escalated, err)
+	}
 	if _, err := r.ivr.FlagIncident(r.ctx, red, stale.Version, incident.FlagDeskCalled, "ems-desk:call:2"); !errors.Is(err, incident.ErrVersionConflict) {
 		t.Errorf("a call claimed on what was read before the confirmation: err = %v", err)
 	}
@@ -329,6 +335,19 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	other, unknown, over := r.answered(t, incident.SevRed), r.answered(t, incident.SevRed), r.answered(t, incident.SevRed)
 	flag(other, incident.FlagDeskCalled, "ems-desk:call:1")
 	flag(other, incident.FlagDeskCalled, "ems-desk:call:2")
+	// The coordinator is told once, also when the round is repeated on what it read.
+	p, err := r.intake.Projection(r.ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.ivr.EscalateIf(r.ctx, other, p.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); err != nil {
+			t.Error(err)
+		}
+	}
+	if q, err := r.intake.Projection(r.ctx, other); err != nil || !q.Escalated || q.Version != p.Version+1 {
+		t.Errorf("escalated %v at version %d, %v, want version %d", q.Escalated, q.Version, err, p.Version+1)
+	}
 	for _, id := range []uuid.UUID{other, unknown, over} {
 		flag(id, incident.FlagDeskUnanswered, "ems-desk:unanswered")
 	}

@@ -1,6 +1,7 @@
 package ivr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,9 @@ type deskStore struct {
 	refused error
 	// between runs after the due list was read, as another process would.
 	between func()
+	overdue bool // the time for the first call is over
+	// others are incidents that are due before this one, and that fail.
+	others []opstore.DeskCall
 }
 
 func (s *deskStore) count(flag string) (n int) {
@@ -65,11 +69,12 @@ func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, 
 	if s.over || s.count(incident.FlagDeskSeen)+s.count(incident.FlagDeskUnanswered) > 0 {
 		return nil, nil
 	}
-	due := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: s.count(incident.FlagDeskCalled)}}
+	calls := s.count(incident.FlagDeskCalled)
+	due := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: calls, Overdue: calls > 0 || s.overdue}}
 	if s.between != nil {
 		s.between()
 	}
-	return due, nil
+	return append(slices.Clone(s.others), due...), nil
 }
 
 func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
@@ -90,13 +95,16 @@ func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, 
 	return true, nil
 }
 
-func (s *deskStore) Escalate(_ context.Context, _ uuid.UUID, reason, scope string, _ time.Duration) error {
+func (s *deskStore) EscalateIf(_ context.Context, id uuid.UUID, version int64, reason, scope string) error {
 	switch {
-	case s.refused != nil:
-		return s.refused
+	case s.refused != nil, id != s.id:
+		return cmp.Or(s.refused, errors.New("another incident fails"))
+	case slices.Contains(s.rung, reason+" "+scope):
+	case version != s.ver:
+		return incident.ErrVersionConflict
 	case s.over:
 		return incident.ErrIllegalTransition
-	case !slices.Contains(s.rung, reason+" "+scope):
+	default:
 		s.rung = append(s.rung, reason+" "+scope)
 		s.ver++
 	}
@@ -225,6 +233,50 @@ func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
 	}
 	if !slices.Equal(st.rung, told) || len(a.originated) != DefaultDeskCalls {
 		t.Errorf("coordinator %v, want %v; %d desk calls", st.rung, told, len(a.originated))
+	}
+}
+
+// Every line for outgoing calls is in use, so nobody rings 912. After the time
+// that the first call would have had, a coordinator hears of it all the same.
+func TestACoordinatorIsRungAlsoIfNoLineWasFree(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	d.c.Lines = outgoing(t, &a.alertARI, 1)
+	a.channels = []ari.Channel{{ID: OutgoingPrefix + "a"}}
+	for _, overdue := range []bool{false, true, true} {
+		st.overdue = overdue
+		if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(a.originated) != 0 || (len(st.rung) == 1) != overdue {
+			t.Fatalf("overdue %v: %d calls, %v, coordinator %v", overdue, n, err, st.rung)
+		}
+	}
+	a.channels = nil
+	if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || !slices.Equal(st.rung, told) {
+		t.Errorf("once a line is free: %d calls, %v, coordinator %v", n, err, st.rung)
+	}
+}
+
+// Somebody at 912 confirms after the list was read. The coordinator does not
+// hear that nobody did.
+func TestNoCoordinatorIsRungWhoseIncidentIsConfirmedMeanwhile(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	if _, err := d.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st.between = func() {
+		if _, err := st.FlagIncident(t.Context(), st.id, 0, incident.FlagDeskSeen, "ems-desk:seen"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(st.rung) != 0 || len(a.originated) != 1 {
+		t.Errorf("%d calls, %v, coordinator %v", n, err, st.rung)
+	}
+}
+
+// An incident whose escalation fails does not hold up the one after it.
+func TestOneFailingIncidentDoesNotStopTheDeskCalls(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	st.others = []opstore.DeskCall{{IncidentID: uuid.NewV7(), Version: 1, Overdue: true}}
+	if n, err := d.RunOnce(t.Context()); n != 1 || err == nil || len(a.originated) != 1 {
+		t.Errorf("%d calls, %v", n, err)
 	}
 }
 

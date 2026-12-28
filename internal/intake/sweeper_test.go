@@ -184,11 +184,29 @@ func (noCatchUp) CatchUp(context.Context, uuid.UUID) (bool, error) { return fals
 type catchUps struct {
 	dispatches map[uuid.UUID]bool
 	asked      []uuid.UUID
+	fail       error
 }
 
 func (c *catchUps) CatchUp(_ context.Context, id uuid.UUID) (bool, error) {
 	c.asked = append(c.asked, id)
-	return c.dispatches[id], nil
+	return c.dispatches[id], c.fail
+}
+
+// ADR-0073: a red report that is dispatched may still owe the coordinator line
+// its ring. The sweeper tries again, and the report stays on its list until the
+// ring is recorded.
+func TestSweeperMakesTheRingOfADispatchedReportGood(t *testing.T) {
+	id := uuid.NewV7()
+	r := &idleReader{idle: []Idle{{ID: id, Danger: "yes", Category: "trauma", Severity: incident.SevRed, Ward: "w01", Dispatched: true}}}
+	log, c := &appendLog{}, &catchUps{dispatches: map[uuid.UUID]bool{id: true}, fail: errors.New("store down")}
+	s := NewSweeper(r, log, c, time.Minute)
+	if n, err := s.RunOnce(t.Context()); n != 0 || err == nil || len(log.calls) != 0 {
+		t.Fatalf("the ring fails: %d, %v, events %v", n, err, log.payloads(id))
+	}
+	c.fail = nil
+	if n, err := s.RunOnce(t.Context()); n != 1 || err != nil || len(c.asked) != 2 || len(escalations(log, id)) != 0 {
+		t.Errorf("the ring is recorded: %d, %v, events %v", n, err, log.payloads(id))
+	}
 }
 
 func escalations(log *appendLog, id uuid.UUID) []string {

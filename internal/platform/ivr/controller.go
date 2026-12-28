@@ -135,6 +135,8 @@ type call struct {
 	started   bool   // current has started: keys answer it from now on
 	playing   bool   // current is playing: a key stops it (barge-in)
 	hangupOn  string // playback after which to hang up
+	told      bool   // the closing message was asked for: it is not said twice
+	throughOn bool   // after it, the caller is put through all the same
 	reprompts int
 	invalid   int // invalid answers in a row to the question shown
 	timer     *time.Timer
@@ -327,8 +329,8 @@ func (c *Controller) lostLocked(p *pendingEscalation, err error) {
 		return
 	}
 	p.reported = true
-	// IDs only: the runbook recovers it from the call ID.
-	c.log.Error("ivr hand-over escalation lost", "call", p.ch, "incident", p.call.IncidentID, "err", err)
+	// IDs only: the runbook recovers it from the call ID and the reason.
+	c.log.Error("ivr hand-over escalation lost", "call", p.ch, "incident", p.call.IncidentID, "reason", p.reason, "err", err)
 	if c.opt.OnEscalationLost != nil {
 		c.opt.OnEscalationLost()
 	}
@@ -451,6 +453,14 @@ func (c *Controller) Adopt(ctx context.Context) error {
 			continue
 		}
 		listed[ch.ID] = true
+		// No coordinator answered this one, and its start was lost with the stream:
+		// it is served here, or it would go round again.
+		if slices.Contains(ch.Args, UnansweredArg) {
+			if c.workers[ch.ID] == nil {
+				c.handleLocked(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args})
+			}
+			continue
+		}
 		// A channel already handed over is skipped while a list still shows
 		// it; its StasisStart may also still be in flight.
 		if c.workers[ch.ID] == nil && !c.adopted[ch.ID] {
@@ -503,6 +513,11 @@ func (c *Controller) Adopt(ctx context.Context) error {
 func (c *Controller) Handle(ctx context.Context, e Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.handleLocked(ctx, e)
+}
+
+// handleLocked is Handle under c.mu.
+func (c *Controller) handleLocked(ctx context.Context, e Event) {
 	w := c.workers[e.ChannelID]
 	if w == nil {
 		back := slices.Contains(e.Args, UnansweredArg)
@@ -547,14 +562,28 @@ func (c *Controller) run(ctx context.Context, w *worker) {
 	}
 	c.stopTimer(st)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.workers[st.ch] == w {
 		delete(c.workers, st.ch)
 	}
 	w.mu.Lock()
-	c.pending.Add(-int64(len(w.queue)))
+	rest := w.queue
 	w.queue = nil
 	w.mu.Unlock()
-	c.mu.Unlock()
+	c.pending.Add(-int64(len(rest)))
+	// The fallback may have brought the call back before this worker ended: the
+	// next one serves it from there.
+	back := slices.IndexFunc(rest, func(it item) bool {
+		return it.ev.Type == EventStasisStart && slices.Contains(it.ev.Args, UnansweredArg)
+	})
+	if back < 0 {
+		return
+	}
+	for _, it := range rest[back:] {
+		if it.ev.Type != evNoInput { // that timer was this worker's
+			c.handleLocked(ctx, it.ev)
+		}
+	}
 }
 
 // op is the context of one intake or ARI operation: its own deadline, and
@@ -588,7 +617,7 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		st.started, st.playing = true, false
 		switch {
 		case st.hangupOn == e.PlaybackID:
-			c.hangup(ctx, st)
+			c.afterClosing(ctx, st)
 		case e.PlaybackState == ari.PlaybackFailed:
 			// The caller heard nothing: a failure, not silence (F-03).
 			c.log.Error("ivr prompt failed to play", "channel", st.ch, "playback", e.PlaybackID)
@@ -604,7 +633,9 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 		switch {
 		case it.gen != st.timerGen:
 		case st.turn.Prompt.End:
-			c.silentHangup(ctx, st) // the closing prompt's end was never reported
+			if !c.gone(ctx, st) { // the closing prompt's end was never reported
+				c.afterClosing(ctx, st)
+			}
 		case st.offered != OfferNothing:
 			c.undecided(ctx, st)
 		default:
@@ -727,16 +758,35 @@ func (c *Controller) follow(ctx context.Context, st *call) {
 // putThrough gives a red caller to a coordinator, who hears of the case from its
 // own escalation (red_report). If nobody answers, the call comes back for the
 // closing message (unanswered), so that the caller is told no less than without
-// a coordinator.
+// a coordinator. If Asterisk will not bring it back, they hear it first.
 func (c *Controller) putThrough(ctx context.Context, st *call) {
 	count(c.opt.PutThrough)
 	octx, cancel := c.op(ctx)
 	err := c.ari.SetReturn(octx, st.ch)
 	cancel()
-	if err != nil { // the fallback then ends the call with its own message
-		c.log.Error("ivr call will not come back if nobody answers", "channel", st.ch, "err", err)
+	if err != nil {
+		c.log.Error("ivr call will not come back if nobody answers; saying the closing message first", "channel", st.ch, "err", err)
+		st.throughOn = true
+		c.close(ctx, st)
+		return
 	}
 	c.transfer(ctx, st)
+}
+
+// close says the closing message of the report.
+func (c *Controller) close(ctx context.Context, st *call) {
+	st.told = true
+	c.play(ctx, st, Sounds(st.turn.Prompt), true)
+}
+
+// afterClosing ends the call, or puts it through if that is still to come.
+func (c *Controller) afterClosing(ctx context.Context, st *call) {
+	if st.throughOn {
+		st.throughOn = false
+		c.transfer(ctx, st)
+		return
+	}
+	c.hangup(ctx, st)
 }
 
 // unanswered says the closing message to a caller whom no coordinator answered.
@@ -807,7 +857,7 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 		c.log.Error("ivr play failed", "channel", st.ch, "err", err)
 		switch {
 		case end:
-			c.hangup(ctx, st)
+			c.afterClosing(ctx, st)
 		case st.offered != OfferNothing:
 			c.report(ctx, st)
 		default:
@@ -840,6 +890,8 @@ func (c *Controller) handOver(ctx context.Context, st *call) bool {
 }
 
 // transfer passes the call to the fallback dialplan. It reports as handOver does.
+// A red caller whom Asterisk does not put through hears the closing message, if
+// they have not heard it yet, before the call ends.
 func (c *Controller) transfer(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
 	c.present(ctx, st)
@@ -850,6 +902,10 @@ func (c *Controller) transfer(ctx context.Context, st *call) bool {
 		// the dialplan) or it has ended: never hang up a caller put through.
 		c.log.Warn("ivr call already left the application; not hung up", "channel", st.ch)
 		st.ended = true
+		return true
+	} else if err != nil && st.turn.PutThrough && !st.told {
+		c.log.Error("ivr red caller not put through; saying the closing message", "channel", st.ch, "err", err)
+		c.close(ctx, st)
 		return true
 	} else if err != nil {
 		c.log.Error("ivr hand-over to the fallback failed; hanging up", "channel", st.ch, "err", err)

@@ -346,7 +346,7 @@ groups:
         labels:
           severity: warn
         annotations:
-          summary: Alert calls to responders wait for a free line, because the lines that Sauti may use are all busy.
+          summary: Alert calls to responders, or calls to the 912 desk, wait for a free line, because the lines that Sauti may use are all busy.
           runbook: docs/runbooks/voice-alerts-failing.md
 
       - alert: SautiVoiceHandoverHigh

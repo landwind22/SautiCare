@@ -1,6 +1,7 @@
 -- A coordinator enters a case that 912 phones in (ADR-0073). Used only with the
 -- gated flag ems_phoned_cases on, which waits for the DPO. No table and no
--- column: a new value of channel, and a flag on the incident.
+-- column: a new value of channel, and a flag on the incident. The last statement
+-- is for the coordinator line.
 
 -- 1. Both lists only grow, so every stored row still satisfies them. A report
 --    entered on the console is never resumed: op.check_session_resumed is as it was.
@@ -30,3 +31,7 @@ END
 $$;
 REVOKE ALL ON FUNCTION op.record_phoned_in(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.record_phoned_in(uuid, uuid) TO op_console;
+
+-- 3. ivr-controller reads when it last rang about an incident, so that callers
+--    who are put through keep the line for a limited time only.
+GRANT SELECT (last_call_at) ON op.coordinator_calls TO op_ivr;

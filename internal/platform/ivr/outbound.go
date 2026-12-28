@@ -361,17 +361,10 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, d := range due {
-		done, ok := f.c.Lines.take(ctx)
-		if !ok {
-			return n, nil // not claimed, so it is due again in the next round
-		}
 		claim, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (claimed, error) {
 			id, fresh, err := f.c.Store.BeginForwardAttempt(c, d.IncidentID, d.FacilityID, dispatch.ChannelVoice)
 			return claimed{id, fresh}, err
 		})
-		if err != nil || !claim.fresh {
-			done()
-		}
 		if err != nil {
 			return n, err
 		}
@@ -383,7 +376,6 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 		// The one call is claimed: it is placed also when the term has just ended.
 		// The next leader hears its answer.
 		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
-		done()
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"
@@ -481,6 +473,8 @@ func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
 // CoordinatorStore is the store as coordinator calls see it (op_ivr).
 type CoordinatorStore interface {
 	ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, limit int) ([]dispatch.CoordinatorCall, error)
+	// CoordinatorCallWaits is how long the call that is due longest has been due.
+	CoordinatorCallWaits(ctx context.Context, retry time.Duration) (time.Duration, error)
 	AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error
 	// EscalationAcknowledged reports whether a coordinator has acknowledged the
 	// incident's escalations up to seq.
@@ -522,10 +516,12 @@ type CoordinatorCallsConfig struct {
 	Callers func(ctx context.Context) ([]string, error)
 }
 
-// callerHolds is the longest that a caller who is put through keeps Sauti's own
-// calls off the line: three rings of 30 s, and the messages between them. A
-// longer conversation does not hold back another emergency: the line is then
-// rung, and after a few rings the backup line too.
+// callerHolds is the longest that an emergency waits because callers who are put
+// through hold the line: three rings of 30 s, and the messages between them. It
+// is measured on the emergency that waits longest, by the store's clock. So
+// neither a long conversation, nor one caller after another, nor a change of
+// leader holds it back for longer: the line is then rung, and after a few rings
+// the backup line too.
 const callerHolds = 2 * time.Minute
 
 // CallersPutThrough reads from Asterisk which calls are in the fallback dialplan.
@@ -567,35 +563,34 @@ type CoordinatorCalls struct {
 	// unknown is since when Asterisk has not said which calls it holds (zero: it
 	// has). One that an earlier leader placed may be on the line.
 	unknown time.Time
-	// callers is since when each caller has been on the way to the line.
-	callers map[string]time.Time
 }
 
-// callersNow is how many calls of the line the callers who are put through hold.
-// If Asterisk does not say, none do: the line is rung.
-func (k *CoordinatorCalls) callersNow(ctx context.Context, now time.Time) int {
+// leftByCallers is how many of the free calls of the line are left once each
+// caller who is put through has one. If Asterisk or the store does not answer,
+// or an emergency has waited long enough, the line is rung.
+func (k *CoordinatorCalls) leftByCallers(ctx context.Context, free int) int {
 	if k.c.Callers == nil {
-		return 0
+		return free
 	}
 	ids, err := bounded(ctx, k.c.OpTimeout, k.c.Callers)
 	if err != nil {
 		k.c.Log.Error("Asterisk did not say which callers are put through; ringing the coordinator line", "err", err)
-		return 0
+		return free
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	since, n := map[string]time.Time{}, 0
-	for _, id := range ids {
-		first, seen := k.callers[id]
-		if !seen {
-			first = now
-		}
-		if since[id] = first; now.Sub(first) < callerHolds {
-			n++
-		}
+	if free > len(ids) {
+		return free - len(ids)
 	}
-	k.callers = since
-	return n
+	waited, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) (time.Duration, error) {
+		return k.c.Store.CoordinatorCallWaits(c, k.c.Retry)
+	})
+	if err != nil {
+		k.c.Log.Error("the store did not say how long the coordinator line has not been rung; ringing it", "err", err)
+		return 1
+	}
+	if waited >= callerHolds {
+		return 1
+	}
+	return 0
 }
 
 // lineUnknownFor is how long a line that may be in use is not rung. After that
@@ -672,7 +667,7 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 	if free <= 0 || unknown {
 		return 0, nil
 	}
-	if free -= k.callersNow(ctx, now); free <= 0 {
+	if free = k.leftByCallers(ctx, free); free == 0 {
 		return 0, nil
 	}
 	due, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) ([]dispatch.CoordinatorCall, error) {

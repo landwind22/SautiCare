@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http/httptest"
 	"slices"
@@ -53,33 +54,71 @@ func TestARedCallerGoesToACoordinator(t *testing.T) {
 	reg := metrics.NewRegistry()
 	c.opt.HandedOver, c.opt.PutThrough = reg.Counter("handed", ""), reg.Counter("put", "")
 	complete(t, c, a, "ch1")
+	waitFor(t, "the call to end", func() bool { return c.OpenCalls() == 0 })
 	if want := []string{"return ch1", "ref ch1 123 456 7894", "continue ch1"}; !slices.Equal(a.requests(), want) {
 		t.Errorf("requests %v, want %v", a.requests(), want)
 	}
-	if a.playCount() != 2 || a.count(&a.hangups) != 0 || len(s.handedOver()) != 0 || c.OpenCalls() != 0 {
-		t.Errorf("%d prompts, hang-ups %v, hand-overs %v, %d open", a.playCount(), a.hangups, s.handedOver(), c.OpenCalls())
+	if a.playCount() != 2 || a.count(&a.hangups) != 0 || len(s.handedOver()) != 0 {
+		t.Errorf("%d prompts, hang-ups %v, hand-overs %v", a.playCount(), a.hangups, s.handedOver())
 	}
 	if put, handed := value(t, reg, "put"), value(t, reg, "handed"); put != "1" || handed != "0" {
 		t.Errorf("put through %s, handed over %s", put, handed)
 	}
 }
 
-// The caller comes first: a call that cannot be marked is put through all the
-// same, and one that cannot be put through is not left in silence.
-func TestARedCallerIsPutThroughWhateverAsteriskRefuses(t *testing.T) {
-	s := &scripted{prompts: prompts(), red: true}
-	c, a, _ := newController(t, s)
-	a.failRef = true
-	complete(t, c, a, "ch1")
-	if !slices.Equal(a.continues, []string{"ch1 sauti-ivr-fallback,s,1"}) {
-		t.Errorf("not marked: continues %v", a.continues)
+// Whatever Asterisk refuses, a red caller hears the closing message once, and
+// goes to a coordinator if there is any way to one.
+func TestARedCallerMissesNothingWhateverAsteriskRefuses(t *testing.T) {
+	const through = "ch1 sauti-ivr-fallback,s,1"
+	closing := func(sounds []string) bool { return slices.Contains(sounds, "sauti/en/complete") }
+	for name, tc := range map[string]struct {
+		mark, transfer, play bool // refused
+		said                 bool // the closing message is asked for
+		first, then          []string
+		hangups              int // after it
+	}{
+		"the mark":                       {mark: true, said: true, then: []string{through}},
+		"the mark and the message":       {mark: true, play: true, first: []string{through}, then: []string{through}},
+		"the transfer":                   {transfer: true, said: true, hangups: 1},
+		"the mark and the transfer":      {mark: true, transfer: true, said: true, hangups: 1},
+		"the transfer and the message":   {transfer: true, play: true, hangups: 1},
+		"the mark, transfer and message": {mark: true, transfer: true, play: true, hangups: 1},
+	} {
+		c, a, _ := newController(t, redReport())
+		a.failRef, a.failContinue = tc.mark, tc.transfer
+		if tc.play {
+			a.failPlay = closing
+		}
+		complete(t, c, a, "ch1")
+		pb, sounds := a.lastPlay()
+		if a.playCount() != 3 || !closing(sounds) || !slices.Equal(a.continues, tc.first) || tc.said && a.count(&a.hangups) != 0 {
+			t.Errorf("%s: %d prompts, the last %v, continues %v, hang-ups %v", name, a.playCount(), sounds, a.continues, a.hangups)
+		}
+		if tc.said {
+			started(t, c, a, "ch1")
+			send(t, c, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb})
+		}
+		waitFor(t, name+": the call to end", func() bool { return c.OpenCalls() == 0 })
+		if a.playCount() != 3 || !slices.Equal(a.continues, tc.then) || a.count(&a.hangups) != tc.hangups {
+			t.Errorf("%s, at the end: %d prompts, continues %v, hang-ups %v", name, a.playCount(), a.continues, a.hangups)
+		}
 	}
-	c, a, _ = newController(t, redReport())
-	a.failContinue = true
-	complete(t, c, a, "ch1")
-	if !slices.Equal(a.hangups, []string{"ch1"}) {
-		t.Errorf("not put through: hang-ups %v", a.hangups)
-	}
+}
+
+// Asterisk never says that the closing message is over. The caller who is still
+// to be put through goes to a coordinator then, and is not cut off.
+func TestARedCallerIsPutThroughAlsoIfTheMessageNeverEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, _ := newController(t, redReport())
+		a.failRef, a.channels = true, []ari.Channel{{ID: "ch1", App: "sauti-ivr"}}
+		c.opt.NoInput = 15 * time.Second
+		complete(t, c, a, "ch1")
+		time.Sleep(c.opt.PromptMax + c.opt.NoInput)
+		synctest.Wait()
+		if len(a.continues) != 1 || a.count(&a.hangups) != 0 {
+			t.Errorf("continues %v, hang-ups %v", a.continues, a.hangups)
+		}
+	})
 }
 
 func redReport() *scripted { return &scripted{prompts: prompts(), red: true} }
@@ -126,6 +165,45 @@ func TestAReturningCallIsServedAlsoAfterAnAdoption(t *testing.T) {
 	send(t, c, Event{Type: EventStasisStart, ChannelID: "ch1", Args: []string{UnansweredArg}})
 	if a.playCount() != 1 {
 		t.Error("the returning caller hears nothing")
+	}
+}
+
+// No coordinator can be reached, and the fallback brings the call back before
+// Asterisk has answered the transfer. The call is not lost between the two.
+func TestAReturningCallIsServedAlsoWhileTheTransferEnds(t *testing.T) {
+	c, a, _ := newController(t, redReport())
+	a.onContinue = func() {
+		c.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: "ch1"})
+		c.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: "ch1", Args: []string{UnansweredArg}})
+	}
+	complete(t, c, a, "ch1")
+	waitFor(t, "the closing message", func() bool { return a.playCount() == 3 })
+	pb, sounds := a.lastPlay()
+	send(t, c, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb})
+	if !slices.Contains(sounds, "sauti/en/complete") || !slices.Equal(a.hangups, []string{"ch1"}) || len(a.continues) != 1 {
+		t.Errorf("plays %v, hang-ups %v, continues %v", sounds, a.hangups, a.continues)
+	}
+	waitFor(t, "the call to end", func() bool { return c.OpenCalls() == 0 })
+}
+
+// The call came back while the event stream was down. The next look at the
+// channels finds it: it hears the closing message, and does not go round again.
+func TestAReturningCallWhoseStartWasLostIsServed(t *testing.T) {
+	s := redReport()
+	c, a, _ := newController(t, s)
+	a.channels = []ari.Channel{{ID: "ch1", App: "sauti-ivr"}}
+	if err := c.Adopt(t.Context()); err != nil || len(a.continues) != 1 {
+		t.Fatalf("adopted: %v, continues %v", err, a.continues)
+	}
+	a.channels[0].Args = []string{UnansweredArg}
+	for range 2 { // the second time it is being served
+		if err := c.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		settle(t, c)
+	}
+	if _, sounds := a.lastPlay(); a.playCount() != 1 || !slices.Contains(sounds, "sauti/en/complete") || len(a.continues) != 1 || len(s.handedOver()) != 1 {
+		t.Errorf("%d prompts, the last %v, continues %v, hand-overs %v", a.playCount(), sounds, a.continues, s.handedOver())
 	}
 }
 
@@ -176,64 +254,40 @@ func TestASilentCallerIsPutThrough(t *testing.T) {
 }
 
 // A caller who is being put through holds the coordinator's line, so that
-// Sauti's own call about the same case does not make it busy for them: for two
-// minutes at most, because a long conversation must not hold back another case.
+// Sauti's own call about the same case does not make it busy for them. An
+// emergency waits for that two minutes at most, whoever holds the line and
+// whichever process leads.
 func TestTheLineIsLeftToACallerWhoIsPutThrough(t *testing.T) {
-	a := &alertARI{channels: []ari.Channel{
-		{ID: "caller", Context: FallbackContext},
-		{ID: "back", Context: FallbackContext, App: "sauti-ivr"}, // hears the closing message
-		{ID: "coordinator", Context: "from-trunk"},
-	}}
-	st := &coordStore{calls: []dispatch.CoordinatorCall{tierCall(uuid.NewV7(), 1), tierCall(uuid.NewV7(), 2)}, acked: map[uuid.UUID]int64{}}
-	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
-	cfg := CoordinatorCallsConfig{ARI: a, Store: st, Endpoint: "PJSIP/coordinators", Now: func() time.Time { return now },
-		Log: slog.New(slog.DiscardHandler), Callers: CallersPutThrough(a.ListChannels)}
-	k, err := NewCoordinatorCalls(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := func(when string, want int) {
-		t.Helper()
-		if _, err := k.RunOnce(t.Context()); err != nil {
+	caller := ari.Channel{ID: "caller", Context: FallbackContext}
+	for name, tc := range map[string]struct {
+		channels  []ari.Channel
+		waits     time.Duration
+		failWaits error
+		failList  int
+		lines     int
+		want      int // of the two that are due
+	}{
+		"while they are put through":     {channels: []ari.Channel{caller}, waits: callerHolds - time.Second},
+		"after two minutes":              {channels: []ari.Channel{caller}, waits: callerHolds, want: 1},
+		"with a second line":             {channels: []ari.Channel{caller}, lines: 2, want: 1},
+		"two callers and two lines":      {channels: []ari.Channel{caller, caller}, lines: 2},
+		"they are gone":                  {want: 1},
+		"other calls":                    {channels: []ari.Channel{{ID: "back", Context: FallbackContext, App: "sauti-ivr"}, {ID: "c", Context: "from-trunk"}}, want: 1},
+		"when Asterisk does not say":     {channels: []ari.Channel{caller}, failList: 1, want: 1},
+		"when the store does not answer": {channels: []ari.Channel{caller}, failWaits: errors.New("no answer"), want: 1},
+	} {
+		a := &alertARI{channels: tc.channels, failList: tc.failList}
+		st := &coordStore{calls: []dispatch.CoordinatorCall{tierCall(uuid.NewV7(), 1), tierCall(uuid.NewV7(), 2)}, acked: map[uuid.UUID]int64{},
+			waits: tc.waits, failWaits: tc.failWaits}
+		// A new process each time: nothing that it remembers counts.
+		k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: st, Endpoint: "PJSIP/coordinators", Lines: tc.lines,
+			Log: slog.New(slog.DiscardHandler), Callers: CallersPutThrough(a.ListChannels)})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if len(a.originated) != want {
-			t.Errorf("%s: %d calls, want %d", when, len(a.originated), want)
+		if n, err := k.RunOnce(t.Context()); n != tc.want || err != nil || len(a.originated) != tc.want {
+			t.Errorf("%s: rang %d (%d calls), %v, want %d", name, n, len(a.originated), err, tc.want)
 		}
-	}
-	run("while the caller is put through", 0)
-	now = now.Add(callerHolds - time.Second)
-	run("just before the time is over", 0)
-	now = now.Add(2 * time.Second)
-	run("after two minutes", 1)
-
-	cfg.Lines = 2
-	if k, err = NewCoordinatorCalls(cfg); err != nil {
-		t.Fatal(err)
-	}
-	run("with a second line", 2)
-
-	st.calls = []dispatch.CoordinatorCall{tierCall(uuid.NewV7(), 3)}
-	cfg.Lines = 1
-	if k, err = NewCoordinatorCalls(cfg); err != nil {
-		t.Fatal(err)
-	}
-	a.failList = 1
-	run("when Asterisk does not say", 3)
-}
-
-// The caller hung up, or the coordinator is free again: the line rings at once.
-func TestTheLineIsRungOnceTheCallerIsGone(t *testing.T) {
-	a := &alertARI{channels: []ari.Channel{{ID: "caller", Context: FallbackContext}}}
-	st := &coordStore{calls: []dispatch.CoordinatorCall{tierCall(uuid.NewV7(), 1)}, acked: map[uuid.UUID]int64{}}
-	k, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: st, Endpoint: "PJSIP/coordinators", Callers: CallersPutThrough(a.ListChannels)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = k.RunOnce(t.Context())
-	a.channels = nil
-	if n, err := k.RunOnce(t.Context()); n != 1 || err != nil || len(k.callers) != 0 {
-		t.Errorf("rang %d, %v; still remembered: %v", n, err, k.callers)
 	}
 }
 
@@ -260,8 +314,11 @@ func TestOutgoingLinesAreCounted(t *testing.T) {
 	}
 	done()
 	done() // a second time changes nothing
-	if _, ok := l.take(t.Context()); !ok || l.Full() {
+	if _, ok := l.take(t.Context()); !ok {
 		t.Error("the line was not given back")
+	}
+	if !l.Full() {
+		t.Error("the call that got the line hides that another one waits")
 	}
 	if _, ok := l.take(t.Context()); ok {
 		t.Error("the line was given back twice")
@@ -321,10 +378,11 @@ func TestTheMetricsDoNotWaitForAsterisk(t *testing.T) {
 	}
 }
 
-// With every line in use, an alert, a forwarding call and a desk call are not
-// claimed, so that each is placed once a line is free. The coordinator line is
-// rung all the same.
-func TestCallsWaitForALineAndNoneIsLost(t *testing.T) {
+// With every line in use, an alert and a desk call are not claimed, so that each
+// is placed once a line is free. The coordinator line and a health centre are
+// rung all the same: a person waits for the one, and the other has a minute to
+// answer.
+func TestCallsWaitForALine(t *testing.T) {
 	full := []ari.Channel{{ID: OutgoingPrefix + "a"}}
 	t.Run("alert", func(t *testing.T) {
 		calls, a, st := alertRig(t, false)
@@ -339,7 +397,10 @@ func TestCallsWaitForALineAndNoneIsLost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waits(t, a, full, calls.RunOnce, func() int { return len(st.claimed) })
+		a.channels = full
+		if n, err := calls.RunOnce(t.Context()); n != 1 || err != nil || len(st.claimed) != 1 || len(a.originated) != 1 {
+			t.Errorf("rang %d, %v, %d claims", n, err, len(st.claimed))
+		}
 	})
 	t.Run("desk", func(t *testing.T) {
 		d, a, st := desk(t, gazetteer(t))

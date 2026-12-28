@@ -57,6 +57,12 @@ WITH win AS (
            coalesce(i.age_band, '')::text AS age_band,
            coalesce(i.ward, '')::text AS ward,
            i.t1, i.t2, i.t3, i.t4, i.t5, i.t6, i.t7,
+           -- When the first person called about it. A case that a coordinator entered
+           -- has no such time (ADR-0073), also after it has joined another.
+           least(CASE WHEN i.channel <> 'console' THEN i.created_at END,
+                 (SELECT min(a.value::timestamptz) FROM jsonb_each_text(i.absorbed) AS a
+                    JOIN op.incidents x ON x.id = a.key::uuid
+                   WHERE x.channel <> 'console'))::timestamptz AS called_at,
            i.escalated,
            i.flags,
            (SELECT count(*)::int FROM jsonb_object_keys(i.absorbed)) AS absorbed_count,
@@ -97,7 +103,7 @@ SELECT w.state,
        w.age_band,
        w.ward,
        coalesce(nullif(wd.dhis2_orgunit_id, ''), w.ward)::text AS ward_org_unit,
-       w.t1, w.t2, w.t3, w.t4, w.t5, w.t6, w.t7,
+       w.t1, w.t2, w.t3, w.t4, w.t5, w.t6, w.t7, w.called_at,
        w.escalated,
        w.flags,
        w.absorbed_count,
@@ -132,6 +138,7 @@ type ListReportingIncidentsRow struct {
 	T5                  pgtype.Timestamptz
 	T6                  pgtype.Timestamptz
 	T7                  pgtype.Timestamptz
+	CalledAt            pgtype.Timestamptz
 	Escalated           bool
 	Flags               []string
 	AbsorbedCount       int32
@@ -165,6 +172,7 @@ func (q *Queries) ListReportingIncidents(ctx context.Context, arg ListReportingI
 			&i.T5,
 			&i.T6,
 			&i.T7,
+			&i.CalledAt,
 			&i.Escalated,
 			&i.Flags,
 			&i.AbsorbedCount,

@@ -571,8 +571,11 @@ func (s *Service) classification(p incident.Projection, specificDanger string) (
 // the location.
 func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (incident.Projection, error) {
 	p, err := s.d.Reader.Projection(ctx, id)
-	if err != nil || p.State.Terminal() {
+	if err != nil {
 		return p, err
+	}
+	if p.State.Terminal() {
+		return p, s.tellOfRed(ctx, p, sess)
 	}
 	if p.SpecificDanger != "" && p.Severity == "" {
 		batch, err := s.classification(p, p.SpecificDanger)
@@ -587,33 +590,37 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (inci
 		}
 	}
 	if s.d.Machine.DispatchDue(p) {
-		if !sess.attended {
-			if err := s.tellOfRed(ctx, p); err != nil {
-				return p, err
-			}
-		}
 		if err := s.dispatchReady(ctx, p, sess.landmark); err != nil {
+			return p, errors.Join(err, s.tellOfRed(ctx, p, sess))
+		}
+		if p, err = s.d.Reader.Projection(ctx, id); err != nil {
 			return p, err
 		}
-		return s.d.Reader.Projection(ctx, id)
 	}
-	return p, nil
+	return p, s.tellOfRed(ctx, p, sess)
 }
 
-// tellOfRed rings the coordinator line about a red report whose place is known,
-// once, with red_to_coordinator on (ADR-0073). It comes before T2: were it after
-// and failed, the next request would find T2 and record nothing. Before it, a
-// call that is merged at T2 also takes it to the case that it joins.
-func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
-	if !s.d.RedToCoordinator || p.Severity != incident.SevRed {
+// tellOfRed rings the coordinator line about a red report as soon as its place
+// is known, with red_to_coordinator on (ADR-0073). Dispatch comes first, and
+// neither depends on the other. The key allows one ring for each case, so every
+// later step tries again, and a report that has joined another case rings for
+// that one.
+func (s *Service) tellOfRed(ctx context.Context, p incident.Projection, sess session) error {
+	if !s.d.RedToCoordinator || sess.attended || p.Severity != incident.SevRed || p.Landmark == "" || p.State == incident.StateClosed {
 		return nil
 	}
-	esc, err := newEvent(p.ID, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
+	id := p.ID
+	if p.MergedInto != nil {
+		id = *p.MergedInto
+	}
+	esc, err := newEvent(id, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
 		incident.EscalationKey(incident.ReasonRedReport, ""), "")
 	if err != nil {
 		return err
 	}
-	_, err = s.d.Incidents.Append(ctx, esc)
+	if _, err = s.d.Incidents.Append(ctx, esc); errors.Is(err, incident.ErrIllegalTransition) {
+		return nil // the case is over
+	}
 	return err
 }
 

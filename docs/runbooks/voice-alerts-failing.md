@@ -29,7 +29,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 - `/readyz` on the leader reports `outbound_events` failing while its `sauti-alerts` event stream is down. No outbound call is placed until it reconnects: an answer Sauti could not hear would waste a one-shot attempt. Every store and Asterisk operation of the call workers has its own deadline (3 s; 10 s to place a call), so a hung database costs one deadline, not the leadership term.
 - The voice line's own runbook covers Asterisk or ARI being down: [ivr-controller-down.md](ivr-controller-down.md).
 
-- `SautiOutboundLinesFull`: for 2 minutes, calls that Sauti wants to place have waited for a line (`sauti_ivr_outbound_lines_full`; log line `every line for outgoing calls is in use; calls wait`). `SAUTI_OUTBOUND_LINES` keeps the other lines free for callers ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). Alert, forwarding and 912 desk calls wait, and none is lost. Calls to a coordinator do not wait.
+- `SautiOutboundLinesFull`: for 2 minutes, calls that Sauti wants to place have waited for a line (`sauti_ivr_outbound_lines_full`; log line `every line for outgoing calls is in use; calls wait`). `SAUTI_OUTBOUND_LINES` keeps the other lines free for callers ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). Alert calls and 912 desk calls wait. An alert call whose responder's time is over by then is not placed: they had the SMS, and the search goes on. If the desk is not rung in time, a coordinator is. Calls to a coordinator and to a health centre do not wait.
 
 ## Impact
 - Without alert calls, responders still get the SMS at 0 s and can use the USSD menu; the cascade moves on at 90 s.

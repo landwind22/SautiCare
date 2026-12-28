@@ -23,7 +23,7 @@ These parts need telephones and people, and no message between computers ([ADR-0
 | Need | How | Switch |
 |---|---|---|
 | Sauti tells 912 about a red incident | Sauti rings the desk (Option A), at most three times. The person who answers presses 1 | `ems_desk_notify` |
-| Somebody acts when the desk does not confirm | after the first call that nobody confirmed, about 3 minutes after dispatch, Sauti rings its own coordinator, who telephones 912. The console shows it as well | part of `ems_desk_notify` |
+| Somebody acts when the desk does not confirm | about 3 minutes after the first call that nobody confirmed, or after dispatch began if no line was free for that call, Sauti rings its own coordinator, who telephones 912. The console shows it as well | part of `ems_desk_notify` |
 | 912 asks Sauti for a responder | 912 telephones a Sauti coordinator, who enters the case in the console's section "912". Sauti triages it and alerts responders as for any other report | `ems_phoned_cases` |
 | Both sides name the same case | the 10-digit reference that Sauti gives. The voice line and the desk call say it, a USSD caller sees it, and the console shows it to the coordinator in groups to read out | none |
 | A coordinator speaks to a red caller | the caller is put through as soon as the place is known | `red_to_coordinator` |
@@ -32,7 +32,7 @@ Before you switch any of them on:
 
 1. The PI approves `red_to_coordinator` and `silent_to_coordinator` through the amendment gate, and a coordinator is on duty day and night.
 2. The DPO agrees to the records of `ems_phoned_cases`: a new channel value, a flag, and in the audit ledger who entered the case. 912's own case number is not kept.
-3. 912 agrees who answers Sauti's calls, which number it telephones to hand over a case, and that both sides use Sauti's reference.
+3. The Ministry, 912 and the Medical Director approve `ems_desk_notify` ([ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md)). 912 agrees who answers Sauti's calls, which number it telephones to hand over a case, and that both sides use Sauti's reference.
 4. The operator sets `SAUTI_OUTBOUND_LINES` from the number of calls that the trunk carries at once, so that Sauti's own calls leave lines for callers.
 
 ## Try it

@@ -42,6 +42,7 @@ type fakeARI struct {
 	failHangup   bool
 	lists        int    // ListChannels requests
 	onList       func() // runs inside ListChannels, before it answers
+	onContinue   func() // runs once Asterisk has moved the call on, before it answers
 }
 
 func (f *fakeARI) SetReference(_ context.Context, ch, ref string) error {
@@ -135,6 +136,9 @@ func (f *fakeARI) Continue(_ context.Context, ch, dialContext, ext string, prio 
 	}
 	f.seq = append(f.seq, "continue "+ch)
 	f.continues = append(f.continues, ch+" "+dialContext+","+ext+","+string(rune('0'+prio)))
+	if f.onContinue != nil {
+		f.onContinue()
+	}
 	return nil
 }
 

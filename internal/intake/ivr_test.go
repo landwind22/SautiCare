@@ -220,26 +220,100 @@ func TestARedReportRingsTheCoordinatorOnce(t *testing.T) {
 	}
 }
 
-// If the escalation is refused, T2 is not recorded either. So the next request
-// records both, and no red case goes on without its ring.
-func TestARedReportIsNotDispatchedWithoutItsRing(t *testing.T) {
-	mem := newMemIncidents()
-	f := &refuseEscalation{memIncidents: mem, refuse: true}
-	r := redRigWith(t, f, mem, 7, true)
-	v := r.callIVR(t, "call-1", "+256772123456")
-	for _, d := range redAnswers[:6] {
-		v.press(d)
+// The ring and dispatch do not wait for each other. If the store refuses one of
+// them, the other is recorded all the same, the request fails, and the sweeper
+// makes it good.
+func TestTheRingAndDispatchDoNotWaitForEachOther(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ring bool // refused: the ring, or else T2
+		t2   bool // after the failure
+		told []string
+	}{
+		"the ring is refused": {ring: true, t2: true},
+		"T2 is refused":       {told: []string{incident.ReasonRedReport}},
+	} {
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem, refuse: tc.ring}
+		faulty := &faultyIncidents{memIncidents: mem}
+		var inc Incidents = f
+		if !tc.ring {
+			faulty.failType, inc = incident.EvDispatchReady, faulty
+		}
+		r := redRigWith(t, inc, mem, 7, true)
+		v := r.callIVR(t, "call-1", "+256772123456")
+		for _, d := range redAnswers[:6] {
+			v.press(d)
+		}
+		if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); err == nil {
+			t.Fatalf("%s: not reported", name)
+		}
+		if p := v.projection(); (p.T[2] != nil) != tc.t2 || !slices.Equal(r.reasons(t, p.ID), tc.told) {
+			t.Errorf("%s: T2 %v, escalations %v", name, p.T[2], r.reasons(t, p.ID))
+		}
+		f.refuse = false
+		for range 2 {
+			if ok, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !ok ||
+				!slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+				t.Errorf("%s, after the repair: %v %v, escalations %v", name, ok, err, r.reasons(t, v.call.IncidentID))
+			}
+		}
 	}
-	if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); err == nil {
-		t.Fatal("the refused escalation was not reported")
+}
+
+// Dispatch may wait for the last screen (dispatch.trigger_screen: 8). The
+// coordinator does not: the line rings once the place is known.
+func TestTheCoordinatorIsRungBeforeTheLastQuestion(t *testing.T) {
+	r := redRig(t, 8, true)
+	v := r.callIVR(t, "call-1", "") // withheld, so one question is left
+	for i, d := range redAnswers {
+		if v.press(d); len(r.reasons(t, v.call.IncidentID)) != 0 && i < len(redAnswers)-1 {
+			t.Fatalf("rung after answer %d, before the place is known", i+1)
+		}
 	}
-	if p := v.projection(); p.T[2] != nil {
-		t.Fatalf("T2 without the ring: %+v", p)
+	if p := v.projection(); p.T[2] != nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+		t.Errorf("T2 %v, escalations %v", p.T[2], r.reasons(t, p.ID))
 	}
-	f.refuse = false
-	if ok, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !ok ||
-		!slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
-		t.Errorf("after the repair: %v %v, escalations %v", ok, err, r.reasons(t, v.call.IncidentID))
+	v.press("0772999888")
+	if p := v.projection(); p.T[2] == nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+		t.Errorf("at the end: T2 %v, escalations %v", p.T[2], r.reasons(t, p.ID))
+	}
+}
+
+// A case that a coordinator entered is red and has rung nobody. The first red
+// report that joins it rings, also if the store refuses that at first, and the
+// next one does not.
+func TestARedReportRingsForTheRedCaseThatItJoins(t *testing.T) {
+	for _, trigger := range []int{7, 8} {
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem}
+		r := redRigWith(t, f, mem, trigger, true)
+		e, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.reasons(t, e.IncidentID); len(got) != 0 {
+			t.Fatalf("the entry rang: %v", got)
+		}
+		for i, number := range []string{"+256772999888", "+256772999777"} {
+			v := r.callIVR(t, "call-"+number, number)
+			for _, d := range redAnswers[:len(redAnswers)-1] {
+				v.press(d)
+			}
+			f.refuse = i == 0 && trigger == 7
+			if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[len(redAnswers)-1]); (err != nil) != f.refuse {
+				t.Fatal(err)
+			}
+			if p := v.projection(); p.MergedInto == nil || *p.MergedInto != e.IncidentID {
+				t.Fatalf("report %d did not join the case: %+v", i+1, p)
+			}
+			f.refuse = false
+			if _, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.reasons(t, e.IncidentID); !slices.Equal(got, []string{incident.ReasonRedReport}) {
+				t.Errorf("trigger %d, after report %d: %v", trigger, i+1, got)
+			}
+		}
 	}
 }
 

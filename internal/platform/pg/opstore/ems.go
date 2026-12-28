@@ -56,11 +56,13 @@ func (s *Store) GazetteerVersion(ctx context.Context, version string) (location.
 }
 
 // DeskCall is an incident about which the 912 desk is to be rung, as it was at
-// Version. Calls is how often it was rung before.
+// Version. Calls is how often it was rung before. Overdue is whether the time
+// for one call has passed since dispatch began.
 type DeskCall struct {
 	IncidentID uuid.UUID
 	Version    int64
 	Calls      int
+	Overdue    bool
 }
 
 // DueDeskCalls lists the desk calls due now (ivr-controller, op_ivr).
@@ -72,7 +74,7 @@ func (s *Store) DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, l
 	}
 	out := make([]DeskCall, len(rows))
 	for i, r := range rows {
-		out[i] = DeskCall{IncidentID: uuid.UUID(r.ID.Bytes), Version: r.Version, Calls: int(r.Calls)}
+		out[i] = DeskCall{IncidentID: uuid.UUID(r.ID.Bytes), Version: r.Version, Calls: int(r.Calls), Overdue: r.Overdue}
 	}
 	return out, nil
 }

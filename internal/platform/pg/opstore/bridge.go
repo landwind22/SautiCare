@@ -81,10 +81,6 @@ func (s *Store) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]
 // single write path, once per scope (a bridge call) and, with every > 0,
 // once per window of that length on the database's clock.
 func (s *Store) Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error {
-	payload, err := json.Marshal(map[string]string{"reason": reason})
-	if err != nil {
-		return err
-	}
 	if every > 0 {
 		secs, err := i32(int(every / time.Second))
 		if err != nil {
@@ -99,7 +95,18 @@ func (s *Store) Escalate(ctx context.Context, incidentID uuid.UUID, reason, scop
 		}
 		scope += ":" + strconv.FormatInt(n, 10)
 	}
-	_, err = s.Append(ctx, incident.AppendParams{IncidentID: incidentID, Type: incident.EvEscalated, Payload: payload,
+	return s.EscalateIf(ctx, incidentID, 0, reason, scope)
+}
+
+// EscalateIf is Escalate for an incident that has not changed since version was
+// read; else it is incident.ErrVersionConflict. One that is recorded already
+// stays so, whatever the version. 0 is any version.
+func (s *Store) EscalateIf(ctx context.Context, incidentID uuid.UUID, version int64, reason, scope string) error {
+	payload, err := json.Marshal(map[string]string{"reason": reason})
+	if err != nil {
+		return err
+	}
+	_, err = s.Append(ctx, incident.AppendParams{IncidentID: incidentID, ExpectedVersion: version, Type: incident.EvEscalated, Payload: payload,
 		ActorKind: incident.ActorSystem, IdemKey: incident.EscalationKey(reason, "") + ":" + scope})
 	return err
 }

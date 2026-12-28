@@ -246,7 +246,7 @@ The section "912" shows these when `ems_phoned_cases` is on ([ADR-0073](../adr/A
 
 > If the place is in none of these, Sauti cannot send anybody. Say so to 912, and enter no case.
 
-> The number of the person who rang 912, if 912 has it. It is stored sealed, and does not show on the board.
+> Ask 912 for the number of the person who rang them. Sauti cannot take the case without one. It is stored sealed, and does not show on the board.
 
 The button reads:
 

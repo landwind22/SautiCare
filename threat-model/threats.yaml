@@ -899,7 +899,10 @@ threats:
       - internal/platform/wiring/cases_integration_test.go::TestWhoMayRecordThat912PhonedACaseIn
       - internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded
       - internal/intake/entry_test.go::TestAnEntryIsNotChangedByItsRepeat
+      - internal/intake/entry_test.go::TestTwoEntriesOfOneRequestAtOnce
       - internal/intake/entry_test.go::TestACaseAlreadyOpenIsJoinedAndNotTakenOver
       - internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage
-      - internal/platform/ivr/people_test.go::TestARedCallerIsPutThroughWhateverAsteriskRefuses
+      - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWhateverAsteriskRefuses
+      - internal/platform/ivr/people_test.go::TestAReturningCallWhoseStartWasLostIsServed
+      - internal/intake/ivr_test.go::TestTheRingAndDispatchDoNotWaitForEachOther
       - "planned:P0 a call through a real trunk, and a duty roster"

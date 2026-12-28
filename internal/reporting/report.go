@@ -51,6 +51,7 @@ type IncidentRecord struct {
 	FacilityMFLCode     string
 	TransportMode       string
 	T1                  time.Time
+	CalledAt            *time.Time // when the first person called; nil if a coordinator entered the case (ADR-0073)
 	T2, T3, T4          *time.Time
 	T5, T6, T7          *time.Time
 	Escalated           bool
@@ -389,19 +390,13 @@ func Build(records []IncidentRecord, controls []ControlEvent, gaz location.File,
 			rep.EMS.EscalatedIncidentCount++
 		}
 
-		// T1 of a case that 912 phoned in is when the coordinator saved it, not when
-		// anybody asked for help, so it starts no interval (ADR-0073).
-		first := &r.T1
-		if slices.Contains(r.Flags, incident.FlagPhonedIn) {
-			first = nil
-		}
-		appendDiff(&d12, first, r.T2)
+		appendDiff(&d12, r.CalledAt, r.T2)
 		appendDiff(&d23, r.T2, r.T3)
 		appendDiff(&d24, r.T2, r.T4)
 		appendDiff(&d25, r.T2, r.T5)
 		appendDiff(&d56, r.T5, r.T6)
 		appendDiff(&d67, r.T6, r.T7)
-		appendDiff(&d17, first, r.T7)
+		appendDiff(&d17, r.CalledAt, r.T7)
 
 		if r.AbsorbedCount > 0 {
 			rep.HNAP.MergedDuplicateCalls += r.AbsorbedCount

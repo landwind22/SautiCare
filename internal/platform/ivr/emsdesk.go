@@ -27,8 +27,9 @@ import (
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
-	// Escalate rings the coordinator line about the incident, once per scope.
-	Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error
+	// EscalateIf rings the coordinator line about the incident, once per scope, if
+	// the incident is as it was read (else incident.ErrVersionConflict).
+	EscalateIf(ctx context.Context, incidentID uuid.UUID, version int64, reason, scope string) error
 	// IncidentFlagged reports whether the incident has the flag.
 	IncidentFlagged(ctx context.Context, id uuid.UUID, flag string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
@@ -135,7 +136,8 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 // RunOnce rings about every incident that is due. The flag is recorded before
 // the call, and only if the incident is as it was read. So two instances never
 // ring twice, and nobody is rung who has confirmed meanwhile. An incident that
-// has changed is looked at again in the next round.
+// has changed is looked at again in the next round, and so is one that fails: it
+// does not hold up the others.
 func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	due, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
 		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, 50)
@@ -144,71 +146,75 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, x := range due {
-		facts, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) {
-			return d.c.Store.MessageFacts(c, x.IncidentID)
-		})
-		if err != nil {
-			return n, err
-		}
-		if x.Calls > 0 && !d.over(ctx, x) {
-			continue
-		}
-		number, ok := d.number(facts.Ward)
-		// A coordinator telephones 912 after the first call that nobody confirmed,
-		// while Sauti goes on calling (ADR-0073). It is recorded before anything
-		// else: a failure is made good in the next round. The first time, the
-		// incident is then newer than x, so what follows waits for that round too.
-		if !ok || x.Calls > 0 {
-			if err := d.escalate(ctx, x.IncidentID); err != nil {
-				return n, err
-			}
-		}
-		if !ok || x.Calls >= d.c.MaxCalls {
-			fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
-			if err != nil {
-				return n, err
-			}
-			if fresh {
-				d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
-			}
-			continue
-		}
-		done, free := d.c.Lines.take(ctx)
-		if !free {
-			continue // not claimed, so it is due again in the next round
-		}
-		fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1))
-		if err != nil || !fresh {
-			done()
+		rang, err := d.look(ctx, x)
+		if rang {
+			n++
 		}
 		if err != nil {
-			return n, err
+			errs = append(errs, fmt.Errorf("incident %s: %w", x.IncidentID, err))
 		}
-		if !fresh {
-			continue
-		}
-		n++
-		if _, err := bounded(ctx, originateTimeout, func(c context.Context) (struct{}, error) {
-			return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
-		}); err != nil {
-			d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
-		}
-		done()
 	}
-	return n, nil
+	return n, errors.Join(errs...)
+}
+
+// look does what is due about one incident, and reports whether it rang.
+func (d *DeskCalls) look(ctx context.Context, x opstore.DeskCall) (bool, error) {
+	facts, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) {
+		return d.c.Store.MessageFacts(c, x.IncidentID)
+	})
+	if err != nil {
+		return false, err
+	}
+	if x.Calls > 0 && !d.over(ctx, x) {
+		return false, nil
+	}
+	number, ok := d.number(facts.Ward)
+	// A coordinator telephones 912 if nobody there has confirmed when the time
+	// for the first call is over, also if no line was free for it. Sauti goes on
+	// calling (ADR-0073). It is recorded before anything else: a failure is made
+	// good in the next round. The first time, the incident is then newer than x,
+	// so what follows waits for that round too.
+	if !ok || x.Overdue {
+		if same, err := d.escalate(ctx, x); err != nil || !same {
+			return false, err
+		}
+	}
+	if !ok || x.Calls >= d.c.MaxCalls {
+		fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
+		if fresh {
+			d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
+		}
+		return false, err
+	}
+	done, free := d.c.Lines.take(ctx)
+	if !free {
+		return false, nil // not claimed, so it is due again in the next round
+	}
+	defer done()
+	if fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1)); err != nil || !fresh {
+		return false, err
+	}
+	if _, err := bounded(ctx, originateTimeout, func(c context.Context) (struct{}, error) {
+		return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
+	}); err != nil {
+		d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
+	}
+	return true, nil
 }
 
 // escalate rings the coordinator line once about an incident that 912 has not
-// confirmed. An incident that is over takes no escalation and needs none.
-func (d *DeskCalls) escalate(ctx context.Context, id uuid.UUID) error {
+// confirmed. It reports false if the incident is over or has changed since x was
+// read: somebody may have confirmed it.
+func (d *DeskCalls) escalate(ctx context.Context, x opstore.DeskCall) (bool, error) {
 	_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, d.c.Store.Escalate(c, id, incident.ReasonEMSDeskUnconfirmed, "ems-desk", 0)
+		return struct{}{}, d.c.Store.EscalateIf(c, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk")
 	})
-	if errors.Is(err, incident.ErrIllegalTransition) {
-		return nil
+	if errors.Is(err, incident.ErrVersionConflict) || errors.Is(err, incident.ErrIllegalTransition) {
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 // deskChannel is the ID of the n-th call about an incident. It is the same in

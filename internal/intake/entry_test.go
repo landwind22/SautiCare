@@ -186,6 +186,43 @@ func TestAnEntryIsNotChangedByItsRepeat(t *testing.T) {
 	}
 }
 
+// The console may send a case twice at once. record runs after the first look at
+// the case, so what it does here is what the other request does meanwhile.
+func TestTwoEntriesOfOneRequestAtOnce(t *testing.T) {
+	enter := func(mem *memIncidents, r *rig, first, second Entry) (Entered, error, error) {
+		var inner error
+		got, err := r.svc.Enter(t.Context(), first, func(ctx context.Context, _ uuid.UUID) error {
+			_, inner = r.svc.Enter(ctx, second, (&recorder{inc: mem}).record)
+			return nil
+		})
+		return got, err, inner
+	}
+
+	// The other one records the place in words, and fails before dispatch.
+	mem := newMemIncidents()
+	r := newRigWith(t, &faultyIncidents{memIncidents: mem, failType: incident.EvDispatchReady}, mem, nil,
+		fakeMatcher{location.Normalise("the well"): {LandmarkID: "w01_well", Similarity: 0.9, Found: true}}, 7)
+	e := entry(t)
+	e.Landmark, e.LandmarkText = incident.LandmarkOther, "the well"
+	got, err, inner := enter(mem, r, e, e)
+	if err != nil || inner == nil {
+		t.Fatalf("entered: %v, the other one: %v", err, inner)
+	}
+	if p, _ := mem.Projection(t.Context(), got.IncidentID); p.LocationQuality != incident.QualityFuzzy || slices.Contains(p.Flags, FlagNeedsLocationCallback) {
+		t.Errorf("the place that was matched is lost: %s, flags %v", p.LocationQuality, p.Flags)
+	}
+
+	// The other one has other answers, and they are recorded first.
+	mem = newMemIncidents()
+	r = newRigWith(t, mem, mem, nil, nil, 7)
+	e = entry(t)
+	other := e
+	other.Danger, other.SpecificDanger = "no", "no"
+	if got, err, inner := enter(mem, r, e, other); !errors.Is(err, ErrEnteredDifferently) || inner != nil {
+		t.Errorf("entered = %+v, %v, the other one: %v", got, err, inner)
+	}
+}
+
 // Whichever write fails, and whether or not it took effect, sending the entry
 // again ends in the case that an undisturbed entry gives.
 func TestAnEntryThatFailedIsCompletedByItsRepeat(t *testing.T) {

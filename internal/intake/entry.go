@@ -172,7 +172,9 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if err := record(ctx, p.ID); err != nil {
 		return Entered{}, err
 	}
-	if p.Landmark == incident.LandmarkOther {
+	// Also when the answer is not there yet: the same entry, sent twice at once,
+	// may record it before this one gets to it.
+	if e.Landmark == incident.LandmarkOther {
 		if sess.landmark, err = s.matchTyped(ctx, e.Ward, e.LandmarkText); err != nil {
 			return Entered{}, err
 		}
@@ -193,6 +195,12 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	}
 	if p, err = s.d.Reader.Projection(ctx, p.ID); err != nil {
 		return Entered{}, err
+	}
+	// Another entry with this request ID may have come at the same moment, and
+	// each answer is recorded once. Nobody gets the number of a case that says
+	// something else than they do.
+	if e.contradicts(p) {
+		return Entered{}, ErrEnteredDifferently
 	}
 	joined := p.MergedInto != nil
 	if joined {

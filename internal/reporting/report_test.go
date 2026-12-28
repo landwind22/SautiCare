@@ -90,6 +90,7 @@ func TestBuildReportKPIsDisclosureControlAndDHIS2(t *testing.T) {
 			DestinationFacility: "hc_1",
 			TransportMode:       mode,
 			T1:                  base.Add(time.Duration(i) * time.Minute),
+			CalledAt:            at(i * 60),
 			T2:                  at(i*60 + 30),
 			T3:                  at(i*60 + 40),
 			T4:                  at(i*60 + 90),
@@ -119,6 +120,7 @@ func TestBuildReportKPIsDisclosureControlAndDHIS2(t *testing.T) {
 			DestinationFacility: "hc_1",
 			TransportMode:       TransportCommunity,
 			T1:                  base.Add(time.Duration(10+i) * time.Minute),
+			CalledAt:            at((10 + i) * 60),
 			T2:                  at((10+i)*60 + 45),
 			T5:                  at((10+i)*60 + 345),
 			Flags:               flags,
@@ -219,19 +221,22 @@ func TestBuildReportKPIsDisclosureControlAndDHIS2(t *testing.T) {
 }
 
 // ADR-0073: T1 of a case that 912 phoned in is when it was entered, so it says
-// nothing about how long a person waited from their call.
+// nothing about how long a person waited from their call. What does is the time
+// of the first caller, if there is one.
 func TestACaseThat912PhonedInStartsNoIntervalAtItsEntry(t *testing.T) {
 	fy, _ := ParseFY("FY2026/27")
 	t1 := time.Date(2026, 10, 15, 10, 0, 0, 0, time.UTC)
 	at := func(sec int) *time.Time { v := t1.Add(time.Duration(sec) * time.Second); return &v }
-	called := IncidentRecord{State: incident.StateClosed, Severity: incident.SevRed, Category: "trauma", T1: t1, T2: at(90), T5: at(600), T7: at(1800)}
+	called := IncidentRecord{State: incident.StateClosed, Severity: incident.SevRed, Category: "trauma", T1: t1, CalledAt: at(0), T2: at(90), T5: at(600), T7: at(1800)}
 	phoned := called
-	phoned.T2, phoned.Flags = at(1), []string{incident.FlagPhonedIn}
-	rep, err := Build([]IncidentRecord{called, phoned}, nil, location.File{Version: "g1"}, Options{FY: fy})
+	phoned.CalledAt, phoned.T2 = nil, at(1)
+	joined := called // a coordinator entered it 60 s before the first caller rang
+	joined.CalledAt, joined.T2 = at(60), at(150)
+	rep, err := Build([]IncidentRecord{called, phoned, joined}, nil, location.File{Version: "g1"}, Options{FY: fy})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := rep.Intervals; i.CallToDispatch.Count != 1 || i.CallToDispatch.MedianSeconds != 90 || i.CallToFacility.Count != 1 || i.DispatchToScene.Count != 2 {
+	if i := rep.Intervals; i.CallToDispatch.Count != 2 || i.CallToDispatch.MedianSeconds != 90 || i.CallToFacility.Count != 2 || i.DispatchToScene.Count != 3 {
 		t.Errorf("intervals = %+v", i)
 	}
 }

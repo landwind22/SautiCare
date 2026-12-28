@@ -77,7 +77,7 @@ var commands = map[string]command{
 	"gazetteer":          {"load --file <gazetteer.yaml> --dsn <operational owner DSN> [--dry-run]", cmdGazetteer},
 	"dispatch":           {"status --dsn <DSN> [--json] | suspend|resume --dsn <op_console DSN> --reason <code> --staff <UUID> [--config D] [--yes]", cmdDispatch},
 	"responder":          {"add --dsn <op_console DSN> --devkeys-dir D --role R --name N --phone P --ward W --stage S | available --dsn <DSN> --id <id> [--off] | import --file <CSV> --dsn <op_console DSN> --lookup-dsn <op_intake DSN> --devkeys-dir D [--commit] | readiness --dsn <op_dispatch DSN>", cmdResponder},
-	"incident":           {"split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff UUID> [--yes] | escalate-handover --dsn <op_ivr DSN> --call <call ID>", cmdIncident},
+	"incident":           {"split --dsn <op_console DSN> --survivor <id> --member <id> --staff <staff UUID> [--yes] | escalate-handover --dsn <op_ivr DSN> --call <call ID> [--reason <reason>]", cmdIncident},
 	"escalations":        {"[--dsn <op_readonly DSN>] [--json] (default $SAUTI_DSN)", cmdEscalations},
 	"report":             {"moh-sp2|financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv]", cmdReport},
 	"triage":             {"keygen --out <file> --key-id dev-<name> | sign --key <file> --key-id <id> --rules <bundle>", cmdTriage},
@@ -541,7 +541,7 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 		return cmdEscalateHandover(ctx, args[1:], out)
 	}
 	if len(args) == 0 || args[0] != "split" {
-		return errors.New("usage: sautictl incident split --dsn <op_console DSN> --survivor <id> --member <id> --staff <UUID> | escalate-handover --dsn <op_ivr DSN> --call <call ID>")
+		return errors.New("usage: sautictl incident split --dsn <op_console DSN> --survivor <id> --member <id> --staff <UUID> | escalate-handover --dsn <op_ivr DSN> --call <call ID> [--reason <reason>]")
 	}
 	fs := flags("incident split")
 	dsn := dsnFlag(fs, "operational store DSN as op_console")

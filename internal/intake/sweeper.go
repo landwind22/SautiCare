@@ -89,13 +89,15 @@ func (s *Sweeper) RunOnce(ctx context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, in := range idle {
-		if !in.Dispatched {
-			// A failed catch-up is reported; the call is then escalated as
-			// undispatched (the fail-safe direction).
-			if d, err := s.c.CatchUp(ctx, in.ID); err != nil {
-				errs = append(errs, fmt.Errorf("incident %s: catch-up: %w", in.ID, err))
-			} else {
-				in.Dispatched = d
+		// A failed catch-up is reported; the call is then escalated as
+		// undispatched (the fail-safe direction). If it is dispatched, only the
+		// ring about a red report is missing (ADR-0073): the next sweep tries again.
+		dispatched, err := s.c.CatchUp(ctx, in.ID)
+		in.Dispatched = in.Dispatched || dispatched
+		if err != nil {
+			errs = append(errs, fmt.Errorf("incident %s: catch-up: %w", in.ID, err))
+			if in.Dispatched {
+				continue
 			}
 		}
 		key := "sweep:" + in.ID.String() + ":"

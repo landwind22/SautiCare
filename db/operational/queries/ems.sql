@@ -16,7 +16,9 @@ SELECT v.version, v.status FROM op.gazetteer_versions v WHERE v.version = sqlc.a
 -- name: DueDeskCalls :many
 -- Open red incidents that no person at the 912 desk has confirmed, whose last
 -- call is long enough ago. 912 is not rung about a case that it phoned in.
-SELECT i.id, i.version, count(e.id)::int AS calls
+-- overdue: the time for one call has passed since dispatch began.
+SELECT i.id, i.version, count(e.id)::int AS calls,
+       (i.t2 <= clock_timestamp() - sqlc.arg(retry)::interval)::boolean AS overdue
 FROM op.incidents i
 LEFT JOIN op.incident_events e
        ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'

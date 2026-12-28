@@ -18,10 +18,15 @@ import (
 const OutgoingPrefix = "sauti-out-"
 
 // OutgoingLines keeps lines of the trunk free for callers (SAUTI_OUTBOUND_LINES;
-// ADR-0073). Alerts, forwarding calls and calls to the 912 desk wait while max
-// calls of Sauti are open, before their one attempt is claimed, so that none is
-// lost. Two kinds count but never wait, because a person is waiting for them: a
-// coordinator call and a connection of the masked bridge. nil is no limit.
+// ADR-0073). Alerts and calls to the 912 desk wait while max calls of Sauti are
+// open, before their attempt is claimed. An alert that waits until its responder
+// has no time left is not rung: they had the SMS, and the next one is asked. A
+// desk that is not rung in time is telephoned by a coordinator (DeskCalls).
+//
+// Three kinds count but never wait: a coordinator call and a connection of the
+// masked bridge, because a person is waiting, and a forwarding call, because the
+// health centre has a minute to answer before the next one is asked. nil is no
+// limit.
 type OutgoingLines struct {
 	max  int
 	list func(context.Context) ([]ari.Channel, error)
@@ -29,8 +34,9 @@ type OutgoingLines struct {
 
 	mu     sync.Mutex // held while Asterisk is asked
 	placed int        // calls being placed, which Asterisk may not list yet
-	// waited is when a call last had to wait, in Unix nanoseconds; 0 once one got
-	// a line. The metrics read it, and must not wait for Asterisk.
+	// waited is when a call last had to wait, in Unix nanoseconds. A call that gets
+	// a line does not clear it: another may be waiting still. The metrics read it,
+	// and must not wait for Asterisk.
 	waited atomic.Int64
 }
 
@@ -73,7 +79,6 @@ func (l *OutgoingLines) take(ctx context.Context) (done func(), ok bool) {
 		l.waited.Store(time.Now().UnixNano())
 		return nil, false
 	}
-	l.waited.Store(0)
 	l.placed++
 	return sync.OnceFunc(func() {
 		l.mu.Lock()

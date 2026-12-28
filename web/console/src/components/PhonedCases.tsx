@@ -1,3 +1,4 @@
+import { Code, ConnectError } from "@connectrpc/connect";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { PhoneIncoming } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -137,6 +138,9 @@ function CaseDialog({
       const failure = describeActionError(err, "Entering the case", ENTERED_ONCE);
       setError(failure);
       if (failure.unconfirmed) setUnsure(true);
+      // Refused as they stand, so they must be corrected. If Sauti has the case after all,
+      // it refuses different answers under the same request ID.
+      else if (err instanceof ConnectError && err.code === Code.InvalidArgument) setUnsure(false);
     },
   });
   const result = enter.data;
@@ -153,6 +157,7 @@ function CaseDialog({
     value: answers[field],
     onChange: set(field),
     error: problem(field, "Choose an answer."),
+    required: true,
   });
 
   const submit = () => {
@@ -174,6 +179,7 @@ function CaseDialog({
     setAnswers(NO_ANSWERS);
     setChecked(false);
     setUnsure(false);
+    setLeaving(false);
   };
 
   const begun = Object.values(answers).some(Boolean);
@@ -245,6 +251,7 @@ function CaseDialog({
               <TextField
                 label="The place in words"
                 hint={`${PLACE_LETTERS} letters at most.`}
+                aria-required
                 maxLength={PLACE_LETTERS}
                 value={answers.landmarkText}
                 onChange={(e) => set("landmarkText")(e.target.value)}
@@ -253,7 +260,8 @@ function CaseDialog({
             ) : null}
             <TextField
               label="Number to call back"
-              hint="The number of the person who rang 912, if 912 has it. It is stored sealed, and does not show on the board."
+              hint="Ask 912 for the number of the person who rang them. Sauti cannot take the case without one. It is stored sealed, and does not show on the board."
+              aria-required
               type="tel"
               inputMode="tel"
               value={answers.phone}
@@ -278,7 +286,7 @@ function CaseDialog({
         ) : null}
       </div>
 
-      {leaving ? (
+      {leaving && !result ? (
         <ConfirmDialog
           title="Leave this case?"
           confirmLabel="Leave the case"

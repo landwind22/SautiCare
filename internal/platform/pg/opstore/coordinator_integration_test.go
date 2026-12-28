@@ -105,6 +105,46 @@ func TestOldestUnacknowledgedEscalationGauge(t *testing.T) {
 	}
 }
 
+// ADR-0073: how long the coordinator line has owed a ring, on the database's
+// clock, so that a new leader knows it too.
+func TestHowLongTheCoordinatorLineOwesARing(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := t.Context()
+	owner := r.c.Owner(t, pg.StoreOperational)
+	waits := func(when string, least, most time.Duration) {
+		t.Helper()
+		if d, err := r.ivr.CoordinatorCallWaits(ctx, 2*time.Minute); err != nil || d < least || d > most {
+			t.Errorf("%s: %v, %v, want %v to %v", when, d, err, least, most)
+		}
+	}
+	waits("nothing is due", 0, 0)
+	fiveMinutesAgo := func(reason string) {
+		t.Helper()
+		appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"`+reason+`"}`, "")
+		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = recorded_at - interval '5 minutes'
+			WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = $2`, r.incident, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fiveMinutesAgo("red_report")
+	waits("never rung", 5*time.Minute, 6*time.Minute)
+	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("calls %+v %v", calls, err)
+	}
+	waits("just rung", 0, 0)
+	rewind(t, r) // three minutes
+	waits("a minute after the next ring was due", time.Minute, 2*time.Minute)
+	if err := r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, calls[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	waits("acknowledged", 0, 0)
+	fiveMinutesAgo("dispatch_stalled")
+	waits("another escalation", time.Minute, 6*time.Minute)
+	appendEv(t, r.intake, r.incident, incident.EvClosed, `{}`, "")
+	waits("closed", 0, 0)
+}
+
 // F-06: a merge reads, in its transaction, whether the absorbed call holds
 // an escalation no coordinator has acknowledged (op_intake and op_ivr).
 func TestUnacknowledgedEscalations(t *testing.T) {

@@ -110,7 +110,7 @@ Three properties follow from this design:
 | Dispatch-only readiness | `internal/platform/health/health.go` |
 | Defence in depth for PII | `internal/pii/pii.go` masking types, `internal/platform/logging/redact.go`, typed audit columns |
 | Egress allowlist | `internal/platform/egress/egress.go` |
-| Lines kept free for callers: Sauti's alert, forwarding and desk calls wait while its share of the trunk is in use ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)) | `internal/platform/ivr/lines.go` |
+| Lines kept free for callers: Sauti's alert calls and desk calls wait while its share of the trunk is in use ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)) | `internal/platform/ivr/lines.go` |
 | One incident never holds up another on the draft 912 link | `internal/emslink/delivery.go` |
 | Verifiers | `sautictl verify-ledger`, `sautictl verify-projections` |
 

@@ -136,6 +136,7 @@ interface ChoiceFieldProps<V extends string> extends FieldShellProps {
   options: readonly Option<V>[];
   value: V | "";
   onChange: (value: V) => void;
+  required?: boolean;
 }
 
 /** One answer from a few, all of them in sight and one press away. */
@@ -147,6 +148,7 @@ export function ChoiceField<V extends string>({
   options,
   value,
   onChange,
+  required,
 }: ChoiceFieldProps<V>) {
   const ids = useFieldIds({ hint, error });
   return (
@@ -155,6 +157,7 @@ export function ChoiceField<V extends string>({
       aria-labelledby={ids.labelId}
       aria-describedby={ids.describedBy}
       aria-invalid={error ? true : undefined}
+      aria-required={required}
       className={`min-w-0 ${className}`}
     >
       <p id={ids.labelId} className="font-semibold text-ink">
