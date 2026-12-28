@@ -163,15 +163,18 @@ func TestAnIncompleteEntryOpensNoCase(t *testing.T) {
 	}
 }
 
-// The same request with other answers is refused: the first ones stand.
+// The same request with anything else on the form is refused, also with another
+// place in words, which nobody can read back: the first one stands.
 func TestAnEntryIsNotChangedByItsRepeat(t *testing.T) {
 	r := newRig(t, nil, nil)
 	e := entry(t)
+	e.Landmark, e.LandmarkText = incident.LandmarkOther, "the well"
 	got, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for what, change := range map[string]func(*Entry){
+		"place in words":      func(e *Entry) { e.LandmarkText = "the church" },
 		"answers":             func(e *Entry) { e.Danger, e.SpecificDanger = "no", "no" },
 		"number to call back": func(e *Entry) { e.Phone = phone(t, "0772999888") },
 	} {
@@ -213,84 +216,60 @@ func TestTwoEntriesOfOneRequestAtOnce(t *testing.T) {
 		t.Errorf("the place that was matched is lost: %s, flags %v", p.LocationQuality, p.Flags)
 	}
 
-	// The other one has other answers, and they are recorded first.
-	mem = newMemIncidents()
-	r = newRigWith(t, mem, mem, nil, nil, 7)
-	e = entry(t)
-	other := e
-	other.Danger, other.SpecificDanger = "no", "no"
-	if got, err, inner := enter(mem, r, e, other); !errors.Is(err, ErrEnteredDifferently) || inner != nil {
-		t.Errorf("entered = %+v, %v, the other one: %v", got, err, inner)
-	}
 }
 
-// Two entries with one ID and different answers. The other one comes between any
-// two answers of the first, and its store fails after any number of answers. No
-// case has some answers of each.
-func TestNoCaseMixesTheAnswersOfTwoEntries(t *testing.T) {
+// Two entries with one ID and something else on the form. The other one comes just
+// before any answer of the first is stored, or before anybody has said who entered
+// it. The case is the first one's in every way: its answers, its place, and who
+// entered it.
+func TestNoCaseMixesTwoEntries(t *testing.T) {
 	first := entry(t)
-	other := first
-	other.AgeBand, other.SpecificDanger, other.Landmark = "age_60_plus", "no", "w01_clinic"
-	outcomes := map[string]int{}
-	for at := 1; at <= 8; at++ {
-		for stop := 0; stop <= 8; stop++ {
+	first.Landmark, first.LandmarkText = incident.LandmarkOther, "the well"
+	places := fakeMatcher{location.Normalise("the well"): {LandmarkID: "w01_well", Similarity: 0.9, Found: true},
+		location.Normalise("the church"): {LandmarkID: "w01_clinic", Similarity: 0.9, Found: true}}
+	for what, change := range map[string]func(*Entry){
+		"answers": func(e *Entry) { e.AgeBand, e.SpecificDanger = "age_60_plus", "no" },
+		"place":   func(e *Entry) { e.LandmarkText = "the church" },
+		"number":  func(e *Entry) { e.Phone = phone(t, "0772999888") },
+	} {
+		other := first
+		change(&other)
+		for at := 0; at <= 8; at++ {
 			mem := newMemIncidents()
-			b := &betweenAnswers{memIncidents: mem, at: at, stop: stop}
-			r := newRigWith(t, b, mem, nil, nil, 7)
-			enter := func(e Entry) error {
-				_, err := r.svc.Enter(t.Context(), e, (&recorder{inc: mem}).record)
-				return err
-			}
+			b := &betweenAnswers{memIncidents: mem, at: at}
+			r := newRigWith(t, b, mem, nil, places, 7)
+			var authors []string
 			var otherErr error
-			b.do = func() { otherErr = enter(other) }
-			firstErr := enter(first)
-			p, _ := mem.Projection(t.Context(), b.id)
-			if first.contradicts(p) && other.contradicts(p) {
-				t.Errorf("the other one, before answer %d and for %d answers, leaves a case with some of each: %+v", at, stop, p)
+			b.do = func() {
+				_, otherErr = r.svc.Enter(t.Context(), other, func(context.Context, uuid.UUID) error { authors = append(authors, "the other"); return nil })
 			}
-			if (firstErr == nil && (first.contradicts(p) || p.T[2] == nil)) || (otherErr == nil && (other.contradicts(p) || p.T[2] == nil)) {
-				t.Errorf("before answer %d, for %d answers: %v and %v, but the case is %+v", at, stop, firstErr, otherErr, p)
-			}
-			switch {
-			case firstErr == nil && otherErr != nil:
-				outcomes["the first"]++
-			case otherErr == nil && errors.Is(firstErr, ErrEnteredDifferently):
-				outcomes["the other"]++
-			case otherErr != nil && errors.Is(firstErr, ErrEnteredDifferently):
-				outcomes["the other, once it is sent again"]++
-				if err := enter(other); err != nil {
-					t.Errorf("before answer %d, for %d answers: sent again: %v", at, stop, err)
+			got, err := r.svc.Enter(t.Context(), first, func(context.Context, uuid.UUID) error {
+				if at == 0 {
+					b.do()
 				}
-			default:
-				t.Errorf("before answer %d, for %d answers: %v and %v", at, stop, firstErr, otherErr)
+				authors = append(authors, "the first")
+				return nil
+			})
+			p, _ := mem.Projection(t.Context(), got.IncidentID)
+			well, _ := r.svc.d.Gazetteer.Landmark("w01_well")
+			if err != nil || !errors.Is(otherErr, ErrEnteredDifferently) || !slices.Equal(authors, []string{"the first"}) ||
+				p.AgeBand != first.AgeBand || p.SpecificDanger != "yes" || p.Zone == nil || *p.Zone != (incident.Zone{Col: well.Cell.Col, Row: well.Cell.Row}) {
+				t.Errorf("another %s, before answer %d: %v and %v, entered by %v, the case is %+v", what, at, err, otherErr, authors, p)
 			}
 		}
 	}
-	if len(outcomes) != 3 {
-		t.Errorf("not every outcome was tried: %v", outcomes)
-	}
 }
 
-// betweenAnswers does something once, just before the at-th answer is stored. What
-// is done there can store only stop answers.
+// betweenAnswers does something once, just before the at-th answer is stored.
 type betweenAnswers struct {
 	*memIncidents
-	at, stop, n int
-	do          func()
-	doing       bool
-	id          uuid.UUID
+	at, n int
+	do    func()
 }
 
 func (b *betweenAnswers) AppendBatch(ctx context.Context, ps []incident.AppendParams) ([]incident.Appended, error) {
-	b.id = ps[0].IncidentID
-	if b.doing {
-		if b.stop--; b.stop < 0 {
-			return nil, errors.New("store down")
-		}
-	} else if b.n++; b.n == b.at {
-		b.doing = true
+	if b.n++; b.n == b.at {
 		b.do()
-		b.doing = false
 	}
 	return b.memIncidents.AppendBatch(ctx, ps)
 }
@@ -357,37 +336,49 @@ func TestAnEntryThatFailedIsCompletedByItsRepeat(t *testing.T) {
 	}
 }
 
-// A coordinator knows of a red case only if they finished its entry. One that its
-// caller or the sweeper finishes rings the coordinator line, as any other does.
+// A coordinator knows of a red case only if they finished its entry. One that the
+// sweeper finishes rings the coordinator line, as any other does.
 func TestARedCaseThatNobodyFinishedEnteringRingsTheCoordinator(t *testing.T) {
-	for name, finish := range map[string]func(*rig, uuid.UUID){
-		"the sweeper": func(r *rig, id uuid.UUID) {
-			if ok, err := r.svc.CatchUp(context.Background(), id); err != nil || !ok {
-				t.Errorf("sweeper: %v, %v", ok, err)
-			}
-		},
-		"the caller": func(r *rig, id uuid.UUID) {
-			c := r.dial(t, "S1", "0772123456")
-			c.send("")
-			if c.incidentID() != id {
-				t.Error("the caller's report is another one: this test needs a case that is resumed")
-			}
-		},
-	} {
-		mem := newMemIncidents()
-		r := redRigWith(t, &faultyIncidents{memIncidents: mem, failType: incident.EvDispatchReady}, mem, 7, true)
-		_, err := r.svc.Enter(context.Background(), entry(t), (&recorder{inc: mem}).record)
-		if err == nil {
-			t.Fatal("the entry did not fail")
+	mem := newMemIncidents()
+	r := redRigWith(t, &faultyIncidents{memIncidents: mem, failType: incident.EvDispatchReady}, mem, 7, true)
+	if _, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: mem}).record); err == nil {
+		t.Fatal("the entry did not fail")
+	}
+	id := r.inc.allEvents()[0].IncidentID
+	if p, _ := r.inc.Projection(t.Context(), id); p.T[2] != nil || p.Severity != incident.SevRed || p.Escalated {
+		t.Fatalf("after the failure: %+v", p)
+	}
+	if ok, err := r.svc.CatchUp(t.Context(), id); err != nil || !ok || !slices.Equal(r.reasons(t, id), []string{incident.ReasonRedReport}) {
+		t.Errorf("the sweeper: %v, %v, escalations %v", ok, err, r.reasons(t, id))
+	}
+}
+
+// 912 gives the number of somebody who then calls Sauti, while the case is entered
+// or after its entry stopped. They make a report of their own, and answer for
+// themselves. The two become one at dispatch.
+func TestACallerDoesNotGoOnWithACaseThat912PhonedIn(t *testing.T) {
+	mem := newMemIncidents()
+	b := &betweenAnswers{memIncidents: mem, at: 4}
+	r := newRigWith(t, b, mem, nil, nil, 7)
+	var c *caller
+	b.do = func() {
+		c = r.dial(t, "S1", "0772123456")
+		if sc := c.send(""); sc.End {
+			t.Errorf("the caller hears %+v", sc)
 		}
-		id := r.inc.allEvents()[0].IncidentID
-		if p, _ := r.inc.Projection(context.Background(), id); p.T[2] != nil || p.Severity != incident.SevRed || p.Escalated {
-			t.Fatalf("after the failure: %+v", p)
-		}
-		finish(r, id)
-		if p, _ := r.inc.Projection(context.Background(), id); p.T[2] == nil || !p.Escalated {
-			t.Errorf("%s finished it: T2 %v, escalated %v", name, p.T[2], p.Escalated)
-		}
+	}
+	got, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: mem}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.incidentID() == got.IncidentID {
+		t.Fatal("the caller goes on with the case that 912 phoned in")
+	}
+	for _, in := range redAnswers {
+		c.send(in)
+	}
+	if p := c.projection(); p.MergedInto == nil || *p.MergedInto != got.IncidentID {
+		t.Errorf("the two are not one: %+v", p)
 	}
 }
 

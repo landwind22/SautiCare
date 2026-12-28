@@ -77,10 +77,15 @@ type StepKeys interface {
 }
 
 // StepMessage is the unambiguous encoding of one callback input that a step
-// MAC covers: each part as a netstring ("<length>:<bytes>,").
+// MAC covers.
 func StepMessage(provider, sessionID, text string) []byte {
+	return netstrings(provider, sessionID, text)
+}
+
+// netstrings encodes each part as "<length>:<bytes>,".
+func netstrings(parts ...string) []byte {
 	var b []byte
-	for _, part := range []string{provider, sessionID, text} {
+	for _, part := range parts {
 		b = strconv.AppendInt(b, int64(len(part)), 10)
 		b = append(b, ':')
 		b = append(b, part...)
@@ -108,9 +113,9 @@ type Reader interface {
 	// SessionCount is how many sessions, on either channel, have worked on
 	// the incident.
 	SessionCount(ctx context.Context, id uuid.UUID) (int, error)
-	// EnteredWithPhone reports whether the case was entered on the console with
-	// a number that has one of these MACs.
-	EnteredWithPhone(ctx context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error)
+	// OpenedAs reports whether the case was opened under one of these idempotency
+	// keys.
+	OpenedAs(ctx context.Context, id uuid.UUID, idemKeys []string) (bool, error)
 	// IVRCallIncident finds the incident of a voice call from its call ID
 	// (the IVR session's provider ID).
 	IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error)
@@ -211,10 +216,6 @@ type session struct {
 	// attended: a coordinator gives the answers on the console, and so knows of
 	// a red report without a call.
 	attended bool
-	// entry, if set, is what the coordinator entered. No answer of it is added to a
-	// report that says something else. The answers of a report are recorded once
-	// each and in one order, so it never has some of two entries.
-	entry *Entry
 }
 
 func (s session) key(screen int, suffix string) string {
@@ -351,9 +352,6 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 	p, err := s.d.Reader.Projection(ctx, id)
 	if err != nil {
 		return Prompt{}, err
-	}
-	if sess.entry != nil && sess.entry.contradicts(p) {
-		return Prompt{}, ErrEnteredDifferently
 	}
 	if shown == KindComplete || shown == KindSuspended || shown == KindOutOfArea || shown == "" {
 		return s.next(ctx, p, sess.hasPhone)
@@ -582,10 +580,22 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (inci
 	p, err := s.settle(ctx, id, sess.landmark)
 	if !sess.attended {
 		// Whatever became of dispatch. A failure stops nobody: the next step tries
-		// again, and so does the sweeper, which reports it (TellOfRed).
-		_ = s.tellOfRed(ctx, p)
+		// again, and so does the sweeper, which reports it (TellOfRed). A store that
+		// does not answer leaves the caller half of the time that is left.
+		half, cancel := halfOf(ctx)
+		defer cancel()
+		_ = s.tellOfRed(half, p)
 	}
 	return p, err
+}
+
+// halfOf is ctx with half of the time that it has left.
+func halfOf(ctx context.Context) (context.Context, context.CancelFunc) {
+	end, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, time.Until(end)/2)
 }
 
 // settle records the classification and T2 (catchUp).

@@ -136,6 +136,7 @@ The runbook [Dispatch worker down](../runbooks/dispatch-worker-down.md#if-the-op
 - the same answers as for any caller, with the call-back number and a place in words sealed
 - the channel value `console`, and the flag `ems_phoned_in`
 - who entered it, in the incident's log and in the audit ledger
+- a keyed hash of the whole form in the log, which recognises the same form if it is sent twice. It does not say what the form had, and links no two cases
 
 No table and no column is new. 912's own case number is not kept.
 

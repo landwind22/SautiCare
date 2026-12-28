@@ -87,13 +87,12 @@ func system(id uuid.UUID, typ incident.EventType, payload map[string]string, ide
 // without the escalation, the incident would leave the idle list with the
 // coordinator never alerted. An incident that fails is reported and skipped,
 // so it never holds up the others behind it (F-10). Red reports that no
-// coordinator has been told of are made good beside it.
+// coordinator has been told of are made good beside it, whatever becomes of the
+// list. It is read first: a ring is news about an incident, which then counts as
+// idle only later.
 func (s *Sweeper) RunOnce(ctx context.Context) (int, error) {
-	errs := []error{s.c.TellOfRed(ctx, s.r, s.idleFor)}
 	idle, err := s.r.ListIdle(ctx, s.idleFor)
-	if err != nil {
-		return 0, errors.Join(append(errs, err)...)
-	}
+	errs := []error{err, s.c.TellOfRed(ctx, s.r, s.idleFor)}
 	n := 0
 	for _, in := range idle {
 		if !in.Dispatched {

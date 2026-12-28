@@ -70,7 +70,7 @@ const (
 	// deskMargin is for placing a call and hanging it up.
 	deskMargin = 30 * time.Second
 	// deskMaxAge keeps a start after a long stop from ringing 912 about old
-	// incidents. A coordinator still hears of each (tell).
+	// incidents. A coordinator still hears of each (Tell).
 	deskMaxAge = time.Hour
 	// deskBatch is how many incidents one round takes from each list.
 	deskBatch = 50
@@ -139,19 +139,11 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	return d, nil
 }
 
-// RunOnce rings about every incident that is due, and tells a coordinator of those
-// that nobody at 912 has confirmed in time (ADR-0073). Neither depends on the
-// other, and one incident that fails does not hold up the others: it is looked at
-// again in the next round.
+// RunOnce rings the desk about every incident that is due. The flag is recorded
+// before the call, and only if the incident is as it was read. So two instances
+// never ring twice, and nobody is rung who has confirmed meanwhile. One incident
+// that fails does not hold up the others: it is looked at again in the next round.
 func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
-	n, err := d.ring(ctx)
-	return n, errors.Join(err, d.tell(ctx))
-}
-
-// ring calls the desk. The flag is recorded before the call, and only if the
-// incident is as it was read. So two instances never ring twice, and nobody is
-// rung who has confirmed meanwhile.
-func (d *DeskCalls) ring(ctx context.Context) (int, error) {
 	due, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
 		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, deskBatch)
 	})
@@ -207,9 +199,10 @@ func (d *DeskCalls) call(ctx context.Context, x opstore.DeskCall) (bool, error) 
 	return true, nil
 }
 
-// tell rings the coordinator line, once for each incident that nobody at 912 has
-// confirmed in time, so that a coordinator telephones 912. Sauti goes on calling.
-func (d *DeskCalls) tell(ctx context.Context) error {
+// Tell rings the coordinator line, once for each incident that nobody at 912 has
+// confirmed in time, so that a coordinator telephones 912 (ADR-0073). Sauti goes on
+// calling the desk.
+func (d *DeskCalls) Tell(ctx context.Context) error {
 	silent, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
 		return d.c.Store.DeskSilences(c, d.c.Retry, deskBatch)
 	})
@@ -281,8 +274,13 @@ func (d *DeskCalls) number(ward string) (string, bool) {
 	return p.E164(), err == nil
 }
 
-// Run rings at each interval until ctx ends.
+// Run rings the desk and tells the coordinators, every interval until ctx ends
+// (under leadership). Each has a loop of its own: a call that hangs keeps no
+// coordinator from hearing of a case.
 func (d *DeskCalls) Run(ctx context.Context, every time.Duration, onErr func(error)) error {
+	var telling sync.WaitGroup
+	defer telling.Wait()
+	telling.Go(func() { _ = every_(ctx, every, func() error { return d.Tell(ctx) }, onErr) })
 	return every_(ctx, every, func() error { _, err := d.RunOnce(ctx); return err }, onErr)
 }
 

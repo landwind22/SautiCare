@@ -151,10 +151,10 @@ func (m *memIncidents) Projection(_ context.Context, id uuid.UUID) (incident.Pro
 	return incident.Fold(m.events[id])
 }
 
-func (m *memIncidents) EnteredWithPhone(_ context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error) {
+func (m *memIncidents) OpenedAs(_ context.Context, id uuid.UUID, idemKeys []string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.ContainsFunc(macs, func(mac crypto.MAC) bool { return string(mac.Sum) == m.phones[id] }), nil
+	return slices.ContainsFunc(idemKeys, func(k string) bool { return m.keys[id.String()+"|"+k].Seq == 1 }), nil
 }
 
 // FindResumable uses the fake clock: activity within window of m.now.
@@ -169,7 +169,7 @@ func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, windo
 			match = match || string(mac.Sum) == k
 		}
 		p, _ := incident.Fold(m.events[id])
-		if !match || p.State.Terminal() || (p.LastScreen >= 8 && p.T[2] != nil) || m.now.Sub(m.activity[id]) > window {
+		if !match || p.Channel == string(incident.ChannelConsole) || p.State.Terminal() || (p.LastScreen >= 8 && p.T[2] != nil) || m.now.Sub(m.activity[id]) > window {
 			continue
 		}
 		if !found || m.activity[id].After(m.activity[best]) {

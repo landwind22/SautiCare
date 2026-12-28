@@ -59,8 +59,8 @@ type deskStore struct {
 	// between runs after the due list was read, and betweenTold after the list
 	// for the coordinator was, as another process would.
 	between, betweenTold func()
-	// earlier is how many calls had been made when the last round began: their
-	// time is over. overdue is the same for a first call that was never made.
+	// earlier is how many calls had been made when the last round began: by then,
+	// the time in which 912 may confirm is over. overdue says so without a call.
 	earlier int
 	overdue bool
 	late    bool // the case is too old for a call
@@ -148,6 +148,12 @@ func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFa
 // told is a coordinator who has heard once that nobody at the desk confirmed.
 var told = []string{"ems_desk_unconfirmed ems-desk"}
 
+// round is what Run does at one moment: the calls, and what a coordinator hears.
+func round(ctx context.Context, d *DeskCalls) (int, error) {
+	n, err := d.RunOnce(ctx)
+	return n, errors.Join(err, d.Tell(ctx))
+}
+
 func desk(t *testing.T, g location.File) (*DeskCalls, *deskARI, *deskStore) {
 	t.Helper()
 	a, st := &deskARI{}, &deskStore{id: uuid.NewV7(), ward: "w01", keys: map[string]string{}, ver: 8}
@@ -163,7 +169,7 @@ func desk(t *testing.T, g location.File) (*DeskCalls, *deskARI, *deskStore) {
 func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
 	g := gazetteer(t)
 	d, a, st := desk(t, g)
-	if n, err := d.RunOnce(t.Context()); err != nil || n != 1 {
+	if n, err := round(t.Context(), d); err != nil || n != 1 {
 		t.Fatalf("%d calls, %v", n, err)
 	}
 	if want := "ems-desk-" + st.id.String() + "-1"; a.named[0] != want {
@@ -191,7 +197,7 @@ func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
 	if st.count(incident.FlagDeskSeen) != 1 || a.hangups("c") != 1 {
 		t.Errorf("flags %v, %d hang-ups", st.keys, a.hangups("c"))
 	}
-	if n, err := d.RunOnce(t.Context()); err != nil || n != 0 {
+	if n, err := round(t.Context(), d); err != nil || n != 0 {
 		t.Errorf("rung again after the confirmation: %d, %v", n, err)
 	}
 }
@@ -199,7 +205,7 @@ func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
 func TestADeskThatDoesNotConfirmIsRecordedAfterThreeCalls(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
 	for range 7 { // one round goes to the coordinator, whose escalation makes the incident newer
-		if _, err := d.RunOnce(t.Context()); err != nil {
+		if _, err := round(t.Context(), d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +224,7 @@ func TestAWardWithoutACentreIsRecordedAndNobodyIsRung(t *testing.T) {
 		change(&g)
 		d, a, st := desk(t, g)
 		for range 2 {
-			if _, err := d.RunOnce(t.Context()); err != nil {
+			if _, err := round(t.Context(), d); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -234,7 +240,7 @@ func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
 	run := func() {
 		t.Helper()
-		if _, err := d.RunOnce(t.Context()); err != nil {
+		if _, err := round(t.Context(), d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -249,7 +255,7 @@ func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
 	}
 	d.looked(nil)
 	st.refused = errors.New("database down")
-	if n, err := d.RunOnce(t.Context()); err == nil || n != 1 || len(a.originated) != 2 {
+	if n, err := round(t.Context(), d); err == nil || n != 1 || len(a.originated) != 2 {
 		t.Fatalf("the escalation is refused: %v, and the desk was called %d times, want twice", err, len(a.originated))
 	}
 	st.refused = nil
@@ -269,12 +275,12 @@ func TestACoordinatorIsRungAlsoIfNoLineWasFree(t *testing.T) {
 	a.channels = []ari.Channel{{ID: OutgoingPrefix + "a"}}
 	for _, overdue := range []bool{false, true, true} {
 		st.overdue = overdue
-		if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(a.originated) != 0 || (len(st.rung) == 1) != overdue {
+		if n, err := round(t.Context(), d); n != 0 || err != nil || len(a.originated) != 0 || (len(st.rung) == 1) != overdue {
 			t.Fatalf("overdue %v: %d calls, %v, coordinator %v", overdue, n, err, st.rung)
 		}
 	}
 	a.channels = nil
-	if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || !slices.Equal(st.rung, told) {
+	if n, err := round(t.Context(), d); n != 1 || err != nil || !slices.Equal(st.rung, told) {
 		t.Errorf("once a line is free: %d calls, %v, coordinator %v", n, err, st.rung)
 	}
 }
@@ -285,10 +291,57 @@ func TestACoordinatorHearsOfACaseThatIsTooOldForACall(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
 	st.overdue, st.late = true, true // the store no longer lists it for a call
 	for range 2 {
-		if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(a.originated) != 0 || !slices.Equal(st.rung, told) || len(st.keys) != 0 {
+		if n, err := round(t.Context(), d); n != 0 || err != nil || len(a.originated) != 0 || !slices.Equal(st.rung, told) || len(st.keys) != 0 {
 			t.Fatalf("%d calls, %v, coordinator %v, flags %v", n, err, st.rung, st.keys)
 		}
 	}
+}
+
+// Asterisk does not answer the request for a call. A coordinator hears of the case
+// all the same, without waiting for that call or any other.
+func TestACoordinatorIsToldWhileADeskCallHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, a, st := desk(t, gazetteer(t))
+		told := make(chan string, 10)
+		d.c.Store = tellsWhom{deskStore: st, told: told}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		asked := make(chan struct{})
+		a.onOriginate = func(string) { close(asked); <-ctx.Done() }
+		go func() { _ = d.Run(ctx, time.Second, nil) }()
+		<-asked
+		for len(told) > 0 {
+			<-told
+		}
+		select {
+		case <-told:
+		case <-time.After(2 * time.Second):
+			t.Error("no coordinator is told while the call hangs")
+		}
+	})
+}
+
+// tellsWhom is a store with one case that is due for both lists, every time.
+type tellsWhom struct {
+	*deskStore
+	told chan string
+}
+
+func (s tellsWhom) DueDeskCalls(context.Context, time.Duration, time.Duration, int) ([]opstore.DeskCall, error) {
+	return []opstore.DeskCall{{IncidentID: s.id}}, nil
+}
+
+func (s tellsWhom) DeskSilences(context.Context, time.Duration, int) ([]opstore.DeskCall, error) {
+	return []opstore.DeskCall{{IncidentID: s.id}}, nil
+}
+
+func (s tellsWhom) FlagIncident(context.Context, uuid.UUID, int64, string, string) (bool, error) {
+	return true, nil
+}
+
+func (s tellsWhom) EscalateIf(_ context.Context, _ uuid.UUID, _ int64, reason, _ string) error {
+	s.told <- reason
+	return nil
 }
 
 // Somebody at 912 confirms after one of the lists was read. The coordinator does
@@ -296,7 +349,7 @@ func TestACoordinatorHearsOfACaseThatIsTooOldForACall(t *testing.T) {
 func TestNoCoordinatorIsRungWhoseIncidentIsConfirmedMeanwhile(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		d, a, st := desk(t, gazetteer(t))
-		if _, err := d.RunOnce(t.Context()); err != nil {
+		if _, err := round(t.Context(), d); err != nil {
 			t.Fatal(err)
 		}
 		confirm, calls := func() {
@@ -307,7 +360,7 @@ func TestNoCoordinatorIsRungWhoseIncidentIsConfirmedMeanwhile(t *testing.T) {
 		if st.between = confirm; late {
 			st.between, st.betweenTold, calls = nil, confirm, 2
 		}
-		if _, err := d.RunOnce(t.Context()); err != nil || len(st.rung) != 0 || len(a.originated) != calls {
+		if _, err := round(t.Context(), d); err != nil || len(st.rung) != 0 || len(a.originated) != calls {
 			t.Errorf("late %v: %d calls, %v, coordinator %v", late, len(a.originated), err, st.rung)
 		}
 	}
@@ -319,7 +372,7 @@ func TestOneFailingIncidentDoesNotStopTheDeskCalls(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
 	st.others = []opstore.DeskCall{{IncidentID: uuid.NewV7(), Version: 1}}
 	st.overdue = true
-	if n, err := d.RunOnce(t.Context()); n != 1 || !errors.Is(err, errNoFlag) || !errors.Is(err, errNoRing) || len(a.originated) != 1 || !slices.Equal(st.rung, told) {
+	if n, err := round(t.Context(), d); n != 1 || !errors.Is(err, errNoFlag) || !errors.Is(err, errNoRing) || len(a.originated) != 1 || !slices.Equal(st.rung, told) {
 		t.Errorf("%d calls, %v, coordinator %v", n, err, st.rung)
 	}
 }
@@ -328,24 +381,24 @@ func TestOneFailingIncidentDoesNotStopTheDeskCalls(t *testing.T) {
 // failure, so the round goes on to the incidents after it.
 func TestAnIncidentThatEndsMeanwhileDoesNotStopTheRound(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
-	if _, err := d.RunOnce(t.Context()); err != nil {
+	if _, err := round(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}
 	st.betweenTold = func() { st.over = true }
-	if _, err := d.RunOnce(t.Context()); err != nil || len(st.rung) != 0 {
+	if _, err := round(t.Context(), d); err != nil || len(st.rung) != 0 {
 		t.Errorf("%d calls, %v, coordinator %v", len(a.originated), err, st.rung)
 	}
 }
 
 func TestAConfirmedDeskCallRingsNoCoordinator(t *testing.T) {
 	d, _, st := desk(t, gazetteer(t))
-	if _, err := d.RunOnce(t.Context()); err != nil {
+	if _, err := round(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.FlagIncident(t.Context(), st.id, 0, incident.FlagDeskSeen, "ems-desk:seen"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.RunOnce(t.Context()); err != nil || len(st.rung) != 0 {
+	if _, err := round(t.Context(), d); err != nil || len(st.rung) != 0 {
 		t.Errorf("coordinator %v, %v", st.rung, err)
 	}
 }
@@ -384,7 +437,7 @@ func TestNobodyIsRungWhoHasConfirmedMeanwhile(t *testing.T) {
 	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
 		d, a, st := desk(t, gazetteer(t))
 		for range before {
-			if _, err := d.RunOnce(t.Context()); err != nil {
+			if _, err := round(t.Context(), d); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -393,7 +446,7 @@ func TestNobodyIsRungWhoHasConfirmedMeanwhile(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n, err := d.RunOnce(t.Context()); err != nil || n != 0 || len(a.originated) != before || st.count(incident.FlagDeskUnanswered) != 0 {
+		if n, err := round(t.Context(), d); err != nil || n != 0 || len(a.originated) != before || st.count(incident.FlagDeskUnanswered) != 0 {
 			t.Errorf("%s: %d calls, flags %v, err %v", name, len(a.originated), st.keys, err)
 		}
 	}
@@ -432,7 +485,7 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 		a.channels = []ari.Channel{{ID: ch, App: "sauti-alerts", Args: []string{"ems-desk", st.id.String()}, Up: true}}
 		round := func(when string, hangups, calls int) {
 			t.Helper()
-			if _, err := d.RunOnce(t.Context()); err != nil {
+			if _, err := round(t.Context(), d); err != nil {
 				t.Fatal(err)
 			}
 			if a.hangups(ch) != hangups || len(a.originated) != calls {
@@ -474,7 +527,7 @@ func TestADeskCallFoundWhileTheRingLooksIsNotEnded(t *testing.T) {
 	ch := deskChannel(st.id, 1)
 	a.exists = map[string]bool{ch: true}
 	a.meanwhile = func() { d.looked([]ari.Channel{{ID: ch}}) }
-	if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || a.hangups(ch) != 0 {
+	if n, err := round(t.Context(), d); n != 0 || err != nil || a.hangups(ch) != 0 {
 		t.Fatalf("rang %d, %v, hung up %d times", n, err, a.hangups(ch))
 	}
 }
@@ -491,7 +544,7 @@ func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
 			d.Handle(t.Context(), Event{Type: EventStasisStart, ChannelID: ch, Args: []string{"ems-desk", st.id.String()}, Found: true})
 		}
 		d.Handle(t.Context(), Event{Type: EventStasisEnd, ChannelID: ch})
-		if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || len(a.originated) != 1 {
+		if n, err := round(t.Context(), d); n != 1 || err != nil || len(a.originated) != 1 {
 			t.Fatalf("served %v: rang %d %v", served, n, err)
 		}
 	}
@@ -514,7 +567,7 @@ func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
 		}
 		round := func() {
 			t.Helper()
-			if _, err := again.RunOnce(t.Context()); err != nil {
+			if _, err := round(t.Context(), again); err != nil {
 				t.Fatal(err)
 			}
 		}

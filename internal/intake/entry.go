@@ -2,11 +2,13 @@ package intake
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strconv"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
@@ -114,27 +116,27 @@ func (m *Machine) keys(e Entry) (map[Kind]string, error) {
 	return out, nil
 }
 
-// sameNumber reports whether the case was entered with this number.
-func (s *Service) sameNumber(ctx context.Context, id uuid.UUID, phone pii.Phone) (bool, error) {
-	macs, err := s.d.Keys.PhoneLookupMACs(ctx, phone)
+// openedAs are the idempotency keys under which the entry may have opened its case,
+// today's first. Each has a keyed hash of all that the entry says, so the case
+// belongs to it from its first event on: no other entry can add an answer to it,
+// also if it has the same request ID. The hash covers the request ID, so it says
+// nothing about another case, and nobody without the key can test a guess.
+func (s *Service) openedAs(ctx context.Context, idem string, e Entry) ([]string, error) {
+	msg := netstrings("console-entry", e.RequestID.String(), e.Language, e.Danger, e.Category, e.AgeBand, e.SpecificDanger,
+		e.Ward, e.Landmark, e.LandmarkText, e.Phone.E164())
+	today, err := s.d.Keys.StepMAC(ctx, msg)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return s.d.Reader.EnteredWithPhone(ctx, id, macs)
-}
-
-// contradicts reports whether the case has an answer that the entry does not
-// give. A place in words is not compared: it is sealed, and intake cannot read
-// it back. The console does not let a coordinator change an entry that Sauti may
-// have.
-func (e Entry) contradicts(p incident.Projection) bool {
-	for _, a := range [][2]string{{p.Language, e.Language}, {p.Danger, e.Danger}, {p.Category, e.Category}, {p.AgeBand, e.AgeBand},
-		{p.SpecificDanger, e.SpecificDanger}, {p.Ward, e.Ward}, {p.Landmark, e.Landmark}} {
-		if a[0] != "" && a[0] != a[1] {
-			return true
-		}
+	macs, err := s.d.Keys.StepLookupMACs(ctx, msg) // a repeat may cross a key rotation
+	if err != nil {
+		return nil, err
 	}
-	return false
+	var keys []string
+	for _, m := range append([]crypto.MAC{today}, macs...) {
+		keys = append(keys, idem+":start:"+hex.EncodeToString(m.Sum))
+	}
+	return keys, nil
 }
 
 // Enter opens a case and gives it the entry's answers as a caller would, so it
@@ -150,26 +152,26 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if err != nil {
 		return Entered{}, err
 	}
-	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true, attended: true, entry: &e}
-	opened, err := s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: incident.ChannelConsole,
-		ProviderSessionID: e.RequestID.String(), Phone: e.Phone, IdemKey: sess.idem + ":start"})
+	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true, attended: true}
+	as, err := s.openedAs(ctx, sess.idem, e)
 	if err != nil {
 		return Entered{}, err
 	}
-	p, err := s.d.Reader.Projection(ctx, opened.IncidentID)
+	opened, err := s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: incident.ChannelConsole,
+		ProviderSessionID: e.RequestID.String(), Phone: e.Phone, IdemKey: as[0]})
 	if err != nil {
 		return Entered{}, err
 	}
 	if !opened.Created {
-		same, err := s.sameNumber(ctx, p.ID, e.Phone)
+		same, err := s.d.Reader.OpenedAs(ctx, opened.IncidentID, as)
 		if err != nil {
 			return Entered{}, err
 		}
-		if !same || e.contradicts(p) {
+		if !same {
 			return Entered{}, ErrEnteredDifferently
 		}
 	}
-	if err := record(ctx, p.ID); err != nil {
+	if err := record(ctx, opened.IncidentID); err != nil {
 		return Entered{}, err
 	}
 	// Also when the answer is not there yet: the same entry, sent twice at once,
@@ -179,7 +181,8 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 			return Entered{}, err
 		}
 	}
-	if p, err = s.catchUp(ctx, p.ID, sess); err != nil {
+	p, err := s.catchUp(ctx, opened.IncidentID, sess)
+	if err != nil {
 		return Entered{}, err
 	}
 	pr := s.d.Machine.Next(p, true)
@@ -198,11 +201,6 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	}
 	if p, err = s.d.Reader.Projection(ctx, p.ID); err != nil {
 		return Entered{}, err
-	}
-	// Another entry with this request ID may have given the last answers. Nobody
-	// gets the number of a case that says something else than they do.
-	if e.contradicts(p) {
-		return Entered{}, ErrEnteredDifferently
 	}
 	joined := p.MergedInto != nil
 	if joined {

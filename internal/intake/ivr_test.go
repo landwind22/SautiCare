@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -349,13 +350,37 @@ func TestARedReportRingsForTheRedCaseThatItJoins(t *testing.T) {
 	}
 }
 
-// refuseEscalation is a store that refuses escalations while refuse is set.
+// A store that does not answer about the ring takes no more than half of the time
+// that the caller has left, so that they can go on.
+func TestARingThatHangsLeavesTheCallerTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := newMemIncidents()
+		r := redRigWith(t, &refuseEscalation{memIncidents: mem, hang: true}, mem, 7, true)
+		v := r.callIVR(t, "call-1", "+256772123456")
+		for _, d := range redAnswers[:6] {
+			v.press(d)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		turn, err := r.svc.AnswerIVR(ctx, v.call, redAnswers[6])
+		if err != nil || !turn.PutThrough || ctx.Err() != nil {
+			t.Errorf("%+v, %v, the caller's time: %v", turn, err, ctx.Err())
+		}
+	})
+}
+
+// refuseEscalation is a store that refuses escalations while refuse is set, or
+// does not answer while hang is.
 type refuseEscalation struct {
 	*memIncidents
-	refuse bool
+	refuse, hang bool
 }
 
 func (f *refuseEscalation) Append(ctx context.Context, a incident.AppendParams) (incident.Appended, error) {
+	if f.hang && a.Type == incident.EvEscalated {
+		<-ctx.Done()
+		return incident.Appended{}, ctx.Err()
+	}
 	if f.refuse && a.Type == incident.EvEscalated {
 		return incident.Appended{}, errors.New("store down")
 	}

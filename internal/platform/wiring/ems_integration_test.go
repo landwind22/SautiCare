@@ -372,7 +372,8 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 
 // Which cases a coordinator is told of, because nobody at the 912 desk confirmed
 // in time (ADR-0073). It depends on no call: a case is on this list also if no line
-// was free for one, and if ivr-controller was stopped until it was too old for one.
+// was free for one, if one was free only just now, and if ivr-controller was stopped
+// until it was too old for one.
 func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	r := newEngineRig(t, nil)
 	told := func(retry time.Duration) map[uuid.UUID]opstore.DeskCall {
@@ -406,7 +407,7 @@ func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	}
 	r.age(t, yellow, 4*time.Minute)
 	flag(red["just called"], incident.FlagDeskCalled, "ems-desk:call:1")
-	flag(red["called"], incident.FlagDeskCalled, "ems-desk:call:2") // just now, but the first one is over
+	flag(red["called"], incident.FlagDeskCalled, "ems-desk:call:2")
 	flag(red["confirmed"], incident.FlagDeskSeen, "ems-desk:seen")
 	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, `UPDATE op.incidents SET channel = 'console' WHERE id = $1`, red["phoned in"]); err != nil {
 		t.Fatal(err)
@@ -420,7 +421,7 @@ func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: red["closed"], Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"never called": 0, "called": 2, "no number": 0, "stopped for hours": 0} // and the calls so far
+	want := map[string]int{"never called": 0, "just called": 1, "called": 2, "no number": 0, "stopped for hours": 0} // and the calls so far
 	got := told(3 * time.Minute)
 	if len(got) != len(want) {
 		t.Errorf("%d cases, want %d: %v of %v", len(got), len(want), got, red)

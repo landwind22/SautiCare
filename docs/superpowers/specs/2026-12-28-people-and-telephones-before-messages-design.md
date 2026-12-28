@@ -39,7 +39,7 @@ The owner chose A.
 | Part | Where |
 |---|---|
 | Red and silent callers | `internal/intake/ivr.go`, `internal/platform/ivr/controller.go`, `telephony/asterisk/extensions.conf` |
-| Ring after the first unconfirmed call | `internal/platform/ivr/emsdesk.go` |
+| Ring if 912 has not confirmed in time | `internal/platform/ivr/emsdesk.go` |
 | Case form | `internal/intake/entry.go`, `internal/platform/consoleapi/cases.go`, `web/console/src/components/PhonedCases.tsx`, migration 0056 |
 | Free lines | `internal/platform/ivr/lines.go` |
 

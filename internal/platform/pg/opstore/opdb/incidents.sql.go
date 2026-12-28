@@ -240,25 +240,6 @@ func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) 
 	return created, err
 }
 
-const enteredWithPhone = `-- name: EnteredWithPhone :one
-SELECT EXISTS (SELECT 1 FROM op.sessions s
-                WHERE s.incident_id = $1::uuid AND s.channel = 'console'
-                  AND s.phone_mac = ANY ($2::bytea[]))
-`
-
-type EnteredWithPhoneParams struct {
-	IncidentID pgtype.UUID
-	Macs       [][]byte
-}
-
-// Whether the case was entered on the console with this number (ADR-0073).
-func (q *Queries) EnteredWithPhone(ctx context.Context, arg EnteredWithPhoneParams) (bool, error) {
-	row := q.db.QueryRow(ctx, enteredWithPhone, arg.IncidentID, arg.Macs)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const escalationAcknowledged = `-- name: EscalationAcknowledged :many
 SELECT (c.acked_seq >= $1::bigint)::boolean AS acknowledged
   FROM op.coordinator_calls c WHERE c.incident_id = $2::uuid
@@ -1022,7 +1003,7 @@ func (q *Queries) OpenIncident(ctx context.Context, arg OpenIncidentParams) (Ope
 const openReportsForCaller = `-- name: OpenReportsForCaller :many
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
        (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
-FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL) AS own, max(x.started_at) AS last
+FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL AND x.channel <> 'console') AS own, max(x.started_at) AS last
         FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
        WHERE x.phone_mac = ANY ($1::bytea[])
        GROUP BY 1) mine
@@ -1046,7 +1027,8 @@ type OpenReportsForCallerRow struct {
 // (ReportWaits), so whoever asks looks at each: one never stands for the others.
 // Dispatch begins before the last question, so a report can wait for a helper and
 // still be unfinished. It is finished for this caller too if theirs was merged
-// into it: they cannot go on with it (FindResumable), whatever its own caller does.
+// into it, or if 912 phoned it in with their number: they cannot go on with it
+// (FindResumable), whatever its own caller does.
 func (q *Queries) OpenReportsForCaller(ctx context.Context, macs [][]byte) ([]OpenReportsForCallerRow, error) {
 	rows, err := q.db.Query(ctx, openReportsForCaller, macs)
 	if err != nil {
@@ -1065,6 +1047,25 @@ func (q *Queries) OpenReportsForCaller(ctx context.Context, macs [][]byte) ([]Op
 		return nil, err
 	}
 	return items, nil
+}
+
+const openedAs = `-- name: OpenedAs :one
+SELECT EXISTS (SELECT 1 FROM op.incident_events e
+                WHERE e.incident_id = $1::uuid AND e.seq = 1
+                  AND e.idem_key = ANY ($2::text[]))
+`
+
+type OpenedAsParams struct {
+	IncidentID pgtype.UUID
+	IdemKeys   []string
+}
+
+// Whether the case was opened under one of these idempotency keys (ADR-0073).
+func (q *Queries) OpenedAs(ctx context.Context, arg OpenedAsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, openedAs, arg.IncidentID, arg.IdemKeys)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const registerResponder = `-- name: RegisterResponder :exec
@@ -1463,7 +1464,7 @@ func (q *Queries) UnacknowledgedEscalation(ctx context.Context, id pgtype.UUID) 
 
 const unfinishedReports = `-- name: UnfinishedReports :many
 SELECT DISTINCT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
-WHERE s.phone_mac = ANY ($1::bytea[])
+WHERE s.phone_mac = ANY ($1::bytea[]) AND s.channel <> 'console'
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
   AND i.updated_at >= clock_timestamp() - $2::int * interval '1 second'
 `
@@ -1476,7 +1477,8 @@ type UnfinishedReportsParams struct {
 // The unfinished reports of these numbers with something new in the window, from
 // the caller or from Sauti. Every caller waits for this query, and most have no
 // such report. So it leaves out op.incident_events (LastHeard): PostgreSQL plans
-// each month of it, and that takes longer every month.
+// each month of it, and that takes longer every month. A case that 912 phoned in
+// is not the caller's to go on with, even if 912 gave their number (ADR-0073).
 func (q *Queries) UnfinishedReports(ctx context.Context, arg UnfinishedReportsParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, unfinishedReports, arg.Macs, arg.WindowSeconds)
 	if err != nil {
@@ -1504,17 +1506,20 @@ WHERE i.state NOT IN ('closed', 'merged')
                    WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
   AND EXISTS (SELECT FROM op.incidents r
                WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
-                 AND r.severity = 'red' AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
+                 AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
                  AND (r.channel <> 'console'
-                      OR r.last_screen < 8 AND r.created_at < clock_timestamp() - $1::int * interval '1 second'))
+                      OR r.last_screen < 8 AND r.created_at < clock_timestamp() - $1::int * interval '1 second')
+                 AND EXISTS (SELECT FROM op.incident_events c
+                              WHERE c.incident_id = r.id AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red'))
 ORDER BY i.created_at
 LIMIT 500
 `
 
 // Open cases with a red report of the last day whose place is known, and about
 // which the coordinator line has never been rung as red_report (ADR-0073). The
-// report may be one that has joined the case. One that a coordinator entered
-// counts only if it was left unfinished.
+// report may be one that has joined the case. What counts is how each report was
+// classified itself: joining raises the severity of the case. One that a
+// coordinator entered counts only if it was left unfinished.
 func (q *Queries) UntoldRed(ctx context.Context, idleSeconds int32) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, untoldRed, idleSeconds)
 	if err != nil {

@@ -152,7 +152,7 @@ sequenceDiagram
 | Feed | `internal/platform/emsfeed` | reads the event log and fills the messages |
 | Process | `cmd/ems-link` | `demo`, `sandbox`, `desk` and `serve`, on this computer only |
 | Console | `GetEMSLink` in `internal/platform/consoleapi`, `web/console/src/components/EmsView.tsx` | shows 912's answers and unconfirmed calls, and what it cannot know |
-| Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, then a coordinator if nobody confirms the first call. Off by default |
+| Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, and a coordinator if nobody there confirms in about 3 minutes. Off by default |
 | Cases that 912 phones in | `internal/intake/entry.go`, `internal/platform/consoleapi/cases.go`, `web/console/src/components/PhonedCases.tsx` | takes a coordinator's answers through the same intake as a caller's. Off by default |
 | Option C | `internal/responder/community.go`, in `sautictl` | moves community users with their consent |
 

@@ -17,6 +17,7 @@ type idleReader struct {
 	window time.Duration
 	untold []uuid.UUID // cases that owe the ring about a red report
 	broke  error       // the list of untold cases cannot be read
+	fail   error       // the list of idle ones cannot be read
 }
 
 func (r *idleReader) ListUntoldRed(context.Context, time.Duration) ([]uuid.UUID, error) {
@@ -25,7 +26,7 @@ func (r *idleReader) ListUntoldRed(context.Context, time.Duration) ([]uuid.UUID,
 
 func (r *idleReader) ListIdle(_ context.Context, idleFor time.Duration) ([]Idle, error) {
 	r.window = idleFor
-	return r.idle, nil
+	return r.idle, r.fail
 }
 
 // appendLog records batches; fail refuses every batch, as a store whose
@@ -197,8 +198,11 @@ type catchUps struct {
 	rung       int   // how often it was asked
 }
 
-func (c *catchUps) TellOfRed(context.Context, IdleReader, time.Duration) error {
+func (c *catchUps) TellOfRed(_ context.Context, r IdleReader, _ time.Duration) error {
 	c.rung++
+	if r, ok := r.(*idleReader); ok {
+		r.idle = nil // what was rung about has news, and is idle no longer
+	}
 	return c.ring
 }
 
@@ -208,13 +212,18 @@ func (c *catchUps) CatchUp(_ context.Context, id uuid.UUID) (bool, error) {
 }
 
 // ADR-0073: the ring about a red report and the abandoned reports do not wait for
-// each other, and a failure of the ring is reported.
+// each other, neither hides an incident from the other, and a failure of either is
+// reported.
 func TestSweeperRingsAboutRedReportsBesideTheAbandonedOnes(t *testing.T) {
 	id := uuid.NewV7()
 	r := &idleReader{idle: []Idle{{ID: id, Danger: "no", Category: "trauma", Dispatched: true}}}
 	log, c := &appendLog{}, &catchUps{ring: errors.New("store down")}
 	if n, err := NewSweeper(r, log, c, time.Minute).RunOnce(t.Context()); n != 1 || !errors.Is(err, c.ring) || c.rung != 1 || len(c.asked) != 0 {
 		t.Errorf("flagged %d, %v, rung %d times, catch-ups %v", n, err, c.rung, c.asked)
+	}
+	r.fail, c.ring = errors.New("no list"), nil
+	if n, err := NewSweeper(r, log, c, time.Minute).RunOnce(t.Context()); n != 0 || !errors.Is(err, r.fail) || c.rung != 2 {
+		t.Errorf("without the list: flagged %d, %v, rung %d times", n, err, c.rung)
 	}
 }
 

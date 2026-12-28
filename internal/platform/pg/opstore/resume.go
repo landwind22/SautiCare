@@ -159,13 +159,9 @@ func (s *Store) ListUntoldRed(ctx context.Context, idleFor time.Duration) ([]uui
 	return out, nil
 }
 
-// EnteredWithPhone implements intake.Reader.
-func (s *Store) EnteredWithPhone(ctx context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error) {
-	sums := make([][]byte, len(macs))
-	for i, m := range macs {
-		sums[i] = m.Sum
-	}
-	same, err := s.q.EnteredWithPhone(ctx, opdb.EnteredWithPhoneParams{IncidentID: pgID(id), Macs: sums})
+// OpenedAs implements intake.Reader.
+func (s *Store) OpenedAs(ctx context.Context, id uuid.UUID, idemKeys []string) (bool, error) {
+	same, err := s.q.OpenedAs(ctx, opdb.OpenedAsParams{IncidentID: pgID(id), IdemKeys: idemKeys})
 	return same, mapErr(err)
 }
 

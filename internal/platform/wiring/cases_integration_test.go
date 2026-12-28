@@ -57,15 +57,39 @@ func TestACaseThat912PhonesIn(t *testing.T) {
 		return e != nil && e.PhonedInAt != nil && time.Since(*e.PhonedInAt) < time.Minute && e.DeskCalls == 0
 	})
 
-	// The event log and the outbox to the ledger both name the member of staff, once.
-	// With another number to call back it is another case, and is not taken for this one.
-	changed := e
+	// With anything else on the form it is another case, and is not taken for this
+	// one, nor are its author's words.
+	bySomebodyElse := func(ctx context.Context, id uuid.UUID) error {
+		return r.console.ConsoleRecordPhonedIn(ctx, id, uuid.NewV7())
+	}
+	changed, moved := e, e
 	if changed.Phone, err = pii.ParsePhone("0772999888"); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := in.Service.Enter(r.ctx, changed, record); !errors.Is(err, intake.ErrEnteredDifferently) {
-		t.Errorf("the same request with another number: %+v, %v", again, err)
+	moved.Landmark = "w01_clinic"
+	for _, another := range []intake.Entry{changed, moved} {
+		if again, err := in.Service.Enter(r.ctx, another, bySomebodyElse); !errors.Is(err, intake.ErrEnteredDifferently) {
+			t.Errorf("the same request with something else on the form: %+v, %v", again, err)
+		}
 	}
+	// The person whose number 912 gave calls Sauti, and does not go on with this case.
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, `UPDATE op.incidents SET last_screen = 7 WHERE id = $1`, got.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	macs, err := crypto.Identifiers{Env: crypto.NewEnvelope(o.Keys, o.Rand)}.PhoneLookupMACs(r.ctx, number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := r.intake.FindResumable(r.ctx, macs, time.Hour); ok || err != nil {
+		t.Errorf("the caller goes on with %s, %v", id, err)
+	}
+	if l, err := r.ivr.OpenReportsForCaller(r.ctx, macs); err != nil || len(l) != 1 || l[0].IncidentID != got.IncidentID || !l[0].Finished {
+		t.Errorf("their open reports are %+v, %v: the case is to count as finished for them", l, err)
+	}
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, `UPDATE op.incidents SET last_screen = 8 WHERE id = $1`, got.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	// The event log and the outbox to the ledger both name the member of staff, once.
 	owner := r.c.Owner(t, pg.StoreOperational)
 	var events, audited int
 	if err := owner.QueryRow(r.ctx, `SELECT
@@ -184,6 +208,17 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 	}
 	if pr, err := in.Service.Unanswered(r.ctx, "ch-joins"); err != nil || !pr.End || pr.Reference != p.Reference.Spoken() {
 		t.Errorf("the caller hears %+v, %v, want the reference %s", pr, err, p.Reference)
+	}
+
+	// A red case that a coordinator entered joins a caller's yellow report, and makes
+	// it red. The coordinator knows of it.
+	yellow := r.voice(t, quiet.Service, "ch-yellow", "0772999777", "1", "2", "2", "3", "2", "2", "1", "1")
+	raised := entered("w02", "w02_market")
+	if p, err := r.intake.Projection(r.ctx, yellow); err != nil || raised != yellow || p.Severity != incident.SevRed {
+		t.Fatalf("the entry did not make the caller's report red: %+v, %v", p, err)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("a case that only the coordinator's own entry made red is listed: %v", ids)
 	}
 
 	// A report of its own is listed for a day.

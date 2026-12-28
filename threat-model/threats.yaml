@@ -885,8 +885,8 @@ threats:
       - Who entered a case is in the incident's log before the coordinator gets the reference, and the outbox takes it to the audit ledger
       - The signed rules classify the case; nobody at the form can choose or lower the severity
       - The number is sealed at once and never returned, and neither it nor a place in words is logged
-      - A repeated request gives the same case, and one with other answers or another number is refused, also if both arrive at once
-      - A case never takes over an open report by its number, because 912 may give a number that has reported already
+      - A repeated request gives the same case, and one with anything else on the form is refused before its author is recorded, also if both arrive at once
+      - A case never takes over an open report by its number, because 912 may give a number that has reported already, and a caller never goes on with such a case
       - The coordinator's phone shows Sauti's number and the reference, never the caller's number
       - A red caller whom nobody answers gets the reference and the first-aid line, and the escalation rings until a person takes it
       - Without the flag, console-api never holds the login of op_intake
@@ -900,7 +900,8 @@ threats:
       - internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded
       - internal/intake/entry_test.go::TestAnEntryIsNotChangedByItsRepeat
       - internal/intake/entry_test.go::TestTwoEntriesOfOneRequestAtOnce
-      - internal/intake/entry_test.go::TestNoCaseMixesTheAnswersOfTwoEntries
+      - internal/intake/entry_test.go::TestNoCaseMixesTwoEntries
+      - internal/intake/entry_test.go::TestACallerDoesNotGoOnWithACaseThat912PhonedIn
       - internal/intake/entry_test.go::TestACaseAlreadyOpenIsJoinedAndNotTakenOver
       - internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage
       - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWhateverAsteriskRefuses
