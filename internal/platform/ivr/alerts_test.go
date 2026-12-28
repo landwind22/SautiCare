@@ -479,7 +479,7 @@ func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
 		if len(a.plays) != 3 || !slices.Equal(a.plays[2], a.plays[1]) {
 			t.Fatalf("heard %v", a.plays)
 		}
-		begin(t, c, a, ch)
+		// Asterisk's word that the menu began was lost each time.
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
 		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
 			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)

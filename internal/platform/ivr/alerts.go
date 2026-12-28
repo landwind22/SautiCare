@@ -365,7 +365,7 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	}
 	if st.replays == 0 {
 		st.replays++
-		st.current = "" // it has ended, or its end was never reported
+		st.current, st.changing = "", false // its end was never reported, or it has ended: no key from before it still waits
 		a.menu(ch, st, st.reasons)
 		return
 	}
