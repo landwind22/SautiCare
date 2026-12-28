@@ -144,6 +144,7 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	mixed := queued(t, now.Add(48*time.Hour), now) // an ID of now does not make it young
 	odd(GapTimes, mixed, true, &mixed)
 	odd(GapTimes, queued(t, now.Add(2*time.Hour), now), true, nil)
+	odd(GapTimes, queued(t, now.Add(24*time.Hour+time.Minute), now.Add(24*time.Hour-time.Minute)), true, nil)
 	odd(GapUnread, OutboxRow{ID: queued(t, at).ID, Payload: []byte(`{}`)}, true, nil)
 	gone := queued(t, at)
 	odd(GapNotQueued, gone, false, &gone)
@@ -176,8 +177,8 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
 		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1516 || c.Entries != 1511 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1516 and 1511", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1517 || c.Entries != 1511 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1517 and 1511", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
 	for _, g := range found {

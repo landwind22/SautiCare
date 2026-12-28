@@ -190,8 +190,8 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	}
 }
 
-// An entry fits its record if its ID was made up to an hour later, to the
-// millisecond. It fits none if it does not say which: its own ID is no proof.
+// An entry fits its record if its ID was made up to an hour before or after it, to
+// the millisecond, whatever the ID's version. It fits none if it does not say which: its own ID is no proof.
 func TestAnEntryFitsTheRecordThatItNames(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx, owner := pgtest.Context(t), r.c.Owner(t, pg.StoreOperational)
@@ -200,6 +200,7 @@ func TestAnEntryFitsTheRecordThatItNames(t *testing.T) {
 		want                  []string
 	}{
 		{"an hour later", "op.id_from(r.recorded_at + interval '1 hour')", "", nil},
+		{"an hour earlier", "overlay(op.id_from(r.recorded_at - interval '1 hour')::text PLACING '0' FROM 15 FOR 1)::uuid", "", nil}, // of no version
 		{"no event ID", "r.id", "event_id", []string{audit.GapChanged}},
 	} {
 		if _, err := pgtest.Rewrite(ctx, owner, `WITH r AS (
@@ -294,7 +295,7 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	rewrite(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID)
 	correct := func(row string) error {
 		return pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
-			_, err := tx.Exec(ctx, strings.ReplaceAll(string(m[1]), "<outbox_id>", row))
+			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<record_id>", o.EventID.String()).Replace(string(m[1])))
 			return err
 		})
 	}
@@ -312,18 +313,12 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err := owner.QueryRow(ctx, "SELECT $1::jsonb ->> 'payload_sha256'", good).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
-	// A row that a faulty producer gave the hash of another record that has no entry
-	// becomes that record's entry, which is true, and the check names its own.
+	// A faulty producer gave the row the hash of another record that has no entry.
 	rewrite(broken, row, `{}`)
 	rewrite("UPDATE op.outbox SET payload = (SELECT jsonb_build_object('payload_sha256', op.payload_sum(payload_salt, payload)) FROM op.incident_events WHERE idem_key = 'by-hand') WHERE id = $1", row)
-	if err := correct(row); err != nil {
-		t.Errorf("the hash of a record without an entry: %v", err)
+	if err := correct(row); pgCode(err) != "P0001" {
+		t.Errorf("the hash of another record without an entry: %v, want a refusal", err)
 	}
-	gaps, err := storeAs(t, c, "op_readonly").AuditGaps(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Minute))
-	if err != nil || len(gaps) != 1 || gaps[0].Problem != audit.GapNoEntry || gaps[0].ID != o.EventID {
-		t.Errorf("gaps %v, %v; want the record %s without its entry", gaps, err, o.EventID)
-	}
-	// Whatever else the row says, its hash names the record.
 	upper := strings.ToUpper(o.EventID.String()) // the relay accepts it so
 	rewrite(broken, second, strings.ReplaceAll(good, o.EventID.String(), upper))
 	rewrite(broken, row, `{"payload_sha256":"`+sum+`"}`)
@@ -332,11 +327,11 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	}
 	rewrite(broken, second, others)
 	rewrite(broken, row, `{"payload_sha256":"`+sum+`","event_id":"`+other.EventID.String()+`","occurred_at":"never","more":"x"}`)
-	if err := correct(o.EventID.String()); pgCode(err) != "P0001" {
-		t.Errorf("no such row: %v, want a refusal", err)
+	if err := correct(uuid.NewV7().String()); err != nil {
+		t.Errorf("a database without the row, which the migration meets too: %v", err)
 	}
 	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
-		t.Errorf("after a refusal: %v, want SA403", err)
+		t.Errorf("after these: %v, want SA403", err)
 	}
 	if err := correct(row); err != nil {
 		t.Fatalf("the script: %v", err)

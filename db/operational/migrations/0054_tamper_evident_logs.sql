@@ -85,11 +85,12 @@ CREATE FUNCTION op.audit_start() RETURNS timestamptz
 LANGUAGE sql IMMUTABLE
 AS $$ SELECT '2026-01-01 00:00:00+00'::timestamptz $$;
 
---    The smallest version 7 UUID of a moment.
+--    The smallest UUID of a moment, whatever its version: it ends a span and begins
+--    the next one, and no ID is between them.
 CREATE FUNCTION op.id_from(p_at timestamptz) RETURNS uuid
 LANGUAGE sql IMMUTABLE
 SET search_path = op, pg_temp
-AS $$ SELECT (lpad(to_hex(greatest(floor(extract(epoch FROM p_at) * 1000), 0)::bigint), 12, '0') || '70008000000000000000')::uuid $$;
+AS $$ SELECT (lpad(to_hex(greatest(floor(extract(epoch FROM p_at) * 1000), 0)::bigint), 12, '0') || repeat('0', 20))::uuid $$;
 
 CREATE FUNCTION op.payload_sum(p_salt bytea, p_payload jsonb) RETURNS text
 LANGUAGE sql STABLE

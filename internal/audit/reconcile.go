@@ -116,7 +116,7 @@ func VerifyCoverage(ctx context.Context, r Records, l Entries, before time.Time,
 }
 
 // queued looks for each queued entry in the ledger. The records were compared from
-// began on, and latest is the last time that an entry's ID may have.
+// began on, and latest is the last time that an entry may have.
 func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, before, latest time.Time) error {
 	var after *uuid.UUID
 	for {
@@ -140,7 +140,7 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, befo
 		for _, row := range page {
 			at := made(row.ID)
 			req, err := ParseOutboxPayload(row)
-			agree := !at.After(latest) && at.Sub(req.OccurredAt).Abs() <= entryDelay
+			agree := !at.After(latest) && !req.OccurredAt.After(latest) && at.Sub(req.OccurredAt).Abs() <= entryDelay
 			young := !at.Before(before) && !at.After(latest) && !req.OccurredAt.Before(before)
 			if err == nil && young && agree {
 				continue // perhaps still on its way
