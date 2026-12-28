@@ -468,6 +468,24 @@ func TestVoiceDeclineReasonsFollowTheConfiguredList(t *testing.T) {
 	}
 }
 
+// A menu that Asterisk refused was not heard, so no key can mean one of its reasons.
+func TestRefusedReasonsTakeNoKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.failPlay = true
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		after(c.c.NoInput + time.Second)
+		if a.requests != 3 { // the alert, and the reasons twice
+			t.Fatalf("%d requests to Asterisk, want 3", a.requests)
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if len(st.declined) != 0 || st.accepted != 0 {
+			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
+		}
+	})
+}
+
 // Silence at the reasons says the reasons again, not the alert: a key then still
 // means a reason.
 func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {

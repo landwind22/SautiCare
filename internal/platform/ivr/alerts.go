@@ -365,8 +365,10 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	}
 	if st.replays == 0 {
 		st.replays++
-		st.current, st.changing = "", false // its end was never reported, or it has ended: no key from before it still waits
-		a.menu(ch, st, st.reasons)
+		st.current = "" // it has ended, or its end was never reported
+		if a.menu(ch, st, st.reasons) {
+			st.changing = false // no key from before the silence still waits
+		}
 		return
 	}
 	a.c.Log.Warn("alert call closed after no input", "alert", st.alert.AlertID)
@@ -454,19 +456,19 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 func (a *AlertCalls) menuAgain(ch string, st *alertCall) { a.menu(ch, st, false) }
 
 // menu plays the alert, or the reasons for a decline. If Asterisk did not stop the
-// menu before (cut), that one plays on, and its keys keep their meaning.
-func (a *AlertCalls) menu(ch string, st *alertCall, reasons bool) {
+// menu before (cut), that one plays on, and its keys keep their meaning. It reports
+// whether Asterisk took the menu.
+func (a *AlertCalls) menu(ch string, st *alertCall, reasons bool) bool {
 	if st.current != "" {
 		a.arm(ch, st, a.c.PromptMax+a.c.NoInput)
-		return
+		return false
 	}
 	st.changing = st.changing || st.reasons != reasons
 	st.reasons = reasons
 	if reasons {
-		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
-		return
+		return a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
 	}
-	a.play(ch, st, a.alertSounds(st.alert))
+	return a.play(ch, st, a.alertSounds(st.alert))
 }
 
 // finish plays the result and hangs up once it has been heard
@@ -553,16 +555,17 @@ func (a *AlertCalls) say(ch string, st *alertCall, sounds []string) (string, err
 // play plays a menu. One that cannot start sends no end event to arm the
 // no-input time, so it is armed here: the menu is tried again, then the call
 // closes, and an answered line is never left open.
-func (a *AlertCalls) play(ch string, st *alertCall, sounds []string) {
+func (a *AlertCalls) play(ch string, st *alertCall, sounds []string) bool {
 	if _, err := a.say(ch, st, sounds); err != nil {
 		a.c.Log.Error("alert call prompt not played", "alert", st.alert.AlertID, "err", err)
 		a.arm(ch, st, a.c.NoInput)
-		return
+		return false
 	}
 	// A fallback longer than any recording, in case the prompt's end event
 	// is lost (the stream reconnecting); its start and each next recording
 	// re-arm it, and its end replaces it with the no-input time.
 	a.arm(ch, st, a.c.PromptMax+a.c.NoInput)
+	return true
 }
 
 func (a *AlertCalls) sound(name string) string { return "sauti/" + a.c.Language + "/" + name }
