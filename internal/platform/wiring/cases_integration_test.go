@@ -393,6 +393,17 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 			t.Errorf("%s may record it: %v", role, err)
 		}
 	}
+	// Nor can anybody write the flag into a caller's report, where it would keep
+	// Sauti from ringing 912 and its own coordinator.
+	flag := incident.AppendParams{IncidentID: red, Type: incident.EvFlagged, Payload: []byte(`{"flag": "ems_phoned_in"}`), IdemKey: "phoned"}
+	for role, by := range map[string]incident.AppendParams{"op_intake": {ActorKind: incident.ActorSystem}, "op_ivr": {ActorKind: incident.ActorCaller},
+		"op_console": {ActorKind: incident.ActorStaff, StaffID: new(uuid.NewV7())}} {
+		a := flag
+		a.ActorKind, a.StaffID = by.ActorKind, by.StaffID
+		if _, err := r.as(t, role).Append(r.ctx, a); err == nil {
+			t.Errorf("%s says that 912 phoned in a caller's report", role)
+		}
+	}
 
 	// They may open a case on any channel. One from the console takes nothing
 	// of substance until a member of staff stands behind it, with the flag on or off.

@@ -37,7 +37,9 @@ GRANT EXECUTE ON FUNCTION op.record_phoned_in(uuid, uuid) TO op_console;
 --    without one it never has an answer, a severity or a place, and is never
 --    dispatched. It can be rung about, flagged and closed, as the sweeper does with
 --    any report that stops. All of it holds with the flag off too. The write path
---    keeps staff events to the console's login (op.append_event_core).
+--    keeps staff events to the console's login (op.append_event_core), which has only
+--    the function above for this one. So no caller's report can have the flag, which
+--    keeps Sauti from ringing 912.
 CREATE FUNCTION op.phoned_in_by_staff_first() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
