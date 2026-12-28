@@ -23,9 +23,10 @@ import (
 // deskARI is an exchange that also knows calls by the IDs that Sauti gave them.
 type deskARI struct {
 	alertARI
-	named  []string
-	exists map[string]bool
-	silent error // the exchange does not say
+	named     []string
+	exists    map[string]bool
+	meanwhile func() // runs while the exchange is asked
+	silent    error  // the exchange does not say
 }
 
 func (a *deskARI) OriginateAs(ctx context.Context, ch, endpoint, callerID string, args []string, ring time.Duration) error {
@@ -35,6 +36,9 @@ func (a *deskARI) OriginateAs(ctx context.Context, ch, endpoint, callerID string
 }
 
 func (a *deskARI) ChannelExists(_ context.Context, ch string) (bool, error) {
+	if a.meanwhile != nil {
+		a.meanwhile()
+	}
 	return a.exists[ch], a.silent
 }
 
@@ -77,9 +81,9 @@ func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, 
 	return append(slices.Clone(s.others), due...), nil
 }
 
-func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
-	if s.broke != nil {
-		return false, s.broke
+func (s *deskStore) FlagIncident(ctx context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
+	if err := cmp.Or(s.broke, ctx.Err()); err != nil {
+		return false, err
 	}
 	if s.over {
 		return false, incident.ErrIllegalTransition
@@ -422,6 +426,19 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 		a.exists[ch] = false
 		round("after it", 1, 1)
 	})
+}
+
+// While the ring asks the exchange about the earlier call, a look for calls finds
+// that call and records it.
+func TestADeskCallFoundWhileTheRingLooksIsNotEnded(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
+	ch := deskChannel(st.id, 1)
+	a.exists = map[string]bool{ch: true}
+	a.meanwhile = func() { d.looked([]ari.Channel{{ID: ch}}) }
+	if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || a.hangups(ch) != 0 {
+		t.Fatalf("rang %d, %v, hung up %d times", n, err, a.hangups(ch))
+	}
 }
 
 // A found call that is over at once, or before it is served, does not hold up

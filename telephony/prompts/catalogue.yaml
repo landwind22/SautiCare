@@ -65,8 +65,15 @@ sounds:
     - sauti/en/danger-no
     - sauti/en/danger-unknown
     - sauti/en/danger-yes
-    - sauti/en/decline-reasons-transporter
-    - sauti/en/decline-reasons-vht
+    - sauti/en/decline-reason-bike_or_fuel
+    - sauti/en/decline-reason-carrying_passenger
+    - sauti/en/decline-reason-kit_not_ready
+    - sauti/en/decline-reason-other
+    - sauti/en/decline-reason-too_far
+    - sauti/en/decline-reason-unsafe
+    - sauti/en/decline-reason-unwell
+    - sauti/en/decline-reason-with_another_patient
+    - sauti/en/decline-why
     - sauti/en/ems-desk-confirmed
     - sauti/en/ems-desk-intro
     - sauti/en/ems-desk-options
@@ -202,8 +209,15 @@ sounds:
     - sauti/lg/danger-no
     - sauti/lg/danger-unknown
     - sauti/lg/danger-yes
-    - sauti/lg/decline-reasons-transporter
-    - sauti/lg/decline-reasons-vht
+    - sauti/lg/decline-reason-bike_or_fuel
+    - sauti/lg/decline-reason-carrying_passenger
+    - sauti/lg/decline-reason-kit_not_ready
+    - sauti/lg/decline-reason-other
+    - sauti/lg/decline-reason-too_far
+    - sauti/lg/decline-reason-unsafe
+    - sauti/lg/decline-reason-unwell
+    - sauti/lg/decline-reason-with_another_patient
+    - sauti/lg/decline-why
     - sauti/lg/ems-desk-confirmed
     - sauti/lg/ems-desk-intro
     - sauti/lg/ems-desk-options

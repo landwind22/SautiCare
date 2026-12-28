@@ -1,8 +1,10 @@
 package ivr
 
 import (
+	"slices"
 	"strconv"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/location"
@@ -53,6 +55,25 @@ func Sounds(pr intake.Prompt) []string {
 		out = append(out, b+"press-"+strconv.Itoa(o.Digit), b+string(pr.Kind)+"-"+o.Value)
 	}
 	return out
+}
+
+// Recordings lists every recording that Sauti can play, sorted: for the screens of
+// Tool 1 with the wards in force (prompts) and for the other calls of b. The
+// catalogue lists the same.
+func Recordings(prompts []intake.Prompt, b config.Bundle) []string {
+	all := slices.Concat(Fallback(), AlertSounds(b.Tool1, b.Responder), OutboundSounds(b.Responder), BridgeSounds(b.Responder.Languages))
+	for _, pr := range prompts {
+		all = append(all, Sounds(pr)...)
+	}
+	for _, s := range offerSound {
+		all = append(all, s)
+	}
+	for d := range 10 {
+		all = append(all, "sauti/digits/"+strconv.Itoa(d))
+	}
+	all = slices.DeleteFunc(all, func(s string) bool { return s == GroupPause }) // Asterisk's own
+	slices.Sort(all)
+	return slices.Compact(all)
 }
 
 // GroupPause is one second of silence between the groups of a spoken number

@@ -236,6 +236,7 @@ func (d *DeskCalls) over(ctx context.Context, x opstore.DeskCall) bool {
 	switch {
 	case err != nil:
 		d.c.Log.Error("the exchange did not say whether a desk call is over", "incident", x.IncidentID, "err", err)
+	case live && d.serves(ch): // found while the exchange answered
 	case live:
 		d.c.Log.Warn("ending a desk call that is past its time", "incident", x.IncidentID)
 		if err := hangupFresh(ctx, d.c.ARI, ch); err != nil {
