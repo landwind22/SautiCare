@@ -87,7 +87,7 @@ DPO immediately if personal data is suspected; platform lead for every occurrenc
 
 ## Verification
 
-`sauti_outbox_halted` is 0, `sauti_outbox_lag_seconds` falls, and `sautictl verify-ledger` passes. Five minutes after the relay has delivered the row, `sautictl verify-coverage` reports `coverage OK`: the entry agrees with its record. The time after `records before` in its output must be later than the record's, or the check has left the record out.
+`sauti_outbox_halted` is 0, `sauti_outbox_lag_seconds` falls, and `sautictl verify-ledger` passes. Five minutes after the relay has delivered the row, `sautictl verify-coverage --all` reports `coverage OK`, or only gaps that were investigated and documented before. None of its lines has the ID of this row or of its record: the entry agrees with its record, and the ledger with the entry. The time after `records before` in its output must be later than the record's, or the check has left the record out.
 
 ## References
 
