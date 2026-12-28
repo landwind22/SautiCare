@@ -87,7 +87,7 @@ func queued(t *testing.T, at time.Time, enteredAt ...time.Time) OutboxRow {
 	id, inc := uuid.NewV7(), uuid.NewV7()
 	made := binary.BigEndian.AppendUint64(nil, uint64(append(enteredAt, at)[0].UnixMilli())<<16) //nolint:gosec // G115: a time of today
 	copy(id[:6], made)
-	p := map[string]any{"entry_id": id.String(), "event_id": uuid.NewV7().String(), "occurred_at": at.UTC().Format(time.RFC3339Nano),
+	p := map[string]any{"entry_id": id.String(), "event_id": uuid.NewV7().String(), "occurred_at": at.UTC().Format("2006-01-02T15:04:05.999999-07:00"),
 		"event_type": "screen.answered", "incident_id": inc.String(), "staff_id": nil, "logic_version": nil, "payload_sha256": fmt.Sprintf("%064x", 7)}
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -157,7 +157,7 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	odd(GapUnread, OutboxRow{Payload: []byte(`{}`)}, true, nil)                        // the smallest ID there is
 	r.queue = append(r.queue, queued(t, now), queued(t, now.Add(23*time.Hour)))        // the relay may still be on its way
 	for field, value := range map[string]any{"event_type": "other", "incident_id": nil, "staff_id": uuid.NewV7().String(),
-		"logic_version": "x+sha256:000000000000", "payload_sha256": fmt.Sprintf("%064x", 8), "occurred_at": at.Add(-time.Minute).UTC().Format(time.RFC3339Nano)} {
+		"logic_version": "x+sha256:000000000000", "payload_sha256": fmt.Sprintf("%064x", 8), "occurred_at": at.Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.999999-07:00")} {
 		row := queued(t, at)
 		if field == "event_type" {
 			row = queued(t, now) // also if somebody makes it look young

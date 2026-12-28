@@ -27,10 +27,13 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON op.outbox
 
 --    A partition gets the row trigger from its parent, but not the one against
 --    TRUNCATE. The relay's leader runs this function, so a partition that
---    somebody made by hand gets it too. As in 0001 in all else.
+--    somebody made by hand gets it too. It gives way after half a second if the
+--    log is being read (verify-coverage takes minutes): every report waits behind
+--    a request for the lock. As in 0001 in all else.
 CREATE OR REPLACE FUNCTION op.ensure_event_partitions(p_months_ahead int) RETURNS int
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = op, pg_temp
+SET lock_timeout = '500ms'
 AS $$
 DECLARE
     v_month   date := date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date;

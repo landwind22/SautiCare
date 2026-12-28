@@ -97,6 +97,7 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | Phone-like string in an event payload | `internal/platform/pg/relay_integration_test.go::TestAuditEntryNeverCarriesPayloadContent` |
 | Audit store down for minutes | `internal/audit/relay_test.go::TestRelayCatchesUpAfterLedgerOutage` |
 | Missing monthly partition | `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported` |
+| A new partition that waits for a long read of the event log holds up no report | `internal/platform/pg/opstore/audit_integration_test.go::TestAReportDoesNotWaitForAPartition` |
 
 ## Review focus (M2 plan, Part A)
 

@@ -3,6 +3,8 @@
 package opstore_test
 
 import (
+	"context"
+	"encoding/json/v2"
 	"os"
 	"regexp"
 	"slices"
@@ -426,14 +428,7 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 // The runbook moves events out of the DEFAULT partition. The script is run as it
 // is written there.
 func TestTheRunbookMovesStrayEvents(t *testing.T) {
-	doc, err := os.ReadFile("../../../../docs/runbooks/event-partition-maintenance.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile("(?s)```sql\n(   BEGIN;.*?COMMIT;)\n").FindSubmatch(doc)
-	if m == nil {
-		t.Fatal("the runbook has no script")
-	}
+	script := partitionScript(t)
 	c := pgtest.Cluster(t)
 	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
 	var part string
@@ -451,7 +446,7 @@ func TestTheRunbookMovesStrayEvents(t *testing.T) {
 	if n, err := ro.DefaultPartitionRows(ctx); err != nil || n != 1 {
 		t.Fatalf("%d stray rows, %v; want 1", n, err)
 	}
-	if _, err := owner.Exec(ctx, string(m[1])); err != nil {
+	if _, err := owner.Exec(ctx, script); err != nil {
 		t.Fatalf("the script: %v", err)
 	}
 	if n, err := ro.DefaultPartitionRows(ctx); err != nil || n != 0 {
@@ -467,6 +462,119 @@ func TestTheRunbookMovesStrayEvents(t *testing.T) {
 	for _, sql := range []string{"DELETE FROM op.incident_events", "TRUNCATE op.incident_events_default", "TRUNCATE " + part} {
 		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
 			t.Errorf("after the script: %s: %v, want SA403", sql, err)
+		}
+	}
+}
+
+func partitionScript(t *testing.T) string {
+	t.Helper()
+	doc, err := os.ReadFile("../../../../docs/runbooks/event-partition-maintenance.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)```sql\n(   BEGIN;.*?COMMIT;)\n").FindSubmatch(doc)
+	if m == nil {
+		t.Fatal("the runbook has no script")
+	}
+	return string(m[1])
+}
+
+// A new partition needs the event log for itself, and a check at night reads the
+// log for minutes. The partition can wait for tomorrow. A report cannot, and it
+// queues behind whoever waits for the lock.
+func TestAReportDoesNotWaitForAPartition(t *testing.T) {
+	script := partitionScript(t)
+	c := pgtest.Cluster(t)
+	ctx := pgtest.Context(t)
+	maintainer, reader, watch := c.Owner(t, pg.StoreOperational), c.Owner(t, pg.StoreOperational), c.Owner(t, pg.StoreOperational)
+	intake, relay := storeAs(t, c, "op_intake"), storeAs(t, c, "op_relay")
+	check, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = check.Rollback(ctx) }()
+	if _, err := check.Exec(ctx, "SELECT FROM op.incident_events"); err != nil {
+		t.Fatal(err)
+	}
+	for name, maintain := range map[string]func(context.Context) error{
+		"the relay":   func(ctx context.Context) error { _, err := relay.EnsureEventPartitions(ctx, 6); return err },
+		"the runbook": func(ctx context.Context) error { _, err := maintainer.Exec(ctx, script); return err },
+	} {
+		done := make(chan error, 1)
+		go func() {
+			mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			done <- maintain(mctx)
+		}()
+		for waits := false; !waits; {
+			if err := watch.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'op.incident_events'::regclass AND NOT granted)").Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+			if len(done) > 0 {
+				break // it gave way between two looks
+			}
+		}
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if _, err := intake.OpenIncident(rctx, openParams(t)); err != nil {
+			t.Errorf("%s: a report behind it: %v", name, err)
+		}
+		cancel()
+		if err := <-done; pgCode(err) != "55P03" {
+			t.Errorf("%s: %v, want a refused lock", name, err)
+		}
+	}
+	if err := check.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := relay.EnsureEventPartitions(ctx, 6); err != nil || n == 0 {
+		t.Fatalf("after the check: %d partitions, %v", n, err)
+	}
+}
+
+// An entry that the relay takes is one that op.audit_gaps can read, and both read the
+// same. Otherwise an entry without a record would be in the ledger, and in no gap.
+func TestTheRelayTakesOnlyWhatPostgreSQLReads(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx, db := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
+	id, inc := uuid.NewV7(), uuid.NewV7().String()
+	take := func(at, incident string) (audit.AppendRequest, error) {
+		body, err := json.Marshal(map[string]string{"entry_id": id.String(), "event_id": inc, "occurred_at": at, "event_type": "x",
+			"incident_id": incident, "payload_sha256": strings.Repeat("0a", 32)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return audit.ParseOutboxPayload(audit.OutboxRow{ID: id, Payload: body})
+	}
+	for _, zone := range []string{"UTC", "Africa/Kampala", "America/New_York", "Asia/Kolkata"} {
+		for _, at := range []string{"2026-12-28 04:00:00.123456+00", "2026-12-28 04:00:00.12+00", "2026-12-28 04:00:00+00"} {
+			var written string
+			var want time.Time
+			if _, err := db.Exec(ctx, "SELECT set_config('TimeZone', $1, false)", zone); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(ctx, "SELECT to_jsonb($1::text::timestamptz) ->> 0, $1::text::timestamptz", at).Scan(&written, &want); err != nil {
+				t.Fatal(err)
+			}
+			if req, err := take(written, inc); err != nil || !req.OccurredAt.Equal(want) {
+				t.Errorf("what PostgreSQL wrote, %s: %v, %v", written, req.OccurredAt, err)
+			}
+		}
+	}
+	const day = "2026-12-28T"
+	for _, at := range []string{day + "04:00:00+16:00", day + "04:00:00-23:00", day + "04:00:00+03:60", day + "04:00:00,5+00:00", day + "4:00:00+00:00",
+		day + "04:00:00.1234567+00:00", "0000-01-01T00:00:00+00:00", day + "04:00:00-15:59", day + "04:00:00+15:59"} {
+		req, err := take(at, inc)
+		var reads *time.Time
+		if err := db.QueryRow(ctx, "SELECT CASE WHEN pg_input_is_valid($1::text, 'timestamptz') THEN $1::text::timestamptz END", at).Scan(&reads); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil && (reads == nil || !reads.Equal(req.OccurredAt)) {
+			t.Errorf("the relay takes %s as %v, and PostgreSQL reads %v", at, req.OccurredAt, reads)
+		}
+	}
+	for _, form := range []string{"urn:uuid:" + inc, "{" + inc + "}", strings.ToUpper(inc), strings.ReplaceAll(inc, "-", "")} {
+		if _, err := take(day+"04:00:00+00:00", form); err == nil {
+			t.Errorf("the relay takes the ID %s", form)
 		}
 	}
 }

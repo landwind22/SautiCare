@@ -106,7 +106,7 @@ func TestVerifyCoverage(t *testing.T) {
 	}
 	// An entry of a time before Sauti, which agrees with itself and with the ledger,
 	// was compared with no record. The three reports are there with their entries.
-	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT i, 'audit', jsonb_build_object('entry_id', i, 'event_id', uuidv7(), 'occurred_at', '2025-06-01T00:00:00Z',
+	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT i, 'audit', jsonb_build_object('entry_id', i, 'event_id', uuidv7(), 'occurred_at', '2025-06-01T00:00:00+00:00',
 		'event_type', 'screen.answered', 'incident_id', NULL, 'staff_id', NULL, 'logic_version', NULL, 'payload_sha256', repeat('a', 64)) FROM op.id_from('2025-06-01T00:00:00Z') i`)
 	deliver()
 	verify("0s", 1, "entries queued=4 in the ledger=4", audit.GapMisdated+": ")

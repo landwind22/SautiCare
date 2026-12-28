@@ -336,8 +336,8 @@ func (s *Store) EnsureEventPartitions(ctx context.Context, monthsAhead int) (int
 // MaintainEventPartitions keeps monthsAhead monthly event partitions ahead
 // of the clock: it calls EnsureEventPartitions at once and then every
 // interval until ctx ends, logging how many partitions each run created. A
-// failed run is logged and retried at the next interval; writes never wait
-// on it (they fall back to the default partition). The outbox relay runs it
+// failed run is logged and retried at the next interval. A write waits for it
+// at most half a second for each lock (migration 0054). The outbox relay runs it
 // while it holds leadership, so one process does it at a time.
 func (s *Store) MaintainEventPartitions(ctx context.Context, monthsAhead int, every time.Duration, log *slog.Logger) error {
 	if every <= 0 {

@@ -583,7 +583,7 @@ async function verify() {
     r.entries + " ledger entries in an unbroken SHA-256 hash chain" + (r.firstBadSeq ? ", broken at entry " + r.firstBadSeq : ""),
     r.checkpointSeq >= 0 ? "Checkpoint at entry " + r.checkpointSeq + " signed with ML-DSA-65 and written to the witness" : "Nothing to sign yet: the ledger is empty",
     r.checkpointsOk + " signed checkpoint(s) and " + r.witnessesOk + " witness note(s) verified" + (r.checkpointsBad + r.witnessesBad ? ", " + (r.checkpointsBad + r.witnessesBad) + " failed" : ""),
-    r.records + " recorded actions, " + (r.compared ? "compared up to " + new Date(r.compared).toLocaleTimeString() + ": " + (r.gaps ? r.gaps + " without a matching entry" : "each with its entry") + (r.pending ? ", " + r.pending + " not compared yet" : "")
+    r.records + " recorded actions, " + (r.compared ? "compared up to " + new Date(r.compared).toLocaleTimeString() + ": " + (r.gaps ? r.gaps + " gap(s) between them and their entries" : "each with its entry") + (r.pending ? ", " + r.pending + " not compared yet" : "")
       : "not compared yet: " + r.pending + " waiting for the relay"),
     r.projections + " incident projection(s) rebuilt from their events" + (r.drift ? ", " + r.drift + " differ" : ", all match"),
   ];
