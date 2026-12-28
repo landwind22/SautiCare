@@ -182,7 +182,7 @@ Each entry gives the source IDs, the surfaces, the evidence on `main`, a short u
 - **Story:** A red call ends badly. The review asks when the coordinator was first rung and how often. The store can say only "acknowledged at 03:41".
 - **Standard:** NIST SP 800-53r5 AU-3: https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final · Build Prompt §3 rule 8, §9.
 - **Decision:** UX-5. One attempt row per ring (`op.coordinator_call_attempts`, as for alerts) and an `incident.escalation_acknowledged` event carrying the acknowledged sequence. The staff identity cannot come from a key press; M5 binds it.
-- **Status (2026-12-28):** implemented ([ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)): each ring that Sauti sets out to make and each acknowledgement by phone has an entry in the ledger, and on the console the first one of each escalation. Whether the phone rang, and on which of the two lines, is not recorded.
+- **Status (2026-12-28):** implemented ([ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)): each ring that Sauti sets out to make and each acknowledgement by phone has an entry in the ledger, and on the console each one that goes further than the one before. Whether the phone rang, and on which of the two lines, is not recorded.
 
 ### F-45 · High · (a) · Registry, availability, gazetteer and bridge changes bypass the ledger
 - **Sources:** RR-5 (part). **Surfaces:** the operational store and the ledger.
