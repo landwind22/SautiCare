@@ -201,10 +201,14 @@ function CaseDialog({
       closeLabel="Close the case form"
       onClose={close}
       footer={
+        // Each button has a key, so that the one just pressed never becomes another.
         result ? (
           <>
-            <Button onClick={again}>Enter another case</Button>
+            <Button key="again" onClick={again}>
+              Enter another case
+            </Button>
             <Button
+              key="open"
               variant="primary"
               onClick={() => {
                 onClose();
@@ -215,7 +219,13 @@ function CaseDialog({
             </Button>
           </>
         ) : (
-          <Button variant="primary" type="submit" form="phoned-case" busy={enter.isPending}>
+          <Button
+            key="enter"
+            variant="primary"
+            type="submit"
+            form="phoned-case"
+            busy={enter.isPending}
+          >
             Enter the case
           </Button>
         )

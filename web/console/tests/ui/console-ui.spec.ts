@@ -325,7 +325,8 @@ test("a coordinator enters a case that 912 phones in", async ({ browser, baseURL
     const sent = page.waitForRequest(`${RPC}/EnterCase`);
     await page.keyboard.press("Escape"); // answers are never dropped without a question
     await page.getByRole("button", { name: "Go back" }).click();
-    await form.getByRole("button", { name: "Enter the case" }).click();
+    const pressed = await form.getByRole("button", { name: "Enter the case" }).elementHandle();
+    await pressed?.click();
     expect((await sent).postDataJSON()).toEqual({
       requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       language: "lg",
@@ -339,6 +340,9 @@ test("a coordinator enters a case that 912 phones in", async ({ browser, baseURL
       phone: "0700000000",
     });
     await expect(page.getByText("483 920 1756")).toBeFocused();
+    // The pressed button is gone. Had it become another one, it would fade between
+    // their colours for a moment, and a second press would do something else.
+    expect(await pressed?.evaluate((el) => el.isConnected)).toBe(false);
     await check("entered");
     await page.getByRole("button", { name: "Open incident", exact: true }).click();
     await expect(page.getByRole("dialog", { name: /^Incident/ })).toBeVisible();

@@ -431,6 +431,80 @@ func TestARingThatHangsLeavesTheCallerTime(t *testing.T) {
 	})
 }
 
+// Whether a caller goes to a coordinator is a question beside the report. A store
+// that does not answer it costs nobody the next prompt, also if it hangs: the
+// call goes on as with the flag off, and the next step asks again.
+func TestTheCallGoesOnIfTheStoreDoesNotSayWhetherItIsRed(t *testing.T) {
+	for _, hang := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r := redRig(t, 7, true)
+			f := &silentReader{Reader: r.svc.d.Reader, hang: hang}
+			r.svc.d.Reader = f
+			v := r.callIVR(t, "call-1", "+256772123456")
+			answer := func(d string) IVRTurn {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				turn, err := r.svc.AnswerIVR(ctx, v.call, d)
+				if err != nil || ctx.Err() != nil {
+					t.Fatalf("hang %v, answer %s: %v, the caller's time: %v", hang, d, err, ctx.Err())
+				}
+				v.call = turn.Call
+				return turn
+			}
+			// The last look at the report in a step is the one for this question.
+			f.reads = 0
+			answer(redAnswers[0])
+			f.reads, f.failAt = 0, f.reads
+			if turn := answer(redAnswers[1]); turn.PutThrough || turn.Prompt.Kind != KindCategory || f.reads < f.failAt {
+				t.Errorf("hang %v: %+v after %d reads, want the next question", hang, turn, f.reads)
+			}
+			f.failAt = 0
+			for _, d := range redAnswers[2:6] {
+				answer(d)
+			}
+			f.failRed = true
+			if turn := answer(redAnswers[6]); turn.PutThrough || turn.Prompt.Kind != KindCallback {
+				t.Errorf("hang %v: %+v, want the last question", hang, turn)
+			}
+			f.failRed = false
+			if turn := answer("1"); !turn.PutThrough || !slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+				t.Errorf("hang %v: %+v, escalations %v, want a coordinator", hang, turn, r.reasons(t, v.call.IncidentID))
+			}
+		})
+	}
+}
+
+// silentReader is a store that does not answer the failAt-th look at a report, nor,
+// while failRed is set, whether one is red.
+type silentReader struct {
+	Reader
+	reads, failAt int
+	failRed, hang bool
+}
+
+func (f *silentReader) silent(ctx context.Context) error {
+	if f.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("store down")
+}
+
+func (f *silentReader) Projection(ctx context.Context, id uuid.UUID) (incident.Projection, error) {
+	if f.reads++; f.reads == f.failAt {
+		return incident.Projection{}, f.silent(ctx)
+	}
+	return f.Reader.Projection(ctx, id)
+}
+
+func (f *silentReader) ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	if f.failRed {
+		return false, f.silent(ctx)
+	}
+	return f.Reader.ClassifiedRed(ctx, id)
+}
+
 // refuseEscalation is a store that refuses escalations while refuse is set, or
 // does not answer while hang is.
 type refuseEscalation struct {

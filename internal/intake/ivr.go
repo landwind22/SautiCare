@@ -61,12 +61,10 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 // report, and a red one, which goes to a coordinator instead (PutThrough). A red
 // caller whose number is withheld is asked: nobody could call them back.
 func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, error) {
-	red, err := s.redWithPlace(ctx, call.IncidentID)
-	if err != nil {
-		return IVRTurn{}, err
-	}
+	red := s.redWithPlace(ctx, call.IncidentID)
 	if pr.Kind == KindCallback {
 		skip := red && call.HasPhone
+		var err error
 		if !skip {
 			if skip, err = s.shared(ctx, call.IncidentID); err != nil {
 				return IVRTurn{}, err
@@ -85,16 +83,22 @@ func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, e
 
 // redWithPlace reports whether the report was classified red itself and its place
 // is known, with red_to_coordinator on. One that somebody else's report made red
-// is not (tellOfRed). Off, it asks the store nothing.
-func (s *Service) redWithPlace(ctx context.Context, id uuid.UUID) (bool, error) {
+// is not (tellOfRed). Off, it asks the store nothing. If the store does not say,
+// the call goes on as with the flag off: the caller hears the prompt that is
+// ready, and has half of their time left for it. The next step asks again, and the
+// ring to the coordinator does not depend on the answer.
+func (s *Service) redWithPlace(ctx context.Context, id uuid.UUID) bool {
 	if !s.d.RedToCoordinator {
-		return false, nil
+		return false
 	}
-	p, err := s.d.Reader.Projection(ctx, id)
+	half, cancel := halfOf(ctx)
+	defer cancel()
+	p, err := s.d.Reader.Projection(half, id)
 	if err != nil || p.Severity != incident.SevRed || p.Landmark == "" {
-		return false, err
+		return false
 	}
-	return s.d.Reader.ClassifiedRed(ctx, id)
+	own, err := s.d.Reader.ClassifiedRed(half, id)
+	return err == nil && own
 }
 
 // ErrNothingToSay reports a call that has no closing message.
