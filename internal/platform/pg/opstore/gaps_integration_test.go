@@ -80,9 +80,6 @@ func TestTheMostDangerousCaseIsRungFirst(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	owner := r.c.Owner(t, pg.StoreOperational)
-	if _, err := owner.Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	// Recorded oldest first, in the reverse of the order they must ring in.
 	cases := []struct{ name, severity, danger string }{
 		{"green", "green", "no"}, {"yellow", "yellow", "no"}, {"unknown", "", ""}, {"danger, not rated", "", "yes"}, {"red", "red", "yes"},

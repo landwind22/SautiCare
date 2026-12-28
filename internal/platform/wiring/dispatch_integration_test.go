@@ -199,10 +199,12 @@ func (r *engineRig) rebuild(t *testing.T) {
 func (r *engineRig) age(t *testing.T, id uuid.UUID, d time.Duration) {
 	t.Helper()
 	owner := r.c.Owner(t, pg.StoreOperational)
+	if _, err := pgtest.Rewrite(r.ctx, owner, "UPDATE op.incident_events SET recorded_at = recorded_at - $2::interval WHERE incident_id = $1", id, d); err != nil {
+		t.Fatal(err)
+	}
 	for _, q := range []string{
 		`UPDATE op.incidents SET created_at = created_at - $2::interval, t1 = t1 - $2::interval, t2 = t2 - $2::interval, t3 = t3 - $2::interval, t4 = t4 - $2::interval,
 		        t5 = t5 - $2::interval, t6 = t6 - $2::interval, t7 = t7 - $2::interval WHERE id = $1`,
-		"UPDATE op.incident_events SET recorded_at = recorded_at - $2::interval WHERE incident_id = $1",
 		"UPDATE op.event_keys SET recorded_at = recorded_at - $2::interval WHERE incident_id = $1",
 		"UPDATE op.alerts SET sent_at = sent_at - $2::interval, responded_at = responded_at - $2::interval, closed_at = closed_at - $2::interval WHERE incident_id = $1",
 		"UPDATE op.assignments SET accepted_at = accepted_at - $2::interval WHERE incident_id = $1",

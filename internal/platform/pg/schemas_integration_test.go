@@ -59,7 +59,7 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
 			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language",
-			"0056_cases_that_912_phones_in"},
+			"0054_tamper_evident_logs", "0056_cases_that_912_phones_in"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},
@@ -593,6 +593,34 @@ func TestTheUpgradeKnowsWhichEscalationRang(t *testing.T) {
 	var acked, rung, calls int64
 	if err := owner.QueryRow(ctx, "SELECT acked_seq, rung_seq, calls FROM op.coordinator_calls").Scan(&acked, &rung, &calls); err != nil || acked != 1 || rung != 2 || calls != 2 {
 		t.Fatalf("acknowledged %d, rung %d, %d calls, %v", acked, rung, calls, err)
+	}
+}
+
+// A store that kept an event in the DEFAULT partition can make no partition for
+// that month. It gets the protection of its logs all the same (0054).
+func TestAStrayEventDoesNotStopTheUpgrade(t *testing.T) {
+	ctx := pgtest.Context(t)
+	owner, _ := emptyOperational(t)
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "0053")); err != nil {
+		t.Fatal(err)
+	}
+	inc := uuid.NewV7()
+	if _, err := owner.Exec(ctx, `DO $$ BEGIN EXECUTE 'DROP TABLE op.incident_events_y' || to_char(now() AT TIME ZONE 'UTC', 'YYYY"m"MM'); END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incidents (id, reference, channel, state, version, t1) VALUES ($1, '1234567894', 'ivr', 'dispatching', 1, now())`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1, 'incident.escalated', 'system', '{}', 'k')`, inc.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Run(ctx, owner, string(pg.StoreOperational), operationalUpTo(t, "9999")); err != nil {
+		t.Fatal(err)
+	}
+	var stray, bare int
+	if err := owner.QueryRow(ctx, `SELECT op.default_partition_rows(), (SELECT count(*) FROM pg_inherits h WHERE h.inhparent = 'op.incident_events'::regclass
+		AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = h.inhrelid AND t.tgname = 'no_truncate'))`).Scan(&stray, &bare); err != nil || stray != 1 || bare != 0 {
+		t.Errorf("%d stray events, %d partitions without the trigger, %v; want 1 and 0", stray, bare, err)
 	}
 }
 

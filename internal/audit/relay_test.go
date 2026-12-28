@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -114,6 +115,26 @@ func TestRelayCatchesUpAfterLedgerOutage(t *testing.T) {
 	for i, e := range l.entries {
 		if e.Seq != int64(i+1) || e.EntryID != want[i].ID {
 			t.Fatalf("entry %d: seq %d id %v", i, e.Seq, e.EntryID)
+		}
+	}
+}
+
+// PostgreSQL reads "payload_sha256" and nothing like it, so neither may Sauti: a
+// second name would show the two different hashes.
+func TestParseOutboxPayloadReadsOnlyTheExactNames(t *testing.T) {
+	for _, name := range []string{"payload_\u017fha256", "Payload_SHA256", "payload_sha256", "other"} {
+		r := outboxRow(1)
+		r.Payload = append(append([]byte{}, r.Payload[:len(r.Payload)-1]...), (`,"` + name + `":"` + strings.Repeat("00", 32) + `"}`)...)
+		if _, err := ParseOutboxPayload(r); !errors.Is(err, ErrPoisonRow) {
+			t.Errorf("%s as well: err = %v, want ErrPoisonRow", name, err)
+		}
+		if name == "payload_sha256" {
+			continue
+		}
+		r = outboxRow(1)
+		r.Payload = bytes.Replace(r.Payload, []byte(`"payload_sha256"`), []byte(`"`+name+`"`), 1)
+		if _, err := ParseOutboxPayload(r); !errors.Is(err, ErrPoisonRow) {
+			t.Errorf("%s instead: err = %v, want ErrPoisonRow", name, err)
 		}
 	}
 }

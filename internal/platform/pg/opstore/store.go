@@ -36,8 +36,14 @@ type Store struct {
 // New returns a Store over pool. Every call it makes has its own deadline —
 // the wait for a connection plus one statement (opTimeout) — even when the
 // caller's context has none (CodeRabbit PR #3).
-func New(pool *pgxpool.Pool) *Store {
-	db := pg.Bounded(pool, opTimeout)
+func New(pool *pgxpool.Pool) *Store { return bounded(pool, opTimeout) }
+
+// NewWholeStore is New for a check that reads the whole store in one statement
+// (pg.ConnectWholeStore).
+func NewWholeStore(pool *pgxpool.Pool) *Store { return bounded(pool, pg.WholeStore) }
+
+func bounded(pool *pgxpool.Pool, limit time.Duration) *Store {
+	db := pg.Bounded(pool, limit)
 	return &Store{pool: db, q: opdb.New(db)}
 }
 
@@ -330,8 +336,8 @@ func (s *Store) EnsureEventPartitions(ctx context.Context, monthsAhead int) (int
 // MaintainEventPartitions keeps monthsAhead monthly event partitions ahead
 // of the clock: it calls EnsureEventPartitions at once and then every
 // interval until ctx ends, logging how many partitions each run created. A
-// failed run is logged and retried at the next interval; writes never wait
-// on it (they fall back to the default partition). The outbox relay runs it
+// failed run is logged and retried at the next interval. It gives up a lock that it
+// does not get within half a second (migration 0054): every write waits behind it. The outbox relay runs it
 // while it holds leadership, so one process does it at a time.
 func (s *Store) MaintainEventPartitions(ctx context.Context, monthsAhead int, every time.Duration, log *slog.Logger) error {
 	if every <= 0 {

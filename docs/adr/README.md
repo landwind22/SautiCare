@@ -69,6 +69,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0068](ADR-0068-nothing-is-lost-unseen.md) | No emergency, message or fault is lost unseen: a narrower merge, lost calls found again, and an alert for each silent failure | Accepted | 2026-12-27 |
 | [ADR-0069](ADR-0069-voice-calls-never-go-silent.md) | A voice call never goes silent, and says what the listener needs | Accepted | 2026-12-27 |
 | [ADR-0070](ADR-0070-tools-and-tests-reach-nobody-by-mistake.md) | A slip reaches nobody, and a text says only what is true: one file for the code and the number, test systems that text nobody, commands that ask first | Accepted | 2026-12-27 |
+| [ADR-0071](ADR-0071-no-record-goes-missing-unseen.md) | No record goes missing unseen: the logs refuse to be changed, and a command compares them with the ledger | Accepted | 2026-12-27 |
 | [ADR-0073](ADR-0073-people-and-telephones-before-messages.md) | People and telephones, for the time before messages with 912 are agreed: a coordinator speaks to red and silent callers, rings if the 912 desk does not confirm in time, and enters cases that 912 phones in. Built and switched off | Accepted | 2026-12-28 |
 
 ADR-0030 to ADR-0038 are reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`).

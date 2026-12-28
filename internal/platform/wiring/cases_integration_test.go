@@ -19,6 +19,7 @@ import (
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 	"sautihealth.com/sauti/internal/platform/wiring"
 	"sautihealth.com/sauti/internal/reporting"
 )
@@ -246,20 +247,20 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 	}
 	// They are also still at it if they began long ago and sent the form again.
 	// What Sauti records about the case itself is no sign of them.
-	exec := func(sql string) {
+	rewrite := func(sql string) {
 		t.Helper()
-		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, sql, alone); err != nil {
+		if _, err := pgtest.Rewrite(r.ctx, r.c.Owner(t, pg.StoreOperational), sql, alone); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r.age(t, alone, 3*time.Minute)
-	exec(`UPDATE op.incidents SET updated_at = clock_timestamp() WHERE id = $1`)
-	exec(`UPDATE op.incident_events SET actor_kind = 'caller' WHERE incident_id = $1 AND type = 'screen.answered'`)
-	exec(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND type = 'incident.dispatch_ready'`)
+	rewrite(`UPDATE op.incidents SET updated_at = clock_timestamp() WHERE id = $1`)
+	rewrite(`UPDATE op.incident_events SET actor_kind = 'caller' WHERE incident_id = $1 AND type = 'screen.answered'`)
+	rewrite(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND type = 'incident.dispatch_ready'`)
 	if ids := untold(); !slices.Equal(ids, []uuid.UUID{alone}) {
 		t.Errorf("an entry that was left unfinished: listed %v, want %s", ids, alone)
 	}
-	exec(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND payload ->> 'field' = 'landmark'`)
+	rewrite(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND payload ->> 'field' = 'landmark'`)
 	if ids := untold(); len(ids) != 0 {
 		t.Errorf("listed while a coordinator is entering it again: %v", ids)
 	}

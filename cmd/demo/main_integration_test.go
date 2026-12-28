@@ -373,7 +373,7 @@ func TestDemoScenario1OverHTTP(t *testing.T) {
 		if !audit.OK {
 			t.Fatalf("audit failed: %+v", audit)
 		}
-		return audit.Pending == 0 && audit.Entries == audit.Events && audit.Entries > 0 && audit.CheckpointSeq == audit.Entries
+		return audit.Pending == 0 && audit.Entries == audit.Records && audit.Entries > 0 && audit.CheckpointSeq == audit.Entries
 	})
 	if audit.WitnessesOK == 0 || audit.Drift != 0 {
 		t.Fatalf("audit %+v", audit)

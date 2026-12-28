@@ -14,6 +14,7 @@ import (
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 )
 
 // rewind makes every coordinator call due again (the retry interval passed).
@@ -78,14 +79,11 @@ func TestOldestUnacknowledgedEscalationGauge(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	owner := r.c.Owner(t, pg.StoreOperational)
-	if _, err := owner.Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	if secs, n, err := r.intake.OldestUnacknowledgedEscalation(ctx); err != nil || n != 0 || secs != 0 {
 		t.Fatalf("none: %v %d %v", secs, n, err)
 	}
 	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "")
-	if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = recorded_at - interval '5 minutes'
+	if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.incident_events SET recorded_at = recorded_at - interval '5 minutes'
 		WHERE incident_id = $1 AND type = 'incident.escalated'`, r.incident); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +119,7 @@ func TestHowLongTheCoordinatorLineOwesARing(t *testing.T) {
 	fiveMinutesAgo := func(reason string) {
 		t.Helper()
 		appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"`+reason+`"}`, "")
-		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = recorded_at - interval '5 minutes'
+		if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.incident_events SET recorded_at = recorded_at - interval '5 minutes'
 			WHERE incident_id = $1 AND type = 'incident.escalated' AND payload ->> 'reason' = $2`, r.incident, reason); err != nil {
 			t.Fatal(err)
 		}
@@ -150,9 +148,6 @@ func TestHowLongTheCoordinatorLineOwesARing(t *testing.T) {
 func TestUnacknowledgedEscalations(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	if pairs, err := r.intake.UnacknowledgedEscalations(ctx, r.incident); err != nil || len(pairs) != 0 {
 		t.Fatalf("none: %v %v", pairs, err)
 	}
@@ -182,9 +177,6 @@ func TestUnacknowledgedEscalations(t *testing.T) {
 func TestClaimReturnsEachRoleOfAReason(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"no_eligible_responder","role":"vht"}`, "")
 	b := appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"no_eligible_responder","role":"transporter"}`, "")
 	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
@@ -209,9 +201,6 @@ func TestEveryQueueOfEscalationsHasTheSameOrder(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	second := dispatchedIncident(t, r.intake).IncidentID
-	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(ctx, "DELETE FROM op.incident_events WHERE type = 'incident.escalated'"); err != nil {
-		t.Fatal(err)
-	}
 	for i, id := range []uuid.UUID{r.incident, second, r.incident} {
 		if e := appendEv(t, r.intake, id, incident.EvEscalated, `{"reason":"dispatch_suspended"`+strings.Repeat(" ", i)+`}`, ""); e.Duplicate {
 			t.Fatal("the same event twice")

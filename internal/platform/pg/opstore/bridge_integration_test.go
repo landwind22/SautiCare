@@ -261,7 +261,7 @@ func TestBridgeOpenIncidentForCallerAndEscalate(t *testing.T) {
 		if _, err := owner.Exec(ctx, "UPDATE op.incidents SET state = $2, last_screen = $3 WHERE id = $1", r.incident, tc.state, tc.screen); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := owner.Exec(ctx, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
+		if _, err := pgtest.Rewrite(ctx, owner, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
 			WHERE incident_id = $1 AND actor_kind = 'caller'`, r.incident, tc.heard.Seconds()); err != nil {
 			t.Fatal(err)
 		}

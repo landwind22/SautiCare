@@ -169,6 +169,6 @@ func TestDemoStepsAfterAcceptance(t *testing.T) {
 		if st := c.do(http.MethodPost, "/api/audit", map[string]string{}, &audit); st != http.StatusOK || !audit.OK {
 			t.Fatalf("audit: %d %+v", st, audit)
 		}
-		return audit.Pending == 0 && audit.Entries == audit.Events && audit.Drift == 0
+		return audit.Pending == 0 && audit.Entries == audit.Records && audit.Drift == 0
 	})
 }
