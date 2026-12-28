@@ -190,6 +190,45 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 	}
 }
 
+// An entry fits its record if its ID was made up to an hour later, to the
+// millisecond. It fits none if it does not say which: its own ID is no proof.
+func TestAnEntryFitsTheRecordThatItNames(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx, owner := pgtest.Context(t), r.c.Owner(t, pg.StoreOperational)
+	for _, tc := range []struct {
+		key, entryID, leftOut string
+		want                  []string
+	}{
+		{"an hour later", "op.id_from(r.recorded_at + interval '1 hour')", "", nil},
+		{"no event ID", "r.id", "event_id", []string{audit.GapChanged}},
+	} {
+		if _, err := pgtest.Rewrite(ctx, owner, `WITH r AS (
+				INSERT INTO op.incident_events (id, incident_id, seq, type, actor_kind, payload, idem_key, recorded_at)
+				VALUES (op.id_from(now() - interval '2 hours'), $1, 1000 + length($2), 'incident.escalated', 'system', '{"reason":"test"}', $2, date_trunc('milliseconds', now() - interval '2 hours') + interval '455 microseconds')
+				RETURNING *)
+			INSERT INTO op.outbox (id, topic, payload)
+			SELECT `+tc.entryID+`, 'audit', jsonb_build_object('event_id', r.id, 'occurred_at', r.recorded_at, 'event_type', r.type, 'incident_id', r.incident_id,
+				'staff_id', r.staff_id, 'logic_version', r.logic_version, 'payload_sha256', op.payload_sum(r.payload_salt, r.payload)) - $3 FROM r`, r.incident, tc.key, tc.leftOut); err != nil {
+			t.Fatal(err)
+		}
+		var id [16]byte
+		var at time.Time
+		if err := owner.QueryRow(ctx, "SELECT id, recorded_at FROM op.incident_events WHERE idem_key = $1", tc.key).Scan(&id, &at); err != nil {
+			t.Fatal(err)
+		}
+		gaps, err := r.ro.AuditGaps(ctx, at, at.Add(time.Microsecond))
+		var got []string
+		for _, g := range gaps {
+			if g.ID == id {
+				got = append(got, g.Problem)
+			}
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, %v; want %q", tc.key, got, err, tc.want)
+		}
+	}
+}
+
 // sautictl verify-coverage shows no type that internal/audit does not know. That
 // list has every type of an incident event, and every one that a function of the
 // database writes for the console.

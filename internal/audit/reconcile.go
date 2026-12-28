@@ -140,7 +140,9 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, befo
 		for _, row := range page {
 			at := made(row.ID)
 			req, err := ParseOutboxPayload(row)
-			if err == nil && !at.Before(before) && !at.After(latest) && !req.OccurredAt.Before(before) {
+			agree := !at.After(latest) && at.Sub(req.OccurredAt).Abs() <= entryDelay
+			young := !at.Before(before) && !at.After(latest) && !req.OccurredAt.Before(before)
+			if err == nil && young && agree {
 				continue // perhaps still on its way
 			}
 			c.Queued++
@@ -148,11 +150,11 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, befo
 			switch {
 			case err != nil:
 				gap = Gap{Problem: GapUnread, ID: row.ID}
-			case !held[row.ID]:
+			case !held[row.ID] && !young:
 				gap.Problem = GapNotInLog
 			case req.OccurredAt.Before(began): // nothing looked for its record
 				gap.Problem = GapMisdated
-			case at.After(latest) || at.Sub(req.OccurredAt).Abs() > entryDelay:
+			case !agree:
 				gap.Problem = GapTimes
 			default:
 				continue

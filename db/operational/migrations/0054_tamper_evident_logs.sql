@@ -107,13 +107,14 @@ LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
     WITH record AS (
-        SELECT r.id, r.at, r.type, r.inc, r.staff, r.logic, op.payload_sum(r.salt, r.payload) AS sum
+        SELECT r.id, true AS named, r.at, r.type, r.inc, r.staff, r.logic, op.payload_sum(r.salt, r.payload) AS sum
           FROM op.audit_records r WHERE r.at >= p_from AND r.at < p_to
     ), entry AS (
         -- An ID begins with the time at which it was made: within a moment of the
         -- record's. sautictl reports an entry whose two times disagree, and one
         -- that it cannot read. A cast that fails would quote the value in its error.
-        SELECT coalesce(p.id, o.id) AS id, p.at, o.payload ->> 'event_type' AS type, p.inc, p.staff, o.payload ->> 'logic_version' AS logic,
+        -- An entry that names no record fits none, also if its own ID is a record's.
+        SELECT coalesce(p.id, o.id) AS id, p.id IS NOT NULL AS named, p.at, o.payload ->> 'event_type' AS type, p.inc, p.staff, o.payload ->> 'logic_version' AS logic,
                o.payload ->> 'payload_sha256' AS sum
           FROM op.outbox o CROSS JOIN LATERAL (
               SELECT CASE WHEN pg_input_is_valid(o.payload ->> 'event_id', 'uuid') THEN (o.payload ->> 'event_id')::uuid END AS id,
@@ -121,7 +122,7 @@ AS $$
                      CASE WHEN pg_input_is_valid(o.payload ->> 'incident_id', 'uuid') THEN (o.payload ->> 'incident_id')::uuid END AS inc,
                      CASE WHEN pg_input_is_valid(o.payload ->> 'staff_id', 'uuid') THEN (o.payload ->> 'staff_id')::uuid END AS staff) p
          WHERE o.topic = 'audit'
-           AND o.id >= op.id_from(p_from - interval '1 hour') AND o.id < op.id_from(p_to + interval '1 hour')
+           AND o.id >= op.id_from(p_from - interval '1 hour') AND o.id < op.id_from(p_to + interval '1 hour 1 millisecond') -- id_from rounds down
            AND p.at >= p_from AND p.at < p_to
     ), odd AS (
         SELECT 'missing' AS side, x.* FROM (SELECT * FROM record EXCEPT ALL SELECT * FROM entry) x
