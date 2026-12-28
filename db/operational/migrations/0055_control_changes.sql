@@ -147,7 +147,12 @@ BEGIN
         PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq,
             'again', NEW.acked_seq <= coalesce(OLD.acked_seq, 0)));
     END IF;
-    IF NOT v_acked AND (NOT v_rung OR NEW.acked_seq <> coalesce(OLD.acked_seq, 0)) THEN -- no function of Sauti does this: somebody at a terminal
+    -- Whatever these two do not tell, for each column. No function of Sauti does
+    -- that: somebody at a terminal. An acknowledgement can set the rings back to 0.
+    IF NOT v_acked AND (NEW.acked_seq, NEW.acknowledged_at) IS DISTINCT FROM (coalesce(OLD.acked_seq, 0), OLD.acknowledged_at)
+       OR NOT v_rung AND NEW.rung_seq IS DISTINCT FROM OLD.rung_seq
+       OR NOT v_rung AND (NEW.calls, NEW.last_call_at) IS DISTINCT FROM (OLD.calls, OLD.last_call_at)
+          AND NOT (v_acked AND NEW.calls = 0 AND NEW.last_call_at IS NULL) THEN
         PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls, 'acked', NEW.acked_seq));
     END IF;
     RETURN NULL;

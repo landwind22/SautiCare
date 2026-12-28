@@ -181,7 +181,9 @@ func TestControlChangesAreLogged(t *testing.T) {
 		UPDATE op.coordinator_calls SET acknowledged_at = NULL;
 		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
 		UPDATE op.coordinator_calls SET last_call_at = NULL;
-		UPDATE op.coordinator_calls SET calls = 7`)
+		UPDATE op.coordinator_calls SET calls = 7;
+		UPDATE op.coordinator_calls SET acknowledged_at = now(), calls = 5;
+		UPDATE op.coordinator_calls SET acknowledged_at = NULL, last_call_at = now() + interval '1 second'`)
 	do("a hand in the calls", err)
 	left, err := r.ivr.BeginBridgeCall(ctx, r.incident, dispatch.BridgeByCaller)
 	do("bridge", err)
@@ -220,6 +222,10 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
+		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": true} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
+		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
 		`bridge.call_started {"by": "op_ivr", "party": "caller"} about an incident`,
 	}
