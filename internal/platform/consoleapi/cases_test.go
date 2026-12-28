@@ -93,6 +93,14 @@ func TestTheConsoleEntersACaseThat912PhonesIn(t *testing.T) {
 		e.RequestID.String() != caseRequest().GetRequestId() || e.Language != "en" || e.Danger != "yes" || e.Category != "trauma" || e.AgeBand != "newborn" || e.SpecificDanger != "no" {
 		t.Errorf("entry = %+v (ended: %v)", e, cases.done)
 	}
+	// Every board shows it at once, and not with the next poll.
+	for all, b := range s.hub.buckets {
+		select {
+		case <-b.wake:
+		default:
+			t.Errorf("the board (closed cases: %v) is not told", all)
+		}
+	}
 	if st.phonedIn[cases.id] != staff {
 		t.Errorf("entered by %v, want %v", st.phonedIn, staff)
 	}

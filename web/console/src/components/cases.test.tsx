@@ -134,13 +134,25 @@ const reply = (r: MessageInitShape<typeof EnterCaseResponseSchema> = {}) =>
     ...r,
   });
 
-it("shows nothing while it is switched off, and nothing to who may not", async () => {
+it("shows nothing while it is switched off", async () => {
   mocks.getCaseForm.mockResolvedValue(create(GetCaseFormResponseSchema, {}));
   await show();
-  expect(text()).toBe("");
-  await show("dpo");
-  expect(text()).toBe("");
   expect(mocks.getCaseForm).toHaveBeenCalledTimes(1);
+  expect(text()).toBe("");
+});
+
+it.each(["dpo", "pi", "readonly_observer"] as const)(
+  "neither asks nor shows for %s",
+  async (role) => {
+    await show(role);
+    expect(mocks.getCaseForm).not.toHaveBeenCalled();
+    expect(text()).toBe("");
+  },
+);
+
+it("is there for the medical director too", async () => {
+  await show("medical_director");
+  expect(button("Enter a case from 912")).toBeDefined();
 });
 
 it("says so when it cannot tell whether a case can be entered", async () => {

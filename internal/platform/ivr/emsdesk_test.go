@@ -228,6 +228,19 @@ func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
 	}
 }
 
+// An incident that ends after the list was read takes no escalation. That is no
+// failure, so the round goes on to the incidents after it.
+func TestAnIncidentThatEndsMeanwhileDoesNotStopTheRound(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	if _, err := d.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st.between = func() { st.over = true }
+	if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(a.originated) != 1 || len(st.rung) != 0 {
+		t.Errorf("%d calls, %v, coordinator %v", len(a.originated), err, st.rung)
+	}
+}
+
 func TestAConfirmedDeskCallRingsNoCoordinator(t *testing.T) {
 	d, _, st := desk(t, gazetteer(t))
 	if _, err := d.RunOnce(t.Context()); err != nil {

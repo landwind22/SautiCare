@@ -281,6 +281,24 @@ func TestOutgoingLinesAreCounted(t *testing.T) {
 	}
 }
 
+// A call that waited and is not needed any more must not leave the gauge at 1.
+func TestACallThatNoLongerWaitsIsNotCountedAsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := outgoing(t, &alertARI{channels: []ari.Channel{{ID: OutgoingPrefix + "a"}}}, 1)
+		if _, ok := l.take(t.Context()); ok || !l.Full() {
+			t.Fatal("the call did not wait")
+		}
+		time.Sleep(stillWaiting - time.Second)
+		if !l.Full() {
+			t.Error("the call no longer waits, a second before it would")
+		}
+		time.Sleep(2 * time.Second)
+		if l.Full() {
+			t.Error("a call that has not asked again still waits")
+		}
+	})
+}
+
 // With every line in use, an alert, a forwarding call and a desk call are not
 // claimed, so that each is placed once a line is free. The coordinator line is
 // rung all the same.

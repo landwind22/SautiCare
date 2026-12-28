@@ -27,9 +27,13 @@ type OutgoingLines struct {
 	log  *slog.Logger
 
 	mu     sync.Mutex
-	placed int // calls being placed, which Asterisk may not list yet
-	full   bool
+	placed int       // calls being placed, which Asterisk may not list yet
+	waited time.Time // when a call last had to wait; zero once one got a line
 }
+
+// stillWaiting is how long a call that had to wait counts as waiting: it asks
+// again every few seconds, unless its incident is over.
+const stillWaiting = 30 * time.Second
 
 // NewOutgoingLines counts with list, which names every live channel.
 func NewOutgoingLines(most int, list func(context.Context) ([]ari.Channel, error), log *slog.Logger) (*OutgoingLines, error) {
@@ -59,13 +63,14 @@ func (l *OutgoingLines) take(ctx context.Context) (done func(), ok bool) {
 			open++
 		}
 	}
-	was := l.full
-	if l.full = err == nil && open >= l.max; l.full {
-		if !was {
+	if err == nil && open >= l.max {
+		if !l.fullLocked() {
 			l.log.Warn("every line for outgoing calls is in use; calls wait", "lines", l.max)
 		}
+		l.waited = time.Now()
 		return nil, false
 	}
+	l.waited = time.Time{}
 	l.placed++
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
@@ -74,12 +79,16 @@ func (l *OutgoingLines) take(ctx context.Context) (done func(), ok bool) {
 	}), true
 }
 
-// Full reports whether the last call that asked for a line had to wait.
+// Full reports whether a call waits for a line.
 func (l *OutgoingLines) Full() bool {
 	if l == nil {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.full
+	return l.fullLocked()
+}
+
+func (l *OutgoingLines) fullLocked() bool {
+	return !l.waited.IsZero() && time.Since(l.waited) < stillWaiting
 }

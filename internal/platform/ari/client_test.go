@@ -103,6 +103,56 @@ func TestClientAnswersPlaysAndHangsUp(t *testing.T) {
 	}
 }
 
+// ADR-0073: the calls that Sauti places have IDs that any instance can count, and
+// a call that is put through carries the wish to come back.
+func TestClientNamesItsCallsAndAsksForTheirReturn(t *testing.T) {
+	f, plain := newPair(t)
+	ctx := context.Background()
+	if id, err := plain.Originate(ctx, "PJSIP/1@t", "912", nil, time.Second); err != nil || id != "out-1" {
+		t.Errorf("without a prefix Asterisk chooses the ID: %q %v", id, err)
+	}
+	cfg := plain.cfg
+	cfg.ChannelPrefix = "sauti-out-"
+	named, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err1 := named.Originate(ctx, "PJSIP/1@t", "912", nil, time.Second)
+	second, err2 := named.Originate(ctx, "PJSIP/1@t", "912", nil, time.Second)
+	if err1 != nil || err2 != nil || first == second || !strings.HasPrefix(first, "sauti-out-") || !strings.HasPrefix(second, "sauti-out-") {
+		t.Errorf("IDs %q %q, %v %v", first, second, err1, err2)
+	}
+	cfg.ChannelPrefix = "a/../b"
+	if _, err := New(cfg); err == nil {
+		t.Error("a prefix that would change the request's path was accepted")
+	}
+
+	f.StartCall("chan-1", "")
+	if err := named.SetReturn(ctx, "chan-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := named.SetReturn(ctx, "chan/../x"); err == nil {
+		t.Error("a channel ID with a path separator was sent")
+	}
+	if err := named.Continue(ctx, "chan-1", "sauti-ivr-fallback", "s", 1); err != nil {
+		t.Fatal(err)
+	}
+	chans, err := named.ListChannels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, ch := range chans {
+		ids[ch.ID] = ch.Context
+	}
+	if want := map[string]string{"out-1": "", first: "", second: "", "chan-1": "sauti-ivr-fallback"}; !reflect.DeepEqual(ids, want) {
+		t.Errorf("channels and where they are = %v, want %v", ids, want)
+	}
+	if !f.NobodyAnswers("chan-1") || f.NobodyAnswers("chan-1") {
+		t.Error("the call must come back once")
+	}
+}
+
 func TestClientReconnects(t *testing.T) {
 	f, c := newPair(t)
 	ch, _ := stream(t, c)
@@ -385,7 +435,7 @@ func TestAContinuedChannelLeavesTheApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.ListChannels(context.Background())
-	if err != nil || !reflect.DeepEqual(got, []Channel{{ID: "chan-9"}}) {
+	if err != nil || !reflect.DeepEqual(got, []Channel{{ID: "chan-9", Context: "sauti-ivr-fallback"}}) {
 		t.Fatalf("channels %+v %v", got, err)
 	}
 }
