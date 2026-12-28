@@ -132,6 +132,47 @@ func TestMergeCarriesSeverityAndEscalation(t *testing.T) {
 	}
 }
 
+// ADR-0073: a red report rings the coordinator line once for each case. Two that
+// rang before the store joined them make one, and one takes its ring to a case
+// that had none.
+func TestARedReportTakesItsRingToTheCaseOnce(t *testing.T) {
+	c := pgtest.Cluster(t)
+	s := storeAs(t, c, "op_intake")
+	ctx := t.Context()
+	for col, first := range map[int]bool{905: true, 925: false} {
+		var survivor incident.Opened
+		for i, rang := range []bool{first, true, true} {
+			o := classifiedAs(t, s, "trauma", incident.SevRed, false)
+			if rang {
+				if _, err := s.Append(ctx, incident.AppendParams{IncidentID: o.IncidentID, Type: incident.EvEscalated, Payload: json.RawMessage(`{"reason":"red_report"}`),
+					ActorKind: incident.ActorSystem, IdemKey: incident.EscalationKey(incident.ReasonRedReport, "")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := dispatchAs(s, o, "trauma", incident.SevRed, rang, incident.QualityLandmark, col)
+			if err != nil || out.Merged != (i > 0) {
+				t.Fatalf("report %d: %+v %v", i+1, out, err)
+			}
+			if i == 0 {
+				survivor = o
+			}
+		}
+		evs, err := s.Events(ctx, survivor.IncidentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range evs {
+			if e.Type == incident.EvEscalated {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("the first report rang %v: %d rings for the case, want one", first, n)
+		}
+	}
+}
+
 // I1 at store level: two calls located only to their ward, same category,
 // same zone, minutes apart, are both dispatched; neither is merged.
 func TestWardLevelCallsAreNotMerged(t *testing.T) {

@@ -148,6 +148,16 @@ type Flags struct {
 	// EMSAmbulanceRequest: the responder on scene can ask for an ambulance on
 	// the USSD menu (ADR-0063). 912 decides.
 	EMSAmbulanceRequest bool `yaml:"ems_ambulance_request"`
+	// RedToCoordinator: a red report rings the coordinator line as soon as the
+	// place is known, and a red caller on the voice line is put through at once
+	// (ADR-0073).
+	RedToCoordinator bool `yaml:"red_to_coordinator"`
+	// SilentToCoordinator: a caller who never presses a key is put through to a
+	// coordinator, instead of being cut off (ADR-0073).
+	SilentToCoordinator bool `yaml:"silent_to_coordinator"`
+	// EMSPhonedCases: a coordinator can enter a case that 912 phones in
+	// (ADR-0073).
+	EMSPhonedCases bool `yaml:"ems_phoned_cases"`
 }
 
 // Screens holds adapter-level caller copy, keyed by language ("en", "lg").

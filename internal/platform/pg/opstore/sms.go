@@ -193,6 +193,16 @@ func (s *Store) ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, 
 	return out, nil
 }
 
+// CoordinatorCallWaits is how long the coordinator call that is due longest has
+// been due (ivr-controller): 0 if none is.
+func (s *Store) CoordinatorCallWaits(ctx context.Context, retry time.Duration) (time.Duration, error) {
+	secs, err := s.q.CoordinatorCallWaits(ctx, pgtype.Interval{Microseconds: retry.Microseconds(), Valid: true})
+	if err != nil {
+		return 0, fmt.Errorf("opstore: coordinator call waits: %w", err)
+	}
+	return time.Duration(secs * float64(time.Second)), nil
+}
+
 // OldestUnacknowledgedEscalation reports the dead-man signal (intake-gw,
 // op_intake): the age in seconds of the oldest escalation no coordinator has
 // acknowledged on an open incident, and how many incidents hold one.

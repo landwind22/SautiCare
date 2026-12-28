@@ -42,6 +42,8 @@ type fakeARI struct {
 	failHangup   bool
 	lists        int    // ListChannels requests
 	onList       func() // runs inside ListChannels, before it answers
+	onContinue   func() // runs once Asterisk has moved the call on, before it answers
+	onHangup     func() // runs before Asterisk ends the call
 }
 
 func (f *fakeARI) SetReference(_ context.Context, ch, ref string) error {
@@ -51,6 +53,16 @@ func (f *fakeARI) SetReference(_ context.Context, ch, ref string) error {
 		return errors.New("asterisk: variable refused")
 	}
 	f.seq = append(f.seq, "ref "+ch+" "+ref)
+	return nil
+}
+
+func (f *fakeARI) SetReturn(_ context.Context, ch string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failRef {
+		return errors.New("asterisk: variable refused")
+	}
+	f.seq = append(f.seq, "return "+ch)
 	return nil
 }
 
@@ -119,16 +131,27 @@ func (f *fakeARI) StopPlayback(_ context.Context, pb string) error {
 
 func (f *fakeARI) Continue(_ context.Context, ch, dialContext, ext string, prio int) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.failContinue && (f.failContext == "" || f.failContext == dialContext) {
+		f.mu.Unlock()
 		return errors.New("asterisk: continue failed")
 	}
 	f.seq = append(f.seq, "continue "+ch)
 	f.continues = append(f.continues, ch+" "+dialContext+","+ext+","+string(rune('0'+prio)))
+	hook := f.onContinue
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 
 func (f *fakeARI) Hangup(_ context.Context, ch string) error {
+	f.mu.Lock()
+	hook := f.onHangup
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failHangup {
@@ -174,6 +197,15 @@ type scripted struct {
 	log         *fakeARI            // where HandOver notes itself among the ARI requests
 	onHand      func(callID string) // runs inside HandOver, before it returns
 	recorded    int                 // HandOver requests that succeeded
+	red         bool                // the finished report is red: PutThrough
+	noClosing   bool                // Unanswered has nothing to say
+}
+
+func (s *scripted) Unanswered(context.Context, string) (intake.Prompt, error) {
+	if s.noClosing {
+		return intake.Prompt{}, intake.ErrNothingToSay
+	}
+	return s.prompts[len(s.prompts)-1], nil
 }
 
 func (s *scripted) HandOver(_ context.Context, c intake.IVRCall, reason string) error {
@@ -237,7 +269,7 @@ func (s *scripted) AnswerIVR(_ context.Context, c intake.IVRCall, input string) 
 	s.inputs = append(s.inputs, input)
 	next := s.prompts[min(len(s.inputs), len(s.prompts)-1)]
 	c.Shown = next.Kind
-	return intake.IVRTurn{Call: c, Prompt: next}, nil
+	return intake.IVRTurn{Call: c, Prompt: next, PutThrough: s.red && next.End}, nil
 }
 
 func (s *scripted) answered() []string {

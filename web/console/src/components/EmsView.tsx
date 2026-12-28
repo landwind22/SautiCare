@@ -14,6 +14,7 @@ import { Panel } from "../ui/Panel";
 import { Empty, QueryState } from "../ui/QueryState";
 import { DeskCalls, EmsAnswers, EmsLinkProblems } from "./EmsIncident";
 import { IncidentDrawer } from "./IncidentDrawer";
+import { PhonedCases } from "./PhonedCases";
 
 interface EmsViewProps {
   snapshot: BoardSnapshot | null;
@@ -181,6 +182,8 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
 
   return (
     <div className="min-w-0 space-y-5">
+      <PhonedCases role={role} onEntered={onMutated} onOpen={setSelectedId} />
+
       <DeskPanel
         snapshot={snapshot}
         active={active}

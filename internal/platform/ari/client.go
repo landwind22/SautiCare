@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"uuid"
 
 	"github.com/coder/websocket"
 
@@ -74,6 +75,9 @@ type Config struct {
 	Password string
 	App      string // Stasis application name
 	Timeout  time.Duration
+	// ChannelPrefix begins the ID of each channel that Originate places. "" lets
+	// Asterisk choose the ID.
+	ChannelPrefix string
 }
 
 // Client talks to one Asterisk.
@@ -96,6 +100,9 @@ func New(cfg Config) (*Client, error) {
 	}
 	if cfg.User == "" || cfg.Password == "" || cfg.App == "" {
 		return nil, errors.New("ari: user, password and app are required")
+	}
+	if cfg.ChannelPrefix != "" && !safeID.MatchString(cfg.ChannelPrefix) {
+		return nil, errors.New("ari: a channel prefix is part of an identifier")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 5 * time.Second
@@ -172,7 +179,11 @@ func (e *statusError) Error() string {
 // channel's ID. When the callee answers, the channel's StasisStart carries
 // args. timeout is how long it rings.
 func (c *Client) Originate(ctx context.Context, endpoint, callerID string, args []string, timeout time.Duration) (string, error) {
-	return c.originate(ctx, "", endpoint, callerID, args, timeout)
+	channelID := ""
+	if c.cfg.ChannelPrefix != "" {
+		channelID = c.cfg.ChannelPrefix + uuid.NewV4().String()
+	}
+	return c.originate(ctx, channelID, endpoint, callerID, args, timeout)
 }
 
 // OriginateAs is Originate with a channel ID that the caller chooses. After a
@@ -313,6 +324,15 @@ func (c *Client) SetReference(ctx context.Context, channelID, ref string) error 
 
 var reference = regexp.MustCompile(`^[0-9][0-9 ]{0,19}$`)
 
+// SetReturn asks the fallback dialplan to bring the call back to the
+// application if no coordinator answers (SAUTI_RETURN; ADR-0073).
+func (c *Client) SetReturn(ctx context.Context, channelID string) error {
+	if err := ids(channelID); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/ari/channels/"+channelID+"/variable", url.Values{"variable": {"SAUTI_RETURN"}, "value": {"1"}})
+}
+
 // CreateBridge creates a mixing bridge for the masked bridge (Build Prompt
 // §10.5, ADR-0028): the two legs hear each other, and nothing is recorded —
 // no recording option exists in this client.
@@ -363,7 +383,8 @@ func (c *Client) ChannelExists(ctx context.Context, channelID string) (bool, err
 type Channel struct {
 	ID, App string
 	Args    []string
-	Up      bool // answered
+	Up      bool   // answered
+	Context string // where in the dialplan it is, or was before the application
 }
 
 // Arg is argument i, or "" if there is none.
@@ -385,6 +406,7 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 		ID       string `json:"id"`
 		State    string `json:"state"`
 		Dialplan struct {
+			Context string `json:"context"`
 			AppName string `json:"app_name"`
 			AppData string `json:"app_data"`
 		} `json:"dialplan"`
@@ -397,7 +419,7 @@ func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
 		if !safeID.MatchString(r.ID) {
 			continue
 		}
-		ch := Channel{ID: r.ID, Up: r.State == "Up"}
+		ch := Channel{ID: r.ID, Up: r.State == "Up", Context: r.Dialplan.Context}
 		if strings.EqualFold(r.Dialplan.AppName, "Stasis") {
 			parts := strings.Split(r.Dialplan.AppData, ",")
 			ch.App, ch.Args = parts[0], parts[1:]

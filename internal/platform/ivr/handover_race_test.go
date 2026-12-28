@@ -40,6 +40,7 @@ func (s *stasisARI) Play(_ context.Context, ch, _ string, _ []string) error {
 }
 func (s *stasisARI) StopPlayback(context.Context, string) error         { return nil }
 func (s *stasisARI) SetReference(context.Context, string, string) error { return nil }
+func (s *stasisARI) SetReturn(context.Context, string) error            { return nil }
 func (s *stasisARI) Continue(_ context.Context, ch, _, _ string, _ int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -75,6 +75,7 @@ type fakeStore struct {
 	incID         uuid.UUID
 	ref           incident.Reference
 	control       opstore.ConsoleDispatchControl
+	phonedIn      map[uuid.UUID]uuid.UUID // incident → who entered it
 }
 
 func newFakeStore() *fakeStore {
@@ -164,6 +165,10 @@ func (f *fakeStore) ConsoleAcknowledgeEscalation(_ context.Context, _ uuid.UUID,
 }
 func (f *fakeStore) ConsoleCloseIncident(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID) (string, error) {
 	return "closed", nil
+}
+func (f *fakeStore) ConsoleRecordPhonedIn(_ context.Context, id, staff uuid.UUID) error {
+	f.phonedIn = map[uuid.UUID]uuid.UUID{id: staff}
+	return nil
 }
 func (f *fakeStore) ConsoleListResponders(_ context.Context) ([]responder.Responder, error) {
 	return nil, nil

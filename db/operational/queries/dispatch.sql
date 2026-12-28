@@ -274,6 +274,19 @@ SELECT c.incident_id::uuid AS incident_id, c.seq::bigint AS seq, c.reasons::text
 FROM op.claim_coordinator_calls(sqlc.arg(retry)::interval, sqlc.arg(max_rows)::int)
      AS c(incident_id, seq, reasons, roles, reference, calls, severity);
 
+-- name: CoordinatorCallWaits :one
+-- How long the coordinator call that is due longest has been due, on the
+-- database's clock (0 when none is; ADR-0073). Due is as in
+-- op.claim_coordinator_calls: never rung, or last rung longer than retry ago.
+SELECT coalesce(extract(epoch FROM clock_timestamp() - min(d.since)), 0)::float8 AS seconds
+FROM (SELECT greatest(min(e.recorded_at), max(c.last_call_at) + sqlc.arg(retry)::interval) AS since
+        FROM op.incident_events e
+        JOIN op.incidents i ON i.id = e.incident_id
+        LEFT JOIN op.coordinator_calls c ON c.incident_id = e.incident_id
+       WHERE e.type = 'incident.escalated' AND i.state NOT IN ('closed', 'merged') AND e.seq > coalesce(c.acked_seq, 0)
+       GROUP BY e.incident_id) d
+WHERE d.since < clock_timestamp();
+
 -- name: OldestUnacknowledgedEscalation :one
 -- The dead-man signal (tier 3; intake-gw as op_intake): how many open
 -- incidents hold an escalation no coordinator has acknowledged, and the age

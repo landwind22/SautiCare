@@ -55,6 +55,7 @@ type intakeRig struct {
 	logs   *syncBuffer
 	keys   *devkeys.Store // shared by every process, as OpenBao is in production
 	beside sync.WaitGroup // what the front door does beside the calls
+	flags  config.Flags   // set in the voice line besides those of the repository
 }
 
 // newIntakeRig runs intake-gw's components (the front door over

@@ -48,6 +48,7 @@ func (s *Store) ReportingFacts(ctx context.Context, from, to time.Time) ([]repor
 			FacilityMFLCode:     r.FacilityMflCode,
 			TransportMode:       reporting.TransportUnknown,
 			T1:                  r.T1.Time.UTC(),
+			CalledAt:            tsOpt(r.CalledAt),
 			T2:                  tsOpt(r.T2),
 			T3:                  tsOpt(r.T3),
 			T4:                  tsOpt(r.T4),

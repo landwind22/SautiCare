@@ -189,6 +189,49 @@ func TestBridgeCallerOfAMergedReport(t *testing.T) {
 	}
 }
 
+// ADR-0073: the responder rings the number that 912 gave for a case, so whoever
+// rings back from it reaches them. Once the case has joined a caller's report,
+// the responder rings that caller, and the number that 912 gave reaches nobody.
+func TestBridgeNumberThat912Gave(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := pgtest.Context(t)
+	owner := r.c.Owner(t, pg.StoreOperational)
+	vht := r.responder(t, responder.RoleVHT)
+	given := crypto.MAC{KeyID: "dev:k:2", Sum: append(make([]byte, 31), 7)}
+	p := openParams(t)
+	p.PhoneMAC = given
+	entry, err := r.intake.OpenIncident(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendEv(t, r.intake, entry.IncidentID, incident.EvClassified, `{"severity":"red"}`, "tool1-test+sha256:000000000000")
+	appendEv(t, r.intake, entry.IncidentID, incident.EvDispatchReady, `{"zone":{"col":902,"row":84},"location_quality":"landmark"}`, "")
+	if _, err := owner.Exec(ctx, "UPDATE op.sessions SET channel = 'console' WHERE incident_id = $1", entry.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	reaches := func(when string, reports, helpers int) {
+		t.Helper()
+		if o, err := r.ivr.OpenReportsForCaller(ctx, []crypto.MAC{given}); err != nil || len(o) != reports {
+			t.Errorf("%s: open reports %+v %v, want %d", when, o, err, reports)
+		}
+		if got, err := r.ivr.BridgeTargetsForCaller(ctx, []crypto.MAC{given}); err != nil || len(got) != helpers {
+			t.Errorf("%s: responders %+v %v, want %d", when, got, err, helpers)
+		}
+	}
+	reaches("nobody has accepted the case", 1, 0)
+	absorb(t, r.intake, incident.Opened{IncidentID: r.incident}, entry)
+	reaches("the case has joined a caller's report", 0, 0)
+	if _, err := r.intake.AcceptAlert(ctx, r.issue(t, r.incident, vht, responder.RoleVHT).AlertID, vht); err != nil {
+		t.Fatal(err)
+	}
+	reaches("a responder comes to the caller", 0, 0)
+	// The other way round: the case that 912 phoned in is the one that goes on.
+	if _, err := owner.Exec(ctx, "UPDATE op.sessions SET incident_id = $1 WHERE incident_id = $2", r.incident, entry.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	reaches("a responder comes to the case", 1, 1)
+}
+
 // UX-1 (ADR-0029 rule 3): a caller of the bridge whose report has nobody
 // assigned is found by their number (op_ivr). The bridge records one
 // bridge_unanswered escalation per bridge call (a responder who did not

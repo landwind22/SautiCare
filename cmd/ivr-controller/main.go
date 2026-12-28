@@ -17,6 +17,7 @@
 //	SAUTI_ARI_CALLER_ID   the number responders see on an alert call (placeholder until P0)
 //	SAUTI_COORDINATOR_DIAL the coordinator line rung about every escalation (endpoint; placeholder until P0); unset: no escalation calls
 //	SAUTI_COORDINATOR_LINES calls the coordinator line takes at once (default 1): never rung twice at once
+//	SAUTI_OUTBOUND_LINES  the most calls that Sauti has open at once, so that lines of the trunk stay free for callers (1-500); unset: no limit
 //	SAUTI_ARI_CALLER_ID also the number both parties of the masked bridge see (the bridge needs it and SAUTI_ARI_DIAL)
 //	SAUTI_OUTBOUND_NO_INPUT an answered forwarding or coordinator call with no key for this long is hung up (default 2m; 1m-10m)
 //	SAUTI_ADMIN_ADDR      health and metrics (default 127.0.0.1:9101)
@@ -177,7 +178,9 @@ func run(log *slog.Logger) error {
 	pg.ExportPool(reg, pool)
 	dial, line, callerID := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL"), os.Getenv("SAUTI_ARI_CALLER_ID")
 	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
-	ctrl := ivr.New(client, built.Service, log, callOptions(reg, store, ids, cfg.Intake.ResumeWindow.Duration, log, dial, callerID))
+	opt := callOptions(reg, store, ids, cfg.Intake.ResumeWindow.Duration, log, dial, callerID)
+	opt.SilentToCoordinator = cfg.Flags.SilentToCoordinator
+	ctrl := ivr.New(client, built.Service, log, opt)
 
 	admin := http.NewServeMux()
 	admin.Handle("/livez", health.Handler(map[string]health.Check{}, nil))
@@ -215,13 +218,29 @@ func run(log *slog.Logger) error {
 	var placeCalls func(context.Context) error
 	if dial != "" || line != "" {
 		alertApp := env.Default("SAUTI_ARI_ALERT_APP", "sauti-alerts")
-		alertClient, err := ari.New(ari.Config{
-			BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),
-			Password: password, App: alertApp, Timeout: 5 * time.Second,
-		})
+		most, err := outgoingSetting(os.Getenv("SAUTI_OUTBOUND_LINES"))
 		if err != nil {
 			return err
 		}
+		ariConfig := ari.Config{
+			BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),
+			Password: password, App: alertApp, Timeout: 5 * time.Second,
+		}
+		if most > 0 {
+			ariConfig.ChannelPrefix = ivr.OutgoingPrefix
+		}
+		alertClient, err := ari.New(ariConfig)
+		if err != nil {
+			return err
+		}
+		var lines *ivr.OutgoingLines
+		if most > 0 {
+			if lines, err = ivr.NewOutgoingLines(most, alertClient.ListChannels, log); err != nil {
+				return err
+			}
+		}
+		reg.GaugeFunc("sauti_ivr_outbound_lines_full", "1 while calls that Sauti places wait for one of SAUTI_OUTBOUND_LINES.",
+			func() float64 { return map[bool]float64{true: 1}[lines.Full()] })
 		noInput, err := noInputSetting(os.Getenv("SAUTI_OUTBOUND_NO_INPUT"))
 		if err != nil {
 			return err
@@ -232,13 +251,13 @@ func run(log *slog.Logger) error {
 		if dial != "" {
 			calls, err := ivr.NewAlertCalls(ivr.AlertCallsConfig{ARI: alertClient, Store: store, Opener: crypto.NewEnvelope(keys, rand.Reader),
 				Dial: dial, CallerID: callerID, After: cfg.Dispatch.VoiceFallbackAfter.Duration, Copy: cfg.Responder,
-				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log})
+				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log, Lines: lines})
 			if err != nil {
 				return err
 			}
 			// Forwarded health centres are called (press 1 to acknowledge).
 			forwards, err := ivr.NewForwardCalls(ivr.ForwardCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
-				Gazetteer: built.Gazetteer, Log: log, NoInput: noInput})
+				Gazetteer: built.Gazetteer, Log: log, NoInput: noInput, Lines: lines})
 			if err != nil {
 				return err
 			}
@@ -260,7 +279,7 @@ func run(log *slog.Logger) error {
 			// (ADR-0063, Option A). It ships off.
 			if cfg.Flags.EMSDeskNotify {
 				if out.Desk, err = ivr.NewDeskCalls(ivr.DeskCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
-					Gazetteer: built.Gazetteer, Log: log}); err != nil {
+					Gazetteer: built.Gazetteer, Log: log, Lines: lines}); err != nil {
 					return err
 				}
 				loops = append(loops, func(lctx context.Context) error { return out.Desk.Run(lctx, 2*time.Second, onErr) })
@@ -271,9 +290,9 @@ func run(log *slog.Logger) error {
 		// Every escalation rings the coordinator line until acknowledged
 		// (rule 3.14).
 		if line != "" {
-			lines := 1
+			atOnce := 1
 			if v := os.Getenv("SAUTI_COORDINATOR_LINES"); v != "" {
-				if lines, err = strconv.Atoi(v); err != nil || lines < 1 || lines > 50 {
+				if atOnce, err = strconv.Atoi(v); err != nil || atOnce < 1 || atOnce > 50 {
 					return fmt.Errorf("SAUTI_COORDINATOR_LINES must be 1-50, got %q", v)
 				}
 			}
@@ -284,9 +303,13 @@ func run(log *slog.Logger) error {
 			if backup == "" {
 				log.Warn("SAUTI_COORDINATOR_BACKUP_DIAL is not set: an unanswered escalation rings only the coordinator line")
 			}
-			if out.Coordinator, err = ivr.NewCoordinatorCalls(ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
-				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: lines, Log: log, NoInput: noInput,
-				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}); err != nil {
+			coordinator := ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
+				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: atOnce, Log: log, NoInput: noInput,
+				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}
+			if cfg.Flags.RedToCoordinator || cfg.Flags.SilentToCoordinator {
+				coordinator.Callers = ivr.CallersPutThrough(alertClient.ListChannels)
+			}
+			if out.Coordinator, err = ivr.NewCoordinatorCalls(coordinator); err != nil {
 				return err
 			}
 			loops = append(loops, func(lctx context.Context) error { return out.Coordinator.Run(lctx, 5*time.Second, onErr) })
@@ -341,12 +364,25 @@ func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys,
 		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up, or whose waiting report could not ring the coordinator line."),
 		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
 		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
-		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
+		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on."),
+		PutThrough:       reg.Counter("sauti_ivr_put_through_total", "Red and silent callers put through to a coordinator as intended.")}
 	if dial != "" && callerID != "" {
 		o.Beside = &sync.WaitGroup{}
 		o.Offers = ivr.Offers(store, ids, resume, o.Beside, o.LookupFailures, log)
 	}
 	return o
+}
+
+// outgoingSetting reads SAUTI_OUTBOUND_LINES (0: no limit).
+func outgoingSetting(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 500 {
+		return 0, fmt.Errorf("SAUTI_OUTBOUND_LINES must be 1-500, got %q", v)
+	}
+	return n, nil
 }
 
 // noInputSetting reads SAUTI_OUTBOUND_NO_INPUT: how long an answered

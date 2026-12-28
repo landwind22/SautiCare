@@ -4,6 +4,8 @@ export interface ActionError {
   message: string;
   /** The server wants a recent sign-in (RFC 9470), not a different request. */
   stepUp: boolean;
+  /** The server did not say whether the action took effect. */
+  unconfirmed?: boolean;
 }
 
 const UNCONFIRMED =
@@ -64,6 +66,7 @@ export function describeActionError(
       return { message: `${failed} ${detail}`, stepUp: false };
     default:
       return {
+        unconfirmed: true,
         message: [`${action} was not confirmed.`, detail, unconfirmed].filter(Boolean).join(" "),
         stepUp: false,
       };

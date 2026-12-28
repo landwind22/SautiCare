@@ -7,9 +7,19 @@ WITH win AS (
            coalesce(i.age_band, '')::text AS age_band,
            coalesce(i.ward, '')::text AS ward,
            i.t1, i.t2, i.t3, i.t4, i.t5, i.t6, i.t7,
+           -- When the first person called about it. A case that a coordinator entered
+           -- has no such time (ADR-0073), also after it has joined another.
+           least(CASE WHEN i.channel <> 'console' THEN i.created_at END,
+                 (SELECT min(a.value::timestamptz) FROM jsonb_each_text(i.absorbed) AS a
+                    JOIN op.incidents x ON x.id = a.key::uuid
+                   WHERE x.channel <> 'console'))::timestamptz AS called_at,
            i.escalated,
            i.flags,
-           (SELECT count(*)::int FROM jsonb_object_keys(i.absorbed)) AS absorbed_count,
+           -- The calls about it after the first one. An entry of a coordinator is no call.
+           greatest((SELECT count(*) FROM jsonb_object_keys(i.absorbed) AS a
+                       LEFT JOIN op.incidents x ON x.id = a::uuid
+                      WHERE x.channel IS DISTINCT FROM 'console')
+                    - CASE WHEN i.channel = 'console' THEN 1 ELSE 0 END, 0)::int AS absorbed_count,
            coalesce((SELECT f.facility_id FROM op.forwards f
                       WHERE f.incident_id = i.id AND f.acknowledged_at IS NOT NULL
                       ORDER BY f.acknowledged_at DESC, f.facility_id ASC LIMIT 1), '')::text AS destination_facility,
@@ -47,7 +57,7 @@ SELECT w.state,
        w.age_band,
        w.ward,
        coalesce(nullif(wd.dhis2_orgunit_id, ''), w.ward)::text AS ward_org_unit,
-       w.t1, w.t2, w.t3, w.t4, w.t5, w.t6, w.t7,
+       w.t1, w.t2, w.t3, w.t4, w.t5, w.t6, w.t7, w.called_at,
        w.escalated,
        w.flags,
        w.absorbed_count,

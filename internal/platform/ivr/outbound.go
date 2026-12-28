@@ -305,6 +305,7 @@ type ForwardCallsConfig struct {
 	Log       *slog.Logger
 	OpTimeout time.Duration
 	NoInput   time.Duration // the longest an answered call goes without a key it offers (default DefaultNoInput)
+	Lines     *OutgoingLines
 }
 
 // ForwardCalls calls forwarded health centres: press 1 to acknowledge.
@@ -472,6 +473,8 @@ func (f *ForwardCalls) sounds(facts dispatch.MessageFacts) []string {
 // CoordinatorStore is the store as coordinator calls see it (op_ivr).
 type CoordinatorStore interface {
 	ClaimCoordinatorCalls(ctx context.Context, retry time.Duration, limit int) ([]dispatch.CoordinatorCall, error)
+	// CoordinatorCallWaits is how long the call that is due longest has been due.
+	CoordinatorCallWaits(ctx context.Context, retry time.Duration) (time.Duration, error)
 	AcknowledgeCoordinatorCall(ctx context.Context, incidentID uuid.UUID, seq int64) error
 	// EscalationAcknowledged reports whether a coordinator has acknowledged the
 	// incident's escalations up to seq.
@@ -507,6 +510,32 @@ type CoordinatorCallsConfig struct {
 	// (escalation.backup_after_calls; default 3). "" is no tier 2.
 	BackupEndpoint   string
 	BackupAfterCalls int
+	// Callers names the callers that the fallback dialplan is putting through to
+	// this same line (CallersPutThrough; ADR-0073). Each holds a call of the line,
+	// so that Sauti's own call does not make it busy for them. nil: not asked.
+	Callers func(ctx context.Context) ([]string, error)
+}
+
+// callerHolds is the longest that an emergency waits because callers who are put
+// through hold the line: three rings of 30 s, and the messages between them. It
+// is measured on the emergency that waits longest, by the store's clock. So
+// neither a long conversation, nor one caller after another, nor a change of
+// leader holds it back for longer: the line is then rung as if no caller held it,
+// and after a few rings the backup line too.
+const callerHolds = 2 * time.Minute
+
+// CallersPutThrough reads from Asterisk which calls are in the fallback dialplan.
+func CallersPutThrough(list func(context.Context) ([]ari.Channel, error)) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		chans, err := list(ctx)
+		var out []string
+		for _, ch := range chans {
+			if ch.Context == FallbackContext && ch.App == "" {
+				out = append(out, ch.ID)
+			}
+		}
+		return out, err
+	}
 }
 
 // ringMargin is how long after the ring time an unanswered call still holds
@@ -534,6 +563,35 @@ type CoordinatorCalls struct {
 	// unknown is since when Asterisk has not said which calls it holds (zero: it
 	// has). One that an earlier leader placed may be on the line.
 	unknown time.Time
+}
+
+// leftByCallers is how many of the free calls of the line are left once each
+// caller who is put through has one. All are if Asterisk or the store does not
+// answer, or if an emergency has waited long enough. Fewer would not do: the
+// gravest case is rung about first, and not the one that has waited.
+func (k *CoordinatorCalls) leftByCallers(ctx context.Context, free int) int {
+	if k.c.Callers == nil {
+		return free
+	}
+	ids, err := bounded(ctx, k.c.OpTimeout, k.c.Callers)
+	if err != nil {
+		k.c.Log.Error("Asterisk did not say which callers are put through; ringing the coordinator line", "err", err)
+		return free
+	}
+	if len(ids) == 0 {
+		return free
+	}
+	waited, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) (time.Duration, error) {
+		return k.c.Store.CoordinatorCallWaits(c, k.c.Retry)
+	})
+	if err != nil {
+		k.c.Log.Error("the store did not say how long the coordinator line has not been rung; ringing it", "err", err)
+		return free
+	}
+	if waited >= callerHolds {
+		return free
+	}
+	return max(free-len(ids), 0)
 }
 
 // lineUnknownFor is how long a line that may be in use is not rung. After that
@@ -608,6 +666,9 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 	unknown := !k.unknown.IsZero() && now.Sub(k.unknown) < lineUnknownFor
 	k.mu.Unlock()
 	if free <= 0 || unknown {
+		return 0, nil
+	}
+	if free = k.leftByCallers(ctx, free); free == 0 {
 		return 0, nil
 	}
 	due, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) ([]dispatch.CoordinatorCall, error) {

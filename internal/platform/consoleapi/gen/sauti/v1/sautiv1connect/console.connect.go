@@ -59,6 +59,10 @@ const (
 	// ConsoleServiceCloseIncidentProcedure is the procedure name of the ConsoleService's CloseIncident
 	// RPC.
 	ConsoleServiceCloseIncidentProcedure = "/sauti.v1.ConsoleService/CloseIncident"
+	// ConsoleServiceGetCaseFormProcedure is the procedure name of the ConsoleService's GetCaseForm RPC.
+	ConsoleServiceGetCaseFormProcedure = "/sauti.v1.ConsoleService/GetCaseForm"
+	// ConsoleServiceEnterCaseProcedure is the procedure name of the ConsoleService's EnterCase RPC.
+	ConsoleServiceEnterCaseProcedure = "/sauti.v1.ConsoleService/EnterCase"
 	// ConsoleServiceListRespondersProcedure is the procedure name of the ConsoleService's
 	// ListResponders RPC.
 	ConsoleServiceListRespondersProcedure = "/sauti.v1.ConsoleService/ListResponders"
@@ -201,6 +205,20 @@ var (
 			Procedure:  ConsoleServiceCloseIncidentProcedure,
 		}
 	})
+	consoleServiceGetCaseFormSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("GetCaseForm"),
+			Procedure:  ConsoleServiceGetCaseFormProcedure,
+		}
+	})
+	consoleServiceEnterCaseSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("EnterCase"),
+			Procedure:  ConsoleServiceEnterCaseProcedure,
+		}
+	})
 	consoleServiceListRespondersSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -337,6 +355,8 @@ type ConsoleServiceClient interface {
 	AcknowledgeEscalation(context.Context, *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error)
 	RevealCallerPhone(context.Context, *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error)
 	CloseIncident(context.Context, *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error)
+	GetCaseForm(context.Context, *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error)
+	EnterCase(context.Context, *v1.EnterCaseRequest) (*v1.EnterCaseResponse, error)
 	ListResponders(context.Context, *v1.ListRespondersRequest) (*v1.ListRespondersResponse, error)
 	GetResponderHistory(context.Context, *v1.GetResponderHistoryRequest) (*v1.GetResponderHistoryResponse, error)
 	SetResponderGates(context.Context, *v1.SetResponderGatesRequest) (*v1.SetResponderGatesResponse, error)
@@ -398,6 +418,8 @@ type ConsoleServiceHandler interface {
 	AcknowledgeEscalation(context.Context, *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error)
 	RevealCallerPhone(context.Context, *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error)
 	CloseIncident(context.Context, *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error)
+	GetCaseForm(context.Context, *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error)
+	EnterCase(context.Context, *v1.EnterCaseRequest) (*v1.EnterCaseResponse, error)
 	ListResponders(context.Context, *v1.ListRespondersRequest) (*v1.ListRespondersResponse, error)
 	GetResponderHistory(context.Context, *v1.GetResponderHistoryRequest) (*v1.GetResponderHistoryResponse, error)
 	SetResponderGates(context.Context, *v1.SetResponderGatesRequest) (*v1.SetResponderGatesResponse, error)
@@ -435,6 +457,8 @@ func RegisterConsoleServiceHandler(server *connect.Server, svc ConsoleServiceHan
 		connect.Method{Spec: consoleServiceAcknowledgeEscalationSpec(), Handler: adapter.acknowledgeEscalation},
 		connect.Method{Spec: consoleServiceRevealCallerPhoneSpec(), Handler: adapter.revealCallerPhone},
 		connect.Method{Spec: consoleServiceCloseIncidentSpec(), Handler: adapter.closeIncident},
+		connect.Method{Spec: consoleServiceGetCaseFormSpec(), Handler: adapter.getCaseForm},
+		connect.Method{Spec: consoleServiceEnterCaseSpec(), Handler: adapter.enterCase},
 		connect.Method{Spec: consoleServiceListRespondersSpec(), Handler: adapter.listResponders},
 		connect.Method{Spec: consoleServiceGetResponderHistorySpec(), Handler: adapter.getResponderHistory},
 		connect.Method{Spec: consoleServiceSetResponderGatesSpec(), Handler: adapter.setResponderGates},
@@ -524,6 +548,14 @@ func (UnimplementedConsoleServiceHandler) RevealCallerPhone(context.Context, *v1
 
 func (UnimplementedConsoleServiceHandler) CloseIncident(context.Context, *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.CloseIncident is not implemented")
+}
+
+func (UnimplementedConsoleServiceHandler) GetCaseForm(context.Context, *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.GetCaseForm is not implemented")
+}
+
+func (UnimplementedConsoleServiceHandler) EnterCase(context.Context, *v1.EnterCaseRequest) (*v1.EnterCaseResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.EnterCase is not implemented")
 }
 
 func (UnimplementedConsoleServiceHandler) ListResponders(context.Context, *v1.ListRespondersRequest) (*v1.ListRespondersResponse, error) {
@@ -697,6 +729,22 @@ func (c *consoleServiceClient) RevealCallerPhone(ctx context.Context, req *v1.Re
 func (c *consoleServiceClient) CloseIncident(ctx context.Context, req *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error) {
 	var res v1.CloseIncidentResponse
 	if err := c.client.CallUnary(ctx, consoleServiceCloseIncidentSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *consoleServiceClient) GetCaseForm(ctx context.Context, req *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error) {
+	var res v1.GetCaseFormResponse
+	if err := c.client.CallUnary(ctx, consoleServiceGetCaseFormSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *consoleServiceClient) EnterCase(ctx context.Context, req *v1.EnterCaseRequest) (*v1.EnterCaseResponse, error) {
+	var res v1.EnterCaseResponse
+	if err := c.client.CallUnary(ctx, consoleServiceEnterCaseSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -986,6 +1034,30 @@ func (h consoleServiceHandler) closeIncident(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.CloseIncident(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h consoleServiceHandler) getCaseForm(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetCaseFormRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetCaseForm(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h consoleServiceHandler) enterCase(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.EnterCaseRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.EnterCase(ctx, &req)
 	if err != nil {
 		return err
 	}

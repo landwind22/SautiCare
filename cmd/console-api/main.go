@@ -7,6 +7,8 @@
 //	SAUTI_ENV                   dev | test | production
 //	SAUTI_OP_DSN                operational store DSN, role op_console
 //	SAUTI_OP_SESSION_DSN        operational store DSN, role op_session (dedicated session & pending-auth store)
+//	SAUTI_OP_INTAKE_DSN         operational store DSN, role op_intake; required with ems_phoned_cases on, and not read otherwise (ADR-0073)
+//	SAUTI_RULES_ROOT            directory that holds triage-rules/, for the same flag (default .)
 //	SAUTI_OP_READONLY_DSN       optional operational store DSN, role op_readonly (for MoH SP II & financing reports)
 //	SAUTI_HTTP_ADDR             API/web listener (default 127.0.0.1:8081)
 //	SAUTI_ADMIN_ADDR            health and metrics listener (default 127.0.0.1:9104)
@@ -64,6 +66,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/openbao"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/wiring"
 )
 
 func main() {
@@ -94,6 +97,9 @@ func run(log *slog.Logger) error {
 		}
 		if env.Default("SAUTI_EMS_ANSWERS_URL", "") != "" {
 			return errors.New("console-api: SAUTI_EMS_ANSWERS_URL is forbidden in production: the link with 912 is a draft")
+		}
+		if cfg.Flags.EMSPhonedCases {
+			return errors.New("console-api: ems_phoned_cases is refused in production: a case is sealed with intake's keys, and OpenBao does not hold them yet")
 		}
 		if err := cfg.ProductionReady(); err != nil {
 			return err
@@ -278,6 +284,31 @@ func run(log *slog.Logger) error {
 	}
 
 	reg := metrics.NewRegistry()
+	ready := map[string]health.Check{
+		"op_db":         func(c context.Context) error { return opPool.Ping(c) },
+		"op_session_db": func(c context.Context) error { return sessPool.Ping(c) },
+	}
+	if roPing != nil {
+		ready["op_ro_db"] = roPing
+	}
+	// The console's own database role cannot open a case. Only with the flag on
+	// does it hold the role that can.
+	var cases consoleapi.CaseDesk
+	if cfg.Flags.EMSPhonedCases {
+		intakeDSN, err := env.Required("SAUTI_OP_INTAKE_DSN")
+		if err != nil {
+			return err
+		}
+		pool, err := pg.Connect(ctx, intakeDSN, "console-api-intake", 4)
+		if err != nil {
+			return err
+		}
+		defer lifecycle.Close(pool.Close)
+		if cases, err = caseDesk(ctx, cfg, opstore.New(pool), keys); err != nil {
+			return err
+		}
+		ready["op_intake_db"] = pool.Ping
+	}
 	handler, err := consoleapi.NewHandler(consoleapi.ServerConfig{
 		Store:              store,
 		SessionStore:       sessionStore,
@@ -300,18 +331,12 @@ func run(log *slog.Logger) error {
 		StepUpMaxAge:       stepUpMaxAge,
 		EMS:                ems,
 		DeskCallsOn:        cfg.Flags.EMSDeskNotify,
+		Cases:              cases,
 	})
 	if err != nil {
 		return err
 	}
 
-	ready := map[string]health.Check{
-		"op_db":         func(c context.Context) error { return opPool.Ping(c) },
-		"op_session_db": func(c context.Context) error { return sessPool.Ping(c) },
-	}
-	if roPing != nil {
-		ready["op_ro_db"] = roPing
-	}
 	adminMux := http.NewServeMux()
 	adminMux.Handle("/", health.Handler(map[string]health.Check{"self": func(context.Context) error { return nil }}, ready))
 	adminMux.Handle("GET /metrics", reg.Handler())
@@ -358,4 +383,24 @@ func run(log *slog.Logger) error {
 	_ = apiSrv.Shutdown(shutCtx)
 	_ = adminSrv.Shutdown(shutCtx)
 	return err
+}
+
+// caseDesk builds intake as intake-gw does, with the same rules, places and
+// checks, so a case that 912 phones in is decided on like a caller's.
+func caseDesk(ctx context.Context, cfg config.Bundle, store *opstore.Store, keys crypto.KeyProvider) (consoleapi.CaseDesk, error) {
+	root := env.Default("SAUTI_RULES_ROOT", ".")
+	doc, sig, err := wiring.ReadTriageBundle(root, cfg.Triage.RulesFile)
+	if err != nil {
+		return nil, err
+	}
+	exp, err := wiring.ReadExpectations(root)
+	if err != nil {
+		return nil, err
+	}
+	built, err := wiring.BuildIntake(ctx, wiring.IntakeOptions{Config: cfg, Store: store, Keys: keys, Rand: rand.Reader,
+		TriageDoc: doc, TriageSig: sig, Expectations: exp})
+	if err != nil {
+		return nil, fmt.Errorf("console-api: ems_phoned_cases: %w", err)
+	}
+	return built.Service, nil
 }

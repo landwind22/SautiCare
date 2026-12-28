@@ -1,6 +1,6 @@
-# Open decisions: coordinator console
+# Open decisions: coordinators and their console
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-26 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
 
 These decisions need a person, not code. The numbers continue the lists of the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners): P for the Principal Investigator (PI), D for the Data Protection Officer (DPO), and O for the owner or operator. The audit and [issue 16](https://github.com/mpairwe7/SautiCare/issues/16) hold the earlier ones.
 
@@ -10,6 +10,8 @@ These decisions need a person, not code. The numbers continue the lists of the [
 | [P-10](#p-10-confirmation-wording-and-the-escalation-chime) | Are the confirmation words right, and is the chime on? | PI, with the Medical Director and the coordinators | Open | coordinators use the console on a live shift |
 | [P-11](#p-11-tests-with-people-and-real-devices) | Who tests the console, and what result is good enough? | PI, with P-5 | Open | coordinators use the console on a live shift, and any claim of WCAG conformance |
 | [P-12](#p-12-dispatch-by-hand-when-the-operational-store-is-down) | How do coordinators dispatch when the operational store is down? | PI and Medical Director, with the operator and the DPO | Open | the first live dispatch |
+| [P-13](#p-13-callers-who-are-put-through-to-a-coordinator) | May red callers and silent callers be put through to a coordinator? | PI, with the Medical Director | Open | `red_to_coordinator` or `silent_to_coordinator` is switched on |
+| [D-7](#d-7-records-of-a-case-that-912-phones-in) | May Sauti keep the records of a case that 912 phones in? | DPO | Open | `ems_phoned_cases` is switched on |
 | [O-5](#o-5-map-tiles) | Where do the map tiles come from? | operator, with the DPO | Open | the map is relied on for places finer than 500 m |
 
 ## How to record an answer
@@ -110,6 +112,42 @@ The runbook [Dispatch worker down](../runbooks/dispatch-worker-down.md#if-the-op
 **Recommendation: A before the first live dispatch,** with a drill that stops the store. Decide B from what the drill shows.
 
 **What would settle it.** A procedure that the PI and the Medical Director approve, and the record of one drill.
+
+## P-13: Callers who are put through to a coordinator
+
+**What happens today.** A red caller answers a machine only. A coordinator is rung when a role is still open after 3 minutes, or when something fails. A caller to the voice line who never presses a key is cut off after two repeats.
+
+**What is built, and off** ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). `red_to_coordinator` puts a red caller through as soon as the place is known, while responders are alerted. `silent_to_coordinator` puts a silent caller through.
+
+**What to decide.**
+- Whether each may be switched on. Each changes the study protocol.
+- Who is on duty, day and night, and how many calls they can take at once.
+- What a coordinator says to a red caller, and when they end the call.
+- How often a silent call may turn out to be noise before the second switch is turned off again.
+
+**Recommendation.** Switch on `red_to_coordinator` first, once a coordinator is on duty at all hours. Count the red calls of the first weeks, then decide about silent callers. Without somebody on duty, a red caller hears ringing and hold messages for up to about two minutes before the reference, which is worse than today.
+
+**What would settle it.** The PI's answer through the amendment gate, and a duty roster.
+
+## D-7: Records of a case that 912 phones in
+
+**What is built, and off** ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). A coordinator types what 912 says on the telephone. With `ems_phoned_cases` on, Sauti keeps these for such a case:
+
+- the same answers as for any caller, with the call-back number and a place in words sealed
+- the channel value `console`, and the flag `ems_phoned_in`
+- who entered it, in the incident's log and in the audit ledger
+- a keyed hash of the whole form in the log, which recognises the same form if it is sent twice. It does not say what the form had, and links no two cases
+
+No table and no column is new. 912's own case number is not kept.
+
+**What to decide.**
+- Whether 912 may give Sauti a person's number by telephone, and on what basis.
+- Whether whoever rings Sauti from that number may be connected to the responder of the case, as other callers are. It is built that way, because the responder's own call to that number shows Sauti's number, and a person who missed it rings back. It ends when the case joins a caller's report, because the responder then rings that caller. If 912 gave a wrong number, a stranger could be connected. Numbers stay hidden in both directions.
+- Whether 912's own case number should be kept. It would be a new kind of record.
+
+**Recommendation.** Agree to the records above, and leave 912's number out until the agreement with 912 says what it is needed for. Both sides use Sauti's reference.
+
+**What would settle it.** The DPO's written answer, and an updated data protection impact assessment.
 
 ## O-5: Map tiles
 

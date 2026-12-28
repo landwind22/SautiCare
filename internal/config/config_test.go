@@ -347,3 +347,15 @@ func TestLinkWith912ShipsOff(t *testing.T) {
 		t.Errorf("flags = %+v, want the link with 912 off", b.Flags)
 	}
 }
+
+// ADR-0073: the first two change the study protocol, and the third waits for the
+// DPO.
+func TestPeopleAndTelephonesShipOff(t *testing.T) {
+	b, err := Load(os.DirFS("../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Flags.RedToCoordinator || b.Flags.SilentToCoordinator || b.Flags.EMSPhonedCases {
+		t.Errorf("flags = %+v, want people and telephones off", b.Flags)
+	}
+}

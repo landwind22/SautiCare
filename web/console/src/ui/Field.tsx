@@ -15,10 +15,11 @@ interface FieldShellProps {
 
 function useFieldIds({ hint, error }: Pick<FieldShellProps, "hint" | "error">) {
   const id = useId();
+  const labelId = `${id}-label`;
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   const describedBy = [hint ? hintId : "", error ? errorId : ""].filter(Boolean).join(" ");
-  return { id, hintId, errorId, describedBy: describedBy || undefined };
+  return { id, labelId, hintId, errorId, describedBy: describedBy || undefined };
 }
 
 function FieldShell({
@@ -128,6 +129,71 @@ export function SelectField<V extends string>({
         ))}
       </select>
     </FieldShell>
+  );
+}
+
+interface ChoiceFieldProps<V extends string> extends FieldShellProps {
+  options: readonly Option<V>[];
+  value: V | "";
+  onChange: (value: V) => void;
+  required?: boolean;
+}
+
+/** One answer from a few, all of them in sight and one press away. */
+export function ChoiceField<V extends string>({
+  label,
+  hint,
+  error,
+  className = "",
+  options,
+  value,
+  onChange,
+  required,
+}: ChoiceFieldProps<V>) {
+  const ids = useFieldIds({ hint, error });
+  return (
+    <div
+      role="radiogroup"
+      aria-labelledby={ids.labelId}
+      aria-describedby={ids.describedBy}
+      aria-invalid={error ? true : undefined}
+      aria-required={required}
+      className={`min-w-0 ${className}`}
+    >
+      <p id={ids.labelId} className="font-semibold text-ink">
+        {label}
+      </p>
+      {hint ? (
+        <p id={ids.hintId} className="text-muted">
+          {hint}
+        </p>
+      ) : null}
+      {error ? (
+        <p id={ids.errorId} className="font-semibold text-t-red">
+          <span className="sr-only">Error: </span>
+          {error}
+        </p>
+      ) : null}
+      <div className="mt-1 flex flex-wrap gap-2">
+        {options.map((o) => (
+          <label
+            key={o.value}
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-ink transition-colors hover:bg-canvas has-checked:border-primary has-checked:bg-lime-tint has-disabled:cursor-not-allowed has-disabled:opacity-60 ${
+              error ? "border-t-red" : "border-control"
+            }`}
+          >
+            <input
+              type="radio"
+              name={ids.id}
+              value={o.value}
+              checked={value === o.value}
+              onChange={() => onChange(o.value)}
+            />
+            {o.label}
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }
 

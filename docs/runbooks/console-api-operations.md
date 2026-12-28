@@ -5,7 +5,7 @@
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (dispatch continues on USSD and voice if console is down) |
 | Alert / trigger | `SautiConsoleAPIDown`, `SautiConsoleAPIErrorBudgetFastBurn`, `SautiConsoleAPILatencyHigh`, `SautiConsolePhoneRevealBurst`, or `/readyz` failure |
-| Last reviewed: | 2026-12-23 |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -21,6 +21,8 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 - Coordinators report stalled `WatchBoard` streams or inability to sign in via `/auth/login` or RFC 9470 step-up re-authentication prompts.
 - `503 session store unavailable` on `/auth/session` or any console call: `op_session` did not answer. Open consoles keep their session, show stale data and retry. Fix the database connection. The error does not end a session, but sessions still expire as usual, so staff whose session ran out during the fault sign in again. If the fault goes on, open consoles sign out by themselves, and nobody can sign in until it is fixed. That happens two to three minutes after the fixed end of a session, or about seven minutes after one idle period (`SAUTI_SESSION_IDLE_TIMEOUT`, 30 minutes by default) without an answer: five to notice the fault and two to be sure of it. If the server still answers some calls that staff make, each one starts the idle period again. A session check that gets through ends the countdown.
 - `912's answers cannot be read` in the log, once for each loss: `ems-link serve` does not answer at `SAUTI_EMS_ANSWERS_URL` (development systems only). The console shows the last answers and since when they are old. Dispatch, and calls to the 912 desk, do not depend on it. Start `ems-link serve` again. The answers from before are lost.
+- `a case that 912 phoned in is not complete` in the log, with the request ID, the member of staff and the cause: the store failed while a case was entered (only with `ems_phoned_cases` on). The coordinator was told to press the button again, which completes the same case. Ask them whether the console gave them a reference. If it did not, they must enter the case again: Sauti may have nothing. If the first write failed, nothing is stored. If a later one failed, the abandonment sweeper takes up what is stored under the same rules as a caller's report ([Tool 1 flow](../reference/tool1-flow.md)): one that is neither dangerous nor red and has no ward alerts nobody.
+- `/readyz` names `op_intake_db`: the login of `SAUTI_OP_INTAKE_DSN` does not reach the store. Cases from 912 cannot be entered. Everything else works.
 - Section 912 says that Sauti has stopped ringing, and no `ems_desk_unanswered` event followed: `ivr-controller` stopped between two calls. Check that process.
 - Reporting tab displays `Reporting store is unavailable` (`SAUTI_OP_READONLY_DSN` unset or unreachable).
 
@@ -43,7 +45,7 @@ Coordinators lose browser visibility, audited phone reveal, and M5 task/report U
 Escalate persistent `op.reveal_log` failures, `SautiConsolePhoneRevealBurst`, suspected unauthorized reveal attempts, or breached R12/R13 timers immediately to the Data Protection Officer and Principal Investigator (voice for urgent safety/clinical escalations — ISP §5.6).
 
 ## Verification
-1. `/livez` returns `200` with `{"status":"ok","checks":{"self":"ok"}}`, and `/readyz` returns `200` with `op_db: "ok"` and `op_session_db: "ok"` (plus `op_ro_db: "ok"` when `SAUTI_OP_READONLY_DSN` is set).
+1. `/livez` returns `200` with `{"status":"ok","checks":{"self":"ok"}}`, and `/readyz` returns `200` with `op_db: "ok"` and `op_session_db: "ok"` (plus `op_ro_db: "ok"` when `SAUTI_OP_READONLY_DSN` is set, and `op_intake_db: "ok"` with `ems_phoned_cases` on).
 2. Sign in via `/auth/login` (or `/auth/dev-login` in dev/test only) and confirm `WatchBoard` transitions to `Live stream` and `sauti_console_active_streams >= 1`.
 3. Confirm `GET /api/v1/reports/moh-sp2.csv?fy=FY2026/27` returns `200 text/csv` when `SAUTI_OP_READONLY_DSN` is configured.
 
@@ -55,4 +57,5 @@ Escalate persistent `op.reveal_log` failures, `SautiConsolePhoneRevealBurst`, su
 - [Production console OIDC login](console-production-oidc.md)
 - [OpenBao keys for console-api](openbao-console-keys.md)
 - [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)
+- [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)
 - [API reference](../reference/api.md)

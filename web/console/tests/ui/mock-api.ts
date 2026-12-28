@@ -195,6 +195,49 @@ const responders = Array.from({ length: 9 }, (_, i) => ({
   onShiftNow: i % 2 === 0,
 }));
 
+const options = (labels: string[], values = labels.map((l) => l.toLowerCase())) =>
+  labels.map((label, i) => ({ label, value: values[i] ?? "" }));
+const AGE_BANDS = ["under_5", "age_18_59", "unknown"];
+
+/** Synthetic questions. The real ones come from config/gated/tool1.yaml. */
+const CASE_FORM: MessageInitShape<typeof pb.GetCaseFormResponseSchema> = {
+  enabled: true,
+  languages: options(["English", "Luganda"], ["en", "lg"]),
+  danger: { text: "TEST Any danger sign?", options: options(["Yes", "No", "Unknown"]) },
+  category: {
+    text: "TEST What happened?",
+    options: options(["Injury", "Birth"], ["trauma", "obstetric"]),
+  },
+  ageBand: {
+    text: "TEST Age of the person?",
+    options: options(["Under 5", "18 to 59", "Not sure"], AGE_BANDS),
+  },
+  specificDangers: ["trauma", "obstetric"].flatMap((category) =>
+    AGE_BANDS.map((ageBand) => ({
+      category,
+      ageBand,
+      question: { text: `TEST Danger question, ${category}?`, options: options(["Yes", "No"]) },
+    })),
+  ),
+  ward: {
+    text: "TEST Which ward?",
+    options: options(
+      WARDS,
+      WARDS.map((_, i) => `w${i}`),
+    ),
+  },
+  places: WARDS.map((name, i) => ({
+    ward: `w${i}`,
+    question: {
+      text: "TEST Nearest place?",
+      options: options(
+        [`${name} market`, "The other stage", "Other place"],
+        [`w${i}_market`, `w${i}_other_stage`, "other"],
+      ),
+    },
+  })),
+};
+
 type Handler = (body: Record<string, unknown>, s: Scenario, openMs: number) => unknown;
 
 function reply<D extends DescMessage>(
@@ -215,6 +258,14 @@ const RPC: Record<string, Handler> = {
     snapshot: snapshot(s, openMs),
   })),
   GetEMSLink: reply(pb.GetEMSLinkResponseSchema, (_b, s) => emsLink(s)),
+  GetCaseForm: reply(pb.GetCaseFormResponseSchema, (_b, s) => (s === "empty" ? {} : CASE_FORM)),
+  EnterCase: reply(pb.EnterCaseResponseSchema, (b, s) => ({
+    incidentId: uuid(3),
+    reference: "4839201756",
+    severity: b["danger"] === "yes" || b["specificDanger"] === "yes" ? "red" : "green",
+    joined: b["landmark"] === "w0_other_stage",
+    dispatchSuspended: s === "suspended",
+  })),
   GetIncident: reply(pb.GetIncidentResponseSchema, (b) => {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {

@@ -240,7 +240,7 @@ func (c *Controller) report(ctx context.Context, st *call) {
 		return
 	}
 	st.turn = turn
-	c.play(ctx, st, Sounds(turn.Prompt), turn.Prompt.End)
+	c.follow(ctx, st)
 }
 
 // leftAtDoor records a call that leaves while an offer is heard.

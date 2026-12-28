@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -93,6 +94,473 @@ func TestIVRAnotherLandmarkNeedsCallback(t *testing.T) {
 		!slices.Contains(p.Flags, FlagNeedsLocationCallback) || p.T[2] == nil {
 		t.Fatalf("projection = %+v", p)
 	}
+}
+
+// reasons are the escalations of an incident, in order.
+func (r *rig) reasons(t *testing.T, id uuid.UUID) (out []string) {
+	t.Helper()
+	r.inc.mu.Lock()
+	defer r.inc.mu.Unlock()
+	for _, e := range r.inc.events[id] {
+		if e.Type == incident.EvEscalated {
+			reason, _, err := incident.ParseEscalated(e.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, reason)
+		}
+	}
+	return out
+}
+
+// The answers of a red report up to its landmark: English, danger, trauma, an
+// adult, a danger sign, the first ward, its first landmark.
+var redAnswers = []string{"1", "1", "1", "3", "1", "1", "1"}
+
+// ADR-0073: with red_to_coordinator on, a red caller goes to a coordinator once
+// the place is known. The report is then complete: the number that the call
+// shows is kept without a question, T2 is recorded, and the coordinator line
+// has been told. Off, nothing changes.
+func TestARedCallerIsPutThroughOnceThePlaceIsKnown(t *testing.T) {
+	for _, trigger := range []int{7, 8} {
+		for _, on := range []bool{true, false} {
+			r := redRig(t, trigger, on)
+			v := r.callIVR(t, "call-1", "+256772123456")
+			var turn IVRTurn
+			for i, d := range redAnswers {
+				var err error
+				if turn, err = r.svc.AnswerIVR(t.Context(), v.call, d); err != nil {
+					t.Fatal(err)
+				}
+				if v.call = turn.Call; turn.PutThrough && i < len(redAnswers)-1 {
+					t.Fatalf("put through after answer %d, before the place is known", i+1)
+				}
+			}
+			p := v.projection()
+			if p.Severity != incident.SevRed {
+				t.Fatalf("the answers are not red: %+v", p)
+			}
+			if !on {
+				if turn.PutThrough || turn.Prompt.Kind != KindCallback || len(r.reasons(t, p.ID)) != 0 {
+					t.Errorf("trigger %d, off: %+v, escalations %v", trigger, turn, r.reasons(t, p.ID))
+				}
+				continue
+			}
+			if !turn.PutThrough || turn.Prompt.Kind != KindComplete || p.LastScreen != 8 || p.T[2] == nil ||
+				!slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+				t.Errorf("trigger %d, on: %+v, projection %+v, escalations %v", trigger, turn, p, r.reasons(t, p.ID))
+			}
+			// Nobody answered: the caller hears what every other caller hears.
+			if pr, err := r.svc.Unanswered(t.Context(), "call-1"); err != nil || pr.Kind != KindComplete || pr.Reference != p.Reference.Spoken() {
+				t.Errorf("trigger %d: closing %+v, %v", trigger, pr, err)
+			}
+		}
+	}
+}
+
+// A red caller whose number is withheld says a number first: nobody could call
+// them back.
+func TestARedCallerWithAWithheldNumberSaysOneFirst(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	if v.last.Kind != KindCallback {
+		t.Fatalf("after the place: %s", v.last.Kind)
+	}
+	turn, err := r.svc.AnswerIVR(t.Context(), v.call, "0772999888")
+	if err != nil || !turn.PutThrough {
+		t.Errorf("after the number: %+v, %v", turn, err)
+	}
+}
+
+func TestACallerWhoIsNotRedIsNotPutThrough(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772123456")
+	var turn IVRTurn
+	for _, d := range []string{"1", "2", "4", "3", "2", "1", "2", "1"} {
+		var err error
+		if turn, err = r.svc.AnswerIVR(t.Context(), v.call, d); err != nil {
+			t.Fatal(err)
+		}
+		v.call = turn.Call
+	}
+	if p := v.projection(); turn.PutThrough || !turn.Prompt.End || len(r.reasons(t, p.ID)) != 0 {
+		t.Errorf("%s: %+v, escalations %v", p.Severity, turn, r.reasons(t, p.ID))
+	}
+}
+
+// A red USSD report rings the coordinator line when its place is known. A second
+// red report of the same case joins it and rings nobody again, and a red report
+// that joins a case of a lower severity takes its ring with it.
+func TestARedReportRingsTheCoordinatorOnce(t *testing.T) {
+	r := redRig(t, 7, true)
+	first := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		first.press(d)
+	}
+	second := r.callIVR(t, "call-2", "+256772123457")
+	for _, d := range redAnswers {
+		second.press(d)
+	}
+	if p := second.projection(); p.MergedInto == nil || *p.MergedInto != first.call.IncidentID {
+		t.Fatalf("the second report did not join the first: %+v", p)
+	}
+	if got := r.reasons(t, first.call.IncidentID); !slices.Equal(got, []string{incident.ReasonRedReport}) {
+		t.Errorf("escalations of the case: %v", got)
+	}
+
+	yellow := cand("trauma", here, base, base.Add(time.Minute))
+	yellow.Severity = incident.SevYellow
+	pair := []EscalationPair{{Reason: incident.ReasonRedReport}}
+	c := call("trauma", here, base.Add(2*time.Minute))
+	c.Severity = incident.SevRed
+	if got, err := Consequences(c, yellow, pair); err != nil || !slices.Equal(got.Escalate, pair) || got.Raise == nil {
+		t.Errorf("a red report that joins a yellow case: %+v, %v", got, err)
+	}
+}
+
+// The ring and dispatch do not wait for each other. If the store refuses one of
+// them, the other is recorded all the same, and the next step makes it good. A
+// caller goes on without the ring, but not without dispatch.
+func TestTheRingAndDispatchDoNotWaitForEachOther(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ring bool // refused: the ring, or else T2
+		t2   bool // after the failure
+		told []string
+	}{
+		"the ring is refused": {ring: true, t2: true},
+		"T2 is refused":       {told: []string{incident.ReasonRedReport}},
+	} {
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem, refuse: tc.ring}
+		faulty := &faultyIncidents{memIncidents: mem}
+		var inc Incidents = f
+		if !tc.ring {
+			faulty.failType, inc = incident.EvDispatchReady, faulty
+		}
+		r := redRigWith(t, inc, mem, 7, true)
+		v := r.callIVR(t, "call-1", "+256772123456")
+		for _, d := range redAnswers[:6] {
+			v.press(d)
+		}
+		if turn, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); (err == nil) != tc.ring || turn.PutThrough != tc.ring {
+			t.Fatalf("%s: %+v, %v", name, turn, err)
+		}
+		if p := v.projection(); (p.T[2] != nil) != tc.t2 || !slices.Equal(r.reasons(t, p.ID), tc.told) {
+			t.Errorf("%s: T2 %v, escalations %v", name, p.T[2], r.reasons(t, p.ID))
+		}
+		f.refuse = false
+		for range 2 {
+			if ok, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !ok ||
+				!slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+				t.Errorf("%s, after the repair: %v %v, escalations %v", name, ok, err, r.reasons(t, v.call.IncidentID))
+			}
+		}
+	}
+}
+
+// Dispatch may wait for the last screen (dispatch.trigger_screen: 8). The
+// coordinator does not: the line rings once the place is known.
+func TestTheCoordinatorIsRungBeforeTheLastQuestion(t *testing.T) {
+	for _, refused := range []bool{false, true} { // the store does not take the ring at first
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem, refuse: refused}
+		r := redRigWith(t, f, mem, 8, true)
+		v := r.callIVR(t, "call-1", "") // withheld, so one question is left
+		for i, d := range redAnswers {
+			if v.press(d); len(r.reasons(t, v.call.IncidentID)) != 0 && i < len(redAnswers)-1 {
+				t.Fatalf("rung after answer %d, before the place is known", i+1)
+			}
+		}
+		if p := v.projection(); p.T[2] != nil || slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) == refused {
+			t.Errorf("refused %v: T2 %v, escalations %v", refused, p.T[2], r.reasons(t, p.ID))
+		}
+		if v.last.Kind != KindCallback {
+			t.Fatalf("refused %v: the caller hears %s, and not the last question", refused, v.last.Kind)
+		}
+		f.refuse = false
+		v.press("0772999888")
+		if p := v.projection(); p.T[2] == nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+			t.Errorf("refused %v, at the end: T2 %v, escalations %v", refused, p.T[2], r.reasons(t, p.ID))
+		}
+	}
+}
+
+// ADR-0073: a caller whose report has joined another hears the closing message of
+// their own, also while the other one still waits for its last answer.
+func TestACallerWhoseReportHasJoinedHearsTheirOwnClosingMessage(t *testing.T) {
+	r := redRig(t, 7, true)
+	first := r.dial(t, "S1", "0772123456") // dispatched, and not asked yet where to call back
+	first.send("")
+	for _, d := range redAnswers {
+		first.send(d)
+	}
+	r.inc.now = r.inc.now.Add(time.Minute)
+	v := r.callIVR(t, "call-1", "+256772999888")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	p := v.projection()
+	if p.MergedInto == nil || *p.MergedInto != first.incidentID() || first.projection().LastScreen == 8 {
+		t.Fatalf("the reports are not as meant: %+v and %+v", p, first.projection())
+	}
+	pr, err := r.svc.Unanswered(t.Context(), "call-1")
+	if err != nil || !pr.End || pr.Kind != KindComplete || pr.Reference != p.Reference.Spoken() {
+		t.Errorf("the caller hears %+v, %v, want the reference %s", pr, err, p.Reference)
+	}
+}
+
+// A case that a coordinator entered is red and has rung nobody. The first red
+// report that joins it rings, also if the store refuses that at first, and the
+// next one does not.
+func TestARedReportRingsForTheRedCaseThatItJoins(t *testing.T) {
+	for _, trigger := range []int{7, 8} {
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem}
+		r := redRigWith(t, f, mem, trigger, true)
+		e, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.reasons(t, e.IncidentID); len(got) != 0 {
+			t.Fatalf("the entry rang: %v", got)
+		}
+		for i, number := range []string{"+256772999888", "+256772999777"} {
+			v := r.callIVR(t, "call-"+number, number)
+			for _, d := range redAnswers[:len(redAnswers)-1] {
+				v.press(d)
+			}
+			f.refuse = i == 0 && trigger == 7
+			if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[len(redAnswers)-1]); err != nil {
+				t.Fatal(err)
+			}
+			if p := v.projection(); p.MergedInto == nil || *p.MergedInto != e.IncidentID {
+				t.Fatalf("report %d did not join the case: %+v", i+1, p)
+			}
+			f.refuse = false
+			if _, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.reasons(t, e.IncidentID); !slices.Equal(got, []string{incident.ReasonRedReport}) {
+				t.Errorf("trigger %d, after report %d: %v", trigger, i+1, got)
+			}
+		}
+	}
+}
+
+// A coordinator enters a red case, and it joins the report that a caller has not
+// finished. That makes the report red, but the caller has said nothing red: their
+// next answer tells the coordinator nothing that they do not know.
+func TestACallersReportThatAnEntryMadeRedRingsNobody(t *testing.T) {
+	r := redRig(t, 7, true)
+	c := r.dial(t, "S1", "0772999888")
+	c.send("")
+	for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+		c.send(in)
+	}
+	r.inc.now = r.inc.now.Add(time.Minute)
+	e, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.projection(); e.IncidentID != p.ID || p.Severity != incident.SevRed || p.LastScreen != 7 {
+		t.Fatalf("the entry did not make the caller's report red: %+v", p)
+	}
+	c.send("1")
+	if p := c.projection(); p.LastScreen != 8 || len(r.reasons(t, p.ID)) != 0 {
+		t.Errorf("after the last answer at screen %d: %v", p.LastScreen, r.reasons(t, p.ID))
+	}
+}
+
+// On the voice line that caller answers the last question and hears the closing
+// message, like everybody whose own report is not red.
+func TestACallerWhoseReportAnEntryMadeRedIsNotPutThrough(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772999888")
+	for _, d := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+		v.press(d)
+	}
+	r.inc.now = r.inc.now.Add(time.Minute)
+	if _, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record); err != nil {
+		t.Fatal(err)
+	}
+	if p := v.projection(); p.Severity != incident.SevRed || v.last.Kind != KindCallback {
+		t.Fatalf("the entry did not make the caller's report red: %+v, last prompt %s", p, v.last.Kind)
+	}
+	turn, err := r.svc.AnswerIVR(t.Context(), v.call, "1")
+	if err != nil || turn.PutThrough || turn.Prompt.Kind != KindComplete || len(r.reasons(t, v.projection().ID)) != 0 {
+		t.Errorf("after the last answer: %+v, %v, escalations %v", turn, err, r.reasons(t, v.projection().ID))
+	}
+}
+
+// A call that was put through comes back to an ivr-controller from before
+// ADR-0073, for which it is a call like any other. The report is complete, so the
+// caller hears the closing message there too.
+func TestAnEarlierVersionSaysTheClosingMessageOfACallThatComesBack(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	r.svc.d.RedToCoordinator = false
+	p := v.projection()
+	turn, err := r.svc.StartIVR(t.Context(), "call-1", phone(t, "0772123456"))
+	if err != nil || turn.PutThrough || turn.Prompt.Kind != KindComplete || !turn.Prompt.End || turn.Prompt.Reference != p.Reference.Spoken() || turn.Call.IncidentID != p.ID {
+		t.Errorf("the caller hears %+v, %v", turn, err)
+	}
+}
+
+// A store that does not answer about the ring takes no more than half of the time
+// that the caller has left, so that they can go on.
+func TestARingThatHangsLeavesTheCallerTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := newMemIncidents()
+		r := redRigWith(t, &refuseEscalation{memIncidents: mem, hang: true}, mem, 7, true)
+		v := r.callIVR(t, "call-1", "+256772123456")
+		for _, d := range redAnswers[:6] {
+			v.press(d)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		turn, err := r.svc.AnswerIVR(ctx, v.call, redAnswers[6])
+		if err != nil || !turn.PutThrough || ctx.Err() != nil {
+			t.Errorf("%+v, %v, the caller's time: %v", turn, err, ctx.Err())
+		}
+	})
+}
+
+// Whether a caller goes to a coordinator is a question beside the report. A store
+// that does not answer it costs nobody the next prompt, also if it hangs: the
+// call goes on as with the flag off, and the next step asks again. If it is the last
+// step that gets no answer, the caller has the reference, and is not put through.
+func TestTheCallGoesOnIfTheStoreDoesNotSayWhetherItIsRed(t *testing.T) {
+	for _, hang := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r := redRig(t, 7, true)
+			f := &silentReader{Reader: r.svc.d.Reader, hang: hang}
+			r.svc.d.Reader = f
+			v := r.callIVR(t, "call-1", "+256772123456")
+			answer := func(d string) IVRTurn {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				turn, err := r.svc.AnswerIVR(ctx, v.call, d)
+				if err != nil || ctx.Err() != nil {
+					t.Fatalf("hang %v, answer %s: %v, the caller's time: %v", hang, d, err, ctx.Err())
+				}
+				v.call = turn.Call
+				return turn
+			}
+			// The last look at the report in a step is the one for this question.
+			f.reads = 0
+			answer(redAnswers[0])
+			f.reads, f.failAt = 0, f.reads
+			if turn := answer(redAnswers[1]); turn.PutThrough || turn.Prompt.Kind != KindCategory || f.reads < f.failAt {
+				t.Errorf("hang %v: %+v after %d reads, want the next question", hang, turn, f.reads)
+			}
+			f.failAt = 0
+			for _, d := range redAnswers[2:6] {
+				answer(d)
+			}
+			f.failRed = true
+			if turn := answer(redAnswers[6]); turn.PutThrough || turn.Prompt.Kind != KindCallback {
+				t.Errorf("hang %v: %+v, want the last question", hang, turn)
+			}
+			before := v.call
+			f.failRed = false
+			if turn := answer("1"); !turn.PutThrough || !slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+				t.Errorf("hang %v: %+v, escalations %v, want a coordinator", hang, turn, r.reasons(t, v.call.IncidentID))
+			}
+			// The same step once more, as if its answer were lost.
+			v.call, f.failRed = before, true
+			if turn := answer("1"); turn.PutThrough || !turn.Prompt.End || turn.Prompt.Kind != KindComplete || turn.Prompt.Reference == "" {
+				t.Errorf("hang %v, at the last step: %+v, want the closing message", hang, turn)
+			}
+		})
+	}
+}
+
+// The coordinator hears of a red caller whom the last step did not put through.
+func TestAFailedLastStepStillRingsTheCoordinator(t *testing.T) {
+	r := redRig(t, 7, true)
+	f := &silentReader{Reader: r.svc.d.Reader}
+	r.svc.d.Reader = f
+	v := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		f.failRed = d == redAnswers[len(redAnswers)-1] && v.last.Kind == KindLandmark
+		v.press(d)
+	}
+	v.press("1")
+	if v.last.Kind != KindComplete || len(r.reasons(t, v.call.IncidentID)) != 0 {
+		t.Fatalf("the caller hears %s, escalations %v", v.last.Kind, r.reasons(t, v.call.IncidentID))
+	}
+	f.failRed = false
+	if _, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+		t.Errorf("escalations %v, %v", r.reasons(t, v.call.IncidentID), err)
+	}
+}
+
+// silentReader is a store that does not answer the failAt-th look at a report, nor,
+// while failRed is set, whether one is red.
+type silentReader struct {
+	Reader
+	reads, failAt int
+	failRed, hang bool
+}
+
+func (f *silentReader) silent(ctx context.Context) error {
+	if f.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("store down")
+}
+
+func (f *silentReader) Projection(ctx context.Context, id uuid.UUID) (incident.Projection, error) {
+	if f.reads++; f.reads == f.failAt {
+		return incident.Projection{}, f.silent(ctx)
+	}
+	return f.Reader.Projection(ctx, id)
+}
+
+func (f *silentReader) ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	if f.failRed {
+		return false, f.silent(ctx)
+	}
+	return f.Reader.ClassifiedRed(ctx, id)
+}
+
+// refuseEscalation is a store that refuses escalations while refuse is set, or
+// does not answer while hang is.
+type refuseEscalation struct {
+	*memIncidents
+	refuse, hang bool
+}
+
+func (f *refuseEscalation) Append(ctx context.Context, a incident.AppendParams) (incident.Appended, error) {
+	if f.hang && a.Type == incident.EvEscalated {
+		<-ctx.Done()
+		return incident.Appended{}, ctx.Err()
+	}
+	if f.refuse && a.Type == incident.EvEscalated {
+		return incident.Appended{}, errors.New("store down")
+	}
+	return f.memIncidents.Append(ctx, a)
+}
+
+func redRig(t *testing.T, trigger int, on bool) *rig {
+	t.Helper()
+	mem := newMemIncidents()
+	return redRigWith(t, mem, mem, trigger, on)
+}
+
+func redRigWith(t *testing.T, inc Incidents, mem *memIncidents, trigger int, on bool) *rig {
+	t.Helper()
+	r := newRigWith(t, inc, mem, nil, nil, trigger)
+	r.svc.d.RedToCoordinator = on
+	return r
 }
 
 // A withheld number is treated as unknown: the IVR asks for a callback

@@ -52,6 +52,7 @@ type FakeARI struct {
 	destroyed  map[string]bool
 	callerIDs  map[string]string
 	refs       map[string]string // channel → SAUTI_REF
+	returns    map[string]bool   // channels with SAUTI_RETURN set
 	live       map[string]bool   // channels that exist: placed or started, not yet ended
 	apps       map[string]string // channel → the Stasis application it is parked in
 }
@@ -60,7 +61,7 @@ type FakeARI struct {
 func NewFakeARI(user, pass string) *FakeARI {
 	f := &FakeARI{user: user, pass: pass, plays: map[string][][]string{}, hungUp: map[string]bool{}, ended: map[string]bool{}, continued: map[string]string{},
 		connected: make(chan struct{}, 16), active: map[string]string{}, announced: map[string]bool{}, queued: map[string][]string{}, playbackCh: map[string]string{},
-		bridges: map[string][]string{}, bridgeQ: map[string]url.Values{}, destroyed: map[string]bool{}, callerIDs: map[string]string{}, refs: map[string]string{}, live: map[string]bool{}, apps: map[string]string{}}
+		bridges: map[string][]string{}, bridgeQ: map[string]url.Values{}, destroyed: map[string]bool{}, callerIDs: map[string]string{}, refs: map[string]string{}, returns: map[string]bool{}, live: map[string]bool{}, apps: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
 }
@@ -185,6 +186,7 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "channels":
 		type dialplan struct {
+			Context string `json:"context"`
 			AppName string `json:"app_name"`
 			AppData string `json:"app_data"`
 		}
@@ -196,8 +198,9 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 		list := []channel{}
 		for id := range f.live {
 			ch := channel{ID: id}
+			ch.Dialplan.Context, _, _ = strings.Cut(f.continued[id], ",")
 			if app := f.apps[id]; app != "" {
-				ch.Dialplan = dialplan{AppName: "Stasis", AppData: app}
+				ch.Dialplan.AppName, ch.Dialplan.AppData = "Stasis", app
 			}
 			list = append(list, ch)
 		}
@@ -262,6 +265,10 @@ func (f *FakeARI) serve(w http.ResponseWriter, r *http.Request) {
 		case "SAUTI_REF":
 			f.mu.Lock()
 			f.refs[parts[2]] = r.URL.Query().Get("value")
+			f.mu.Unlock()
+		case "SAUTI_RETURN":
+			f.mu.Lock()
+			f.returns[parts[2]] = r.URL.Query().Get("value") == "1"
 			f.mu.Unlock()
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -359,10 +366,31 @@ func (f *FakeARI) CallIn(channelID, callerNumber string, args ...string) {
 func (f *FakeARI) StartCall(channelID, callerNumber string) {
 	f.setLive(channelID, true)
 	f.mu.Lock()
-	f.apps[channelID] = "sauti-ivr,sauti-bridge"
+	f.apps[channelID] = "sauti-ivr,sauti-bridge,sauti-return"
 	f.mu.Unlock()
-	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge"},
+	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge", "sauti-return"},
 		"channel": map[string]any{"id": channelID, "state": "Ring", "caller": map[string]string{"number": callerNumber}}})
+}
+
+// NobodyAnswers does what the fallback dialplan does with a call when no
+// coordinator answers (telephony/asterisk/extensions.conf): with SAUTI_RETURN set
+// it clears it and brings the call back once, and otherwise it ends the call. It
+// reports whether the call came back.
+func (f *FakeARI) NobodyAnswers(channelID string) bool {
+	f.mu.Lock()
+	back := f.returns[channelID]
+	delete(f.returns, channelID)
+	if back {
+		f.apps[channelID] = "sauti-ivr,unanswered"
+	}
+	f.mu.Unlock()
+	if !back {
+		f.Hangup(channelID)
+		return false
+	}
+	f.Emit(event{"type": "StasisStart", "args": []string{"unanswered"},
+		"channel": map[string]any{"id": channelID, "state": "Up", "caller": map[string]string{"number": ""}}})
+	return true
 }
 
 // Press sends DTMF digits, one event each, back to back: no event the

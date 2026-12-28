@@ -84,11 +84,24 @@ FROM op.resume_session(
 -- The unfinished reports of these numbers with something new in the window, from
 -- the caller or from Sauti. Every caller waits for this query, and most have no
 -- such report. So it leaves out op.incident_events (LastHeard): PostgreSQL plans
--- each month of it, and that takes longer every month.
+-- each month of it, and that takes longer every month. A case that 912 phoned in
+-- is not the caller's to go on with, even if 912 gave their number (ADR-0073).
 SELECT DISTINCT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
-WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
+WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[]) AND s.channel <> 'console'
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
   AND i.updated_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second';
+
+-- name: OpenedAs :one
+-- Whether the case was opened under one of these idempotency keys (ADR-0073).
+SELECT EXISTS (SELECT 1 FROM op.incident_events e
+                WHERE e.incident_id = sqlc.arg(incident_id)::uuid AND e.seq = 1
+                  AND e.idem_key = ANY (sqlc.arg(idem_keys)::text[]));
+
+-- name: ClassifiedRed :one
+-- Whether the report was classified red itself (ADR-0073). A report that joins a
+-- case may raise the severity of the case, and leaves no classification there.
+SELECT EXISTS (SELECT FROM op.incident_events c
+                WHERE c.incident_id = sqlc.arg(incident_id)::uuid AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red');
 
 -- name: LastHeard :many
 -- Those of these incidents in which their caller did something within the window,
@@ -126,12 +139,14 @@ SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(i
 -- (ReportWaits), so whoever asks looks at each: one never stands for the others.
 -- Dispatch begins before the last question, so a report can wait for a helper and
 -- still be unfinished. It is finished for this caller too if theirs was merged
--- into it: they cannot go on with it (FindResumable), whatever its own caller does.
+-- into it, or if 912 phoned it in with their number: they cannot go on with it
+-- (FindResumable), whatever its own caller does. A case that 912 phoned in and
+-- that was merged gives its number no report here (op.bridge_targets_for_caller).
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
        (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
-FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL) AS own, max(x.started_at) AS last
+FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL AND x.channel <> 'console') AS own, max(x.started_at) AS last
         FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
-       WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[])
+       WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[]) AND (m.merged_into IS NULL OR x.channel <> 'console')
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
@@ -197,11 +212,12 @@ ORDER BY op.coordinator_rank(i.severity, i.danger), i.t1;
 -- count only: intake-gw exports it, so that a person hears of a number that
 -- keeps reporting. It is never blocked (nobody is turned away). now(), not
 -- clock_timestamp(): only a stable time can use the index. A report opened
--- earlier and taken up again does not count.
+-- earlier and taken up again does not count, nor does a case that a coordinator
+-- entered: nobody rang Sauti from that number.
 SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
     SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
       JOIN op.incidents i ON i.id = s.incident_id
-     WHERE s.started_at >= now() - sqlc.arg(within)::interval AND s.phone_mac IS NOT NULL
+     WHERE s.started_at >= now() - sqlc.arg(within)::interval AND s.phone_mac IS NOT NULL AND s.channel <> 'console'
        AND i.created_at >= now() - sqlc.arg(within)::interval
      GROUP BY s.phone_mac) n;
 
@@ -214,8 +230,8 @@ SELECT floor(extract(epoch FROM clock_timestamp()) / sqlc.arg(seconds)::int)::bi
 -- The incident of a voice call, from its call ID (the IVR session's provider
 -- ID): ivr-controller escalates a call it adopted after a restart (op_ivr).
 -- A call merged into another incident resolves to its survivor, the
--- incident that takes escalations.
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.sessions s
+-- incident that takes escalations. report_id is the caller's own.
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, i.id AS report_id FROM op.sessions s
 JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = sqlc.arg(call_id)::text
 LIMIT 1;
@@ -245,6 +261,40 @@ WHERE state NOT IN ('closed', 'merged') AND (last_screen < 8 OR t2 IS NULL)
        OR (NOT escalated AND t2 IS NULL AND ward IS DISTINCT FROM 'elsewhere'
            AND (danger = 'yes' OR severity = 'red' OR ward IS NOT NULL)))
 ORDER BY updated_at
+LIMIT 500;
+
+-- name: ToldOfRed :one
+-- Whether the coordinator line has rung as red_report (ADR-0073) about the case of
+-- this report: about the case itself, or about a report that has joined it. A
+-- merge takes an acknowledged ring no further, so it stays with its report.
+SELECT EXISTS (SELECT FROM op.incidents m JOIN op.incidents i ON i.id = coalesce(m.merged_into, m.id)
+                 JOIN op.incident_events e
+                   ON e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                WHERE m.id = sqlc.arg(incident_id)::uuid AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report');
+
+-- name: UntoldRed :many
+-- Open cases with a red report of the last day whose place is known, and about
+-- which the coordinator line has never been rung as red_report (ToldOfRed). The
+-- report may be one that has joined the case. What counts is how each report was
+-- classified itself: joining raises the severity of the case. One that a
+-- coordinator entered counts only if it was left unfinished: no answer came from
+-- the form for a while. What Sauti records about the case is no such answer.
+SELECT i.id FROM op.incidents i
+WHERE i.state NOT IN ('closed', 'merged')
+  AND NOT EXISTS (SELECT FROM op.incident_events e
+                   WHERE e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                     AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+  AND EXISTS (SELECT FROM op.incidents r
+               WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                 AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
+                 AND (r.channel <> 'console'
+                      OR r.last_screen < 8
+                         AND NOT EXISTS (SELECT FROM op.incident_events h
+                                          WHERE h.incident_id = r.id AND h.actor_kind = 'caller'
+                                            AND h.recorded_at >= clock_timestamp() - sqlc.arg(idle_seconds)::int * interval '1 second'))
+                 AND EXISTS (SELECT FROM op.incident_events c
+                              WHERE c.incident_id = r.id AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red'))
+ORDER BY i.created_at
 LIMIT 500;
 
 -- name: DedupCandidates :many

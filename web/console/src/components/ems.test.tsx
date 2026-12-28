@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   BoardSnapshotSchema,
+  GetCaseFormResponseSchema,
   GetEMSLinkResponseSchema,
   IncidentDetailSchema,
   IncidentSummarySchema,
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   getEMSLink: vi.fn(),
   getIncident: vi.fn(),
   getGazetteer: vi.fn(),
+  getCaseForm: vi.fn(),
 }));
 vi.mock("../lib/client", () => ({ consoleClient: mocks }));
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   for (const fn of Object.values(mocks)) fn.mockReset();
+  mocks.getCaseForm.mockResolvedValue(create(GetCaseFormResponseSchema, {}));
 });
 
 afterEach(async () => {

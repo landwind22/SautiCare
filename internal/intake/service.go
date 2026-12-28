@@ -77,10 +77,15 @@ type StepKeys interface {
 }
 
 // StepMessage is the unambiguous encoding of one callback input that a step
-// MAC covers: each part as a netstring ("<length>:<bytes>,").
+// MAC covers.
 func StepMessage(provider, sessionID, text string) []byte {
+	return netstrings(provider, sessionID, text)
+}
+
+// netstrings encodes each part as "<length>:<bytes>,".
+func netstrings(parts ...string) []byte {
 	var b []byte
-	for _, part := range []string{provider, sessionID, text} {
+	for _, part := range parts {
 		b = strconv.AppendInt(b, int64(len(part)), 10)
 		b = append(b, ':')
 		b = append(b, part...)
@@ -108,9 +113,20 @@ type Reader interface {
 	// SessionCount is how many sessions, on either channel, have worked on
 	// the incident.
 	SessionCount(ctx context.Context, id uuid.UUID) (int, error)
+	// OpenedAs reports whether the case was opened under one of these idempotency
+	// keys.
+	OpenedAs(ctx context.Context, id uuid.UUID, idemKeys []string) (bool, error)
+	// ClassifiedRed reports whether the report was classified red itself. One that
+	// joins a case may raise the severity of the case.
+	ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error)
+	// ToldOfRed reports whether the coordinator line has rung as red_report about
+	// the case of this report, or about another report that has joined that case.
+	ToldOfRed(ctx context.Context, id uuid.UUID) (bool, error)
 	// IVRCallIncident finds the incident of a voice call from its call ID
 	// (the IVR session's provider ID).
 	IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error)
+	// IVRCallReport is the caller's own report, also when it has joined another.
+	IVRCallReport(ctx context.Context, callID string) (uuid.UUID, bool, error)
 }
 
 // Keys computes keyed hashes for step keys and redial lookup
@@ -150,6 +166,9 @@ type Deps struct {
 	// OutOfAreaEscalateAfterDanger is the gated flag of that name (F-07):
 	// off, "Somewhere else" closes the incident, as the protocol says.
 	OutOfAreaEscalateAfterDanger bool
+	// RedToCoordinator is the gated flag red_to_coordinator (ADR-0073): off, a
+	// coordinator hears of a red report only when something goes wrong with it.
+	RedToCoordinator bool
 }
 
 // Suspension reports whether dispatch is suspended (the operational store).
@@ -200,6 +219,9 @@ type session struct {
 	// trigger still locates a typed landmark: the text itself is sealed, and
 	// intake cannot read it back.
 	landmark string
+	// attended: a coordinator gives the answers on the console, and so knows of
+	// a red report without a call.
+	attended bool
 }
 
 func (s session) key(screen int, suffix string) string {
@@ -279,7 +301,7 @@ func (s *Service) HandleUSSD(ctx context.Context, r USSDRequest) (Screen, error)
 		incidentID = opened.IncidentID
 		// A resumed incident may lack what an earlier, failed request was
 		// to record (its classification, T2): record it before going on.
-		p, err := s.catchUp(ctx, incidentID, "")
+		p, err := s.catchUp(ctx, incidentID, session{})
 		if err != nil {
 			return Screen{}, err
 		}
@@ -365,7 +387,7 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 		case p.LastScreen >= 8:
 			// The report already says where to call back, and this call shows
 			// a number that may be forged: it changes nothing.
-			if p, err = s.catchUp(ctx, id, ""); err != nil {
+			if p, err = s.catchUp(ctx, id, session{}); err != nil {
 				return Prompt{}, err
 			}
 			return s.next(ctx, p, sess.hasPhone)
@@ -387,7 +409,7 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 			return Prompt{}, err
 		}
 	}
-	if p, err = s.catchUp(ctx, id, sess.landmark); err != nil {
+	if p, err = s.catchUp(ctx, id, *sess); err != nil {
 		return Prompt{}, err
 	}
 	return s.next(ctx, p, sess.hasPhone)
@@ -554,13 +576,36 @@ func (s *Service) classification(p incident.Projection, specificDanger string) (
 // is repaired by the retried callback or by the caller's redial. Its keys
 // are incident-scoped, so concurrent sessions converge on one event.
 //
-// matched is the landmark the session's typed landmark matched (matchTyped),
-// if any. In a new session or a redial it is unknown (the text is sealed,
+// sess.landmark is the landmark the session's typed landmark matched
+// (matchTyped), if any. In a new session or a redial it is unknown (the text is sealed,
 // and intake cannot read it back): a free-text landmark then resolves at
 // ward level, flagged needs_location_callback. That is the fail-safe
 // direction: dispatch goes ahead on the ward's zones and a human confirms
 // the location.
-func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (incident.Projection, error) {
+func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (incident.Projection, error) {
+	p, err := s.settle(ctx, id, sess.landmark)
+	if !sess.attended {
+		// Whatever became of dispatch. A failure stops nobody: the next step tries
+		// again, and so does the sweeper, which reports it (TellOfRed). A store that
+		// does not answer leaves the caller half of the time that is left.
+		half, cancel := halfOf(ctx)
+		defer cancel()
+		_ = s.tellOfRed(half, p)
+	}
+	return p, err
+}
+
+// halfOf is ctx with half of the time that it has left.
+func halfOf(ctx context.Context) (context.Context, context.CancelFunc) {
+	end, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, time.Until(end)/2)
+}
+
+// settle records the classification and T2 (catchUp).
+func (s *Service) settle(ctx context.Context, id uuid.UUID, landmark string) (incident.Projection, error) {
 	p, err := s.d.Reader.Projection(ctx, id)
 	if err != nil || p.State.Terminal() {
 		return p, err
@@ -578,7 +623,7 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 		}
 	}
 	if s.d.Machine.DispatchDue(p) {
-		if err := s.dispatchReady(ctx, p, matched); err != nil {
+		if err := s.dispatchReady(ctx, p, landmark); err != nil {
 			return p, err
 		}
 		return s.d.Reader.Projection(ctx, id)
@@ -586,11 +631,62 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 	return p, nil
 }
 
+// tellOfRed rings the coordinator line about a red report as soon as its place
+// is known, with red_to_coordinator on (ADR-0073). A report that has joined
+// another case rings for that one.
+func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
+	if !s.d.RedToCoordinator || p.Severity != incident.SevRed || p.Landmark == "" || p.State == incident.StateClosed {
+		return nil
+	}
+	// A case that somebody else's report made red is theirs to tell of.
+	if own, err := s.d.Reader.ClassifiedRed(ctx, p.ID); err != nil || !own {
+		return err
+	}
+	// Once for each case, also if the ring was acknowledged before the report joined.
+	if told, err := s.d.Reader.ToldOfRed(ctx, p.ID); err != nil || told {
+		return err
+	}
+	if p.MergedInto != nil {
+		return s.ringForRed(ctx, *p.MergedInto)
+	}
+	return s.ringForRed(ctx, p.ID)
+}
+
+// ringForRed records the escalation, once for each case.
+func (s *Service) ringForRed(ctx context.Context, id uuid.UUID) error {
+	esc, err := newEvent(id, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
+		incident.EscalationKey(incident.ReasonRedReport, ""), "")
+	if err != nil {
+		return err
+	}
+	if _, err = s.d.Incidents.Append(ctx, esc); errors.Is(err, incident.ErrIllegalTransition) {
+		return nil // the case is over
+	}
+	return err
+}
+
+// TellOfRed rings the coordinator line about the cases of r with a red report that
+// it has not been rung about, with red_to_coordinator on (the abandonment sweeper;
+// ADR-0073). One that fails does not hold up the others.
+func (s *Service) TellOfRed(ctx context.Context, r IdleReader, idleFor time.Duration) error {
+	if !s.d.RedToCoordinator {
+		return nil
+	}
+	ids, err := r.ListUntoldRed(ctx, idleFor)
+	errs := []error{err}
+	for _, id := range ids {
+		if err := s.ringForRed(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("incident %s: red report: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // CatchUp records what an incident's stored answers imply but its log lacks
 // (its classification, T2), as a redial would, and reports whether dispatch
 // is under way (the abandonment sweeper; F-04).
 func (s *Service) CatchUp(ctx context.Context, id uuid.UUID) (bool, error) {
-	p, err := s.catchUp(ctx, id, "")
+	p, err := s.catchUp(ctx, id, session{})
 	return p.T[2] != nil, err
 }
 

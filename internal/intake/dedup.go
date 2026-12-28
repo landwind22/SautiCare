@@ -125,8 +125,13 @@ func (p EscalationPair) Payload() (json.RawMessage, error) {
 }
 
 // MergeEscalationKey is the idempotency key of the survivor's copy of one of
-// the absorbed call's escalations: one per merge and pair.
+// the absorbed call's escalations: one per merge and pair. A red report is told
+// once for each case, however many people report it (ADR-0073), so its copy has
+// the key that the survivor's own has.
 func MergeEscalationKey(from uuid.UUID, p EscalationPair) string {
+	if p.Reason == incident.ReasonRedReport {
+		return incident.EscalationKey(p.Reason, p.Role)
+	}
 	role := p.Role
 	if role == "" {
 		role = "-"
@@ -146,7 +151,7 @@ func Consequences(call, survivor Candidate, unacked []EscalationPair) (MergeCons
 			return out, err
 		}
 	}
-	out.Escalate = unacked
+	out.Escalate = append(out.Escalate, unacked...)
 	return out, nil
 }
 

@@ -880,3 +880,43 @@ threats:
       - internal/emslink/threads_test.go::TestAnAnswerToTheRequestThatStandsIsNeverLost
       - cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction
       - "planned:P0 stored answers, or proof between console-api and ems-link of who answers"
+
+  - id: T-045
+    title: A false or careless case from the console sends responders to nobody, or a caller who is put through is lost or shown to a coordinator (ADR-0073)
+    stride: Spoofing
+    asset: responders' time, the coordinator line, and the number of a caller who is put through
+    hard_constraints: [3, 5, 8, 11, 12, 14]
+    mitigations:
+      - All flags ship off, and production refuses the form
+      - Only a coordinator or the medical director may enter a case, in a console session with the checks of every other change
+      - Who entered a case is in the incident's log before the coordinator gets the reference, and the outbox takes it to the audit ledger
+      - The database takes no answer, classification or place for a case from the console before a member of staff is recorded, and that record only from the console's login, so neither intake nor the voice line can make one up
+      - The signed rules classify the case; nobody at the form can choose or lower the severity
+      - The number is sealed at once and never returned, and neither it nor a place in words is logged
+      - A number that 912 gave reaches the responder only while the responder would ring it, which ends when the case joins a caller's report
+      - Whoever rings from a number that 912 gave wrongly can be connected to the responder, but sees no number, and any key but 1 reports a new emergency; the DPO decides on this first (D-7)
+      - A repeated request gives the same case, and one with anything else on the form is refused before its author is recorded, also if both arrive at once
+      - A case never takes over an open report by its number, because 912 may give a number that has reported already, and a caller never goes on with such a case
+      - The coordinator's phone shows Sauti's number and the reference, never the caller's number
+      - A red caller whom nobody answers gets the reference and the first-aid line, and the escalation rings until a person takes it
+      - Without the flag, console-api never holds the login of op_intake, which can also accept an alert in a responder's name; production refuses the flag
+    verified_by:
+      - internal/config/config_test.go::TestPeopleAndTelephonesShipOff
+      - cmd/console-api/main_test.go::TestRunRefusesToEnterCasesInProduction
+      - internal/platform/consoleapi/cases_test.go::TestCasesAreNotTakenWhileSwitchedOff
+      - internal/platform/consoleapi/cases_test.go::TestOnlyWhoRunsDispatchEntersACase
+      - internal/platform/consoleapi/cases_test.go::TestTheConsoleEntersACaseThat912PhonesIn
+      - internal/platform/wiring/cases_integration_test.go::TestWhoMayRecordThat912PhonedACaseIn
+      - internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeNumberThat912Gave
+      - internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded
+      - internal/intake/entry_test.go::TestAnEntryIsNotChangedByItsRepeat
+      - internal/intake/entry_test.go::TestTwoEntriesOfOneRequestAtOnce
+      - internal/intake/entry_test.go::TestNoCaseMixesTwoEntries
+      - internal/intake/entry_test.go::TestACallerDoesNotGoOnWithACaseThat912PhonedIn
+      - internal/intake/entry_test.go::TestACaseAlreadyOpenIsJoinedAndNotTakenOver
+      - internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage
+      - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWhateverAsteriskRefuses
+      - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWithAnOlderDialplan
+      - internal/platform/ivr/people_test.go::TestAReturningCallWhoseStartWasLostIsServed
+      - internal/intake/ivr_test.go::TestTheRingAndDispatchDoNotWaitForEachOther
+      - "planned:P0 a call through a real trunk, and a duty roster"
