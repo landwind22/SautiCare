@@ -60,7 +60,7 @@ The incident is recorded and the search goes on: a responder who switches availa
 3. Was the location ward-level (no landmark)? The search then runs from every zone of the ward, and the location call-back task also applies.
 
 ## Mitigation
-1. Call the caller back through the console's audited reveal. Confirm the location and the patient's condition. The reveal shows the number that called last, not a call-back number that the caller gave on screen 8, and a caller with a hidden number has none. If nobody can be reached, go on with steps 2 and 3.
+1. Call the caller back through the console's audited reveal. Confirm the location and the patient's condition. The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8, and a caller with a hidden number has none. If nobody can be reached, go on with steps 2 and 3.
 2. Phone responders known to be near, even those who are not marked available. The console does not show their numbers. A responder whose alert lapsed can still accept it while the role is open.
 3. For a red incident with no transport, call the nearest health centre or ambulance service directly.
 4. Acknowledge the escalation on the console. That records your staff ID, unless somebody has acknowledged it already, on the console or by pressing 1 on the phone. The console has no field for notes. Do not edit alerts or assignments by hand.
