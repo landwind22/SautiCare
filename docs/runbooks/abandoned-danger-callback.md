@@ -28,10 +28,10 @@ Calling back needs the caller's number, and only the console's audited reveal ma
 
 1. On the console, open the case and use the audited reveal, with the reason **Caller callback**. A coordinator or the DPO can do this, after a recent sign-in. The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8. Then ring them. Never copy a number into chat or a messaging app (rule 3.6). If you cannot open the case, nobody can ring the caller: go on with step 6.
 2. Get the location by voice. **The console cannot add a location to a case yet**, so this alone starts no dispatch. Ask the caller to dial again from the same phone. Within `resume_window` (10 minutes after their last answer), the report normally goes on where it stopped. Later, the call opens a new case.
-3. Ring them again and ask for the incident number that Sauti gave them at the end. Open the case with that number, and work on that one. If the board does not show it, look it up as `op_readonly`: `SELECT i.state, s.reference AS joined FROM op.incidents i LEFT JOIN op.incidents s ON s.id = i.merged_into WHERE i.reference = '<incident number>';`.
+3. Ring them again and ask for the incident number that Sauti gave them at the end. A caller who chose a place outside the six wards is given none. Look the number up as `op_readonly`: `SELECT i.state, s.reference AS joined FROM op.incidents i LEFT JOIN op.incidents s ON s.id = i.merged_into WHERE i.reference = '<incident number>';`.
    - **`joined` is a number.** The call was merged into that case. Work on that case if it is the same emergency. If it is another one, [split the call off](split-wrong-merge.md).
-   - **`joined` is empty.** Turn on **Show closed** on the board. The board loads 200 cases at most, so look also under **Location callbacks needed**, on **Tasks & Tool 4**. If you cannot open the case, go on with step 5.
-4. If the number is that of a new case, close the old one, but only when a responder has accepted the case that you work on now. A closed case cannot be opened again. In every other case, keep the old one open. A caller who chose a place outside the six wards is given no number.
+   - **`joined` is empty.** Work on the case with the number that the caller gave.
+4. Open the case that you work on. The board loads 200 cases at most, so look also under **Location callbacks needed**, on **Tasks & Tool 4**. If it is not the case from step 1, leave the case from step 1 open. A closed case cannot be opened again, and the two can be different emergencies.
 5. If the caller cannot dial again, was given no number, or has a new case that you cannot open, find help by phone, as in steps 2 and 3 of [no eligible responders](no-eligible-responders.md#mitigation). An escalation that you have acknowledged does not ring again, so if you find no help, escalate as below.
 6. If you cannot reach the caller, escalate as below. The incident stays flagged. The console records each reveal, but not the attempts to call. Write down the incident number and the time of each attempt, without the phone number, for whoever takes over.
 
@@ -39,7 +39,7 @@ Calling back needs the caller's number, and only the console's audited reveal ma
 Medical Director by voice if the caller is unreachable within 5 minutes, or if a caller in danger still has no help after 10 minutes, as for any red incident [without a responder](no-eligible-responders.md#escalation).
 
 ## Verification
-A responder has accepted (T4) the case that you worked on last, or somebody has arranged other help. If not, the Medical Director has the case. If step 4 told you to close the old case, it is closed. T2 alone does not show that help is coming: it is also set while dispatch is suspended. An entry in the reveal log does not show it either: it is written before the number is opened, and it does not say that anybody was called.
+The case that you worked on is open and a responder has accepted it (T4), or somebody has arranged other help. If not, the Medical Director has the case. T2 alone does not show that help is coming: it is also set while dispatch is suspended. An entry in the reveal log does not show it either: it is written before the number is opened, and it does not say that anybody was called.
 
 ## References
 ADR-0018; `docs/reference/tool1-flow.md`; `internal/intake/sweeper.go`; Build Prompt §10.3; Engineering Guide §4.
