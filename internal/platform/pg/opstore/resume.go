@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/pg/opstore/opdb"
@@ -55,15 +56,22 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	if len(macs) == 0 {
 		return uuid.UUID{}, false, nil
 	}
-	secs := window.Seconds()
-	if secs <= 0 || secs > math.MaxInt32 {
-		return uuid.UUID{}, false, fmt.Errorf("opstore: resume window %v out of range", window)
+	secs, err := resumeSeconds(window)
+	if err != nil {
+		return uuid.UUID{}, false, err
 	}
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	ids, err := s.q.FindResumable(ctx, opdb.FindResumableParams{Macs: sums, WindowSeconds: int32(secs)})
+	ids, err := s.q.UnfinishedReports(ctx, opdb.UnfinishedReportsParams{Macs: sums, WindowSeconds: secs})
+	if err != nil {
+		return uuid.UUID{}, false, fmt.Errorf("opstore: unfinished reports: %w", err)
+	}
+	if len(ids) == 0 {
+		return uuid.UUID{}, false, nil
+	}
+	ids, err = s.q.LastHeard(ctx, opdb.LastHeardParams{Ids: ids, WindowSeconds: secs})
 	if err != nil {
 		return uuid.UUID{}, false, fmt.Errorf("opstore: find resumable: %w", err)
 	}
@@ -71,6 +79,26 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 		return uuid.UUID{}, false, nil
 	}
 	return uuid.UUID(ids[0].Bytes), true, nil
+}
+
+// ReportWaits reports whether a report that OpenReportsForCaller found still
+// waits for somebody: nobody has accepted it, and its caller cannot go on with
+// it, having done nothing in it within window (FindResumable; op_ivr).
+func (s *Store) ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error) {
+	secs, err := resumeSeconds(window)
+	if err != nil {
+		return false, err
+	}
+	waits, err := s.q.ReportWaits(ctx, opdb.ReportWaitsParams{ID: pgID(r.IncidentID), Finished: r.Finished, WindowSeconds: secs})
+	return waits, mapErr(err)
+}
+
+func resumeSeconds(window time.Duration) (int32, error) {
+	secs := window.Seconds()
+	if secs <= 0 || secs > math.MaxInt32 {
+		return 0, fmt.Errorf("opstore: resume window %v out of range", window)
+	}
+	return int32(secs), nil
 }
 
 // ListIdle implements intake.IdleReader: open incidents with Tool 1

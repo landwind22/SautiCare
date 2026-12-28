@@ -45,9 +45,9 @@ type BridgeStore interface {
 	BridgeCallLeft(ctx context.Context, id uuid.UUID) (dispatch.BridgeCallLeft, error)
 	BridgeCallAnswered(ctx context.Context, id uuid.UUID) error
 	FinishBridgeCall(ctx context.Context, id uuid.UUID, result string) error
-	// OpenIncidentForCaller finds the newest open incident reported from a
-	// number, assigned or not.
-	OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error)
+	// OpenReportsForCaller finds the open incidents reported from a number,
+	// assigned or not: first those that nobody has accepted, then the latest.
+	OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error)
 	// Escalate records an incident.escalated event for reason, once per
 	// scope, and with every > 0 once per server-side window of that length.
 	Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error
@@ -150,11 +150,12 @@ type bridgeCall struct {
 // Bridge runs bridge calls: the inbound calls put through to it and the legs
 // Sauti places for them, on the outbound application.
 type Bridge struct {
-	c     BridgeConfig
-	mu    sync.Mutex // serialises events and the no-answer timers
-	calls map[string]*bridgeCall
-	byID  map[uuid.UUID]*bridgeCall
-	left  map[string]bool // while Adopt asks Asterisk what is there: the channels that have ended since
+	c       BridgeConfig
+	mu      sync.Mutex // serialises events and the no-answer timers
+	calls   map[string]*bridgeCall
+	byID    map[uuid.UUID]*bridgeCall
+	left    map[string]bool // while Adopt asks Asterisk what is there: the channels that have ended since
+	telling sync.WaitGroup  // the quiet escalations being recorded
 }
 
 // NewBridge validates the wiring.
@@ -283,13 +284,21 @@ func (b *Bridge) start(ctx context.Context, e Event) {
 	st.asResp, st.asCaller = r.asResp, r.asCaller
 	switch {
 	case len(r.asResp) == 0 && len(r.asCaller) == 0:
+		open, err := r.openReports(octx, b.c.Store)
+		if err != nil {
+			b.c.Log.Error("bridge caller's reports not found", "err", err)
+			b.toCoordinator(ctx, st)
+			return
+		}
 		// The same answer, keys and timing for an unknown number, one with
 		// nothing open, and one whose report has nobody assigned yet: the
 		// bridge never tells who is registered or who has reported
-		// (ADR-0028). 0 reaches a coordinator; an open report is escalated
-		// quietly, off this call's path, so the coordinator line rings.
-		if r.open != (uuid.UUID{}) {
-			go b.escalateQuietly(context.WithoutCancel(ctx), r.open)
+		// (ADR-0028). 0 reaches a coordinator. They asked for a helper who is gone
+		// since the front door offered them, and Sauti cannot know for which report:
+		// each open one is escalated quietly, off this call's path, so the
+		// coordinator line rings.
+		for _, o := range open {
+			b.telling.Go(func() { b.escalateQuietly(context.WithoutCancel(ctx), o.IncidentID) })
 		}
 		// Which language they would know is not said either: they hear all.
 		st.choosing = "coordinator"
@@ -338,13 +347,20 @@ type reach struct {
 	asResp   []dispatch.BridgeTarget // the callers of the incidents they hold an open assignment on
 	asCaller []dispatch.BridgeTarget // the responders assigned to the open incidents the number reported
 	self     uuid.UUID               // the responder, if the number is one
-	open     uuid.UUID               // with nobody to reach, the newest open incident the number reported
+	macs     []crypto.MAC            // the number's lookup hashes (nil: withheld or malformed)
+}
+
+// openReports finds the open incidents that the number reported.
+func (r reach) openReports(ctx context.Context, store BridgeStore) ([]dispatch.OpenReport, error) {
+	if len(r.macs) == 0 {
+		return nil, nil
+	}
+	return store.OpenReportsForCaller(ctx, r.macs)
 }
 
 // recognise finds what this number may reach. Nobody reaches themselves: an
 // incident the responder reported is not one of their callers, and they are
-// not one of their own helpers. Every number with nobody to reach is looked up
-// for an open report, so the lookups take the same course for all of them.
+// not one of their own helpers.
 func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from string) (reach, error) {
 	var r reach
 	p, perr := pii.ParsePhone(from)
@@ -357,6 +373,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 	if err != nil {
 		return r, err
 	}
+	r.macs = macs
 	self, isResponder, err := store.ResponderByPhone(ctx, macs)
 	if err != nil {
 		return r, err
@@ -384,10 +401,7 @@ func recognise(ctx context.Context, store BridgeStore, keys BridgeKeys, from str
 			}
 		}
 	}
-	if len(r.asResp) == 0 && len(r.asCaller) == 0 {
-		r.open, _, err = store.OpenIncidentForCaller(ctx, macs)
-	}
-	return r, err
+	return r, nil
 }
 
 func roleBy(r responder.Role) string {
@@ -710,12 +724,19 @@ const (
 )
 
 func (b *Bridge) escalateQuietly(ctx context.Context, id uuid.UUID) {
-	if _, err := bounded(ctx, b.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, b.c.Store.Escalate(c, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	ctx, cancel := b.op(ctx)
+	defer cancel()
+	if err := persist(ctx, func() error {
+		return b.c.Store.Escalate(ctx, id, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
 	}); err != nil {
 		b.c.Log.Error("bridge escalation not recorded", "incident", id, "err", err)
 	}
 }
+
+// Wait returns once each quiet escalation is recorded or has failed. Call it when no
+// more events come: a process that ends before would lose them, and nobody would
+// hear of these callers.
+func (b *Bridge) Wait() { b.telling.Wait() }
 
 // noOneAnswered ends a call whose other party did not answer. A responder
 // hears so; a caller, who reached nobody, goes to a coordinator.

@@ -166,7 +166,7 @@ func run(log *slog.Logger) error {
 	pg.ExportPool(reg, pool)
 	dial, line, callerID := os.Getenv("SAUTI_ARI_DIAL"), os.Getenv("SAUTI_COORDINATOR_DIAL"), os.Getenv("SAUTI_ARI_CALLER_ID")
 	ids := crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}
-	ctrl := ivr.New(client, built.Service, log, callOptions(reg, store, ids, log, dial, callerID))
+	ctrl := ivr.New(client, built.Service, log, callOptions(reg, store, ids, cfg.Intake.ResumeWindow.Duration, log, dial, callerID))
 
 	admin := http.NewServeMux()
 	admin.Handle("/livez", health.Handler(map[string]health.Check{}, nil))
@@ -320,19 +320,20 @@ func run(log *slog.Logger) error {
 // callOptions tunes the toll-free line's calls. Something is offered before
 // the emergency questions only where this process can call out: without a dial
 // template and a caller ID there is no bridge to connect to.
-func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys, log *slog.Logger, dial, callerID string) ivr.Options {
+func callOptions(reg *metrics.Registry, store ivr.DoorStore, ids ivr.BridgeKeys, resume time.Duration, log *slog.Logger, dial, callerID string) ivr.Options {
 	// A hand-over escalation still refused after its retries is lost; the
 	// runbook recovers it with sautictl incident escalate-handover.
 	lost := reg.Counter("sauti_ivr_handover_escalation_lost_total", "Hand-over escalations still refused after 10 minutes of retries.")
 	o := ivr.Options{NoInput: 15 * time.Second, MaxReprompts: 2, MaxNoMatch: 3,
 		OpTimeout: 3 * time.Second, PromptMax: 30 * time.Second, App: env.Default("SAUTI_ARI_APP", "sauti-ivr"),
 		OnEscalationLost: func() { lost.Add(1) },
-		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up."),
+		LookupFailures:   reg.Counter("sauti_ivr_lookup_failures_total", "Callers who heard the emergency questions because Sauti could not look their number up, or whose waiting report could not ring the coordinator line."),
 		DroppedAtDoor:    reg.Counter("sauti_ivr_dropped_at_door_total", "Calls that ended, or went to a coordinator, while the caller was offered a choice."),
 		Calls:            reg.Counter("sauti_ivr_calls_total", "Calls that Asterisk gave to Sauti."),
 		HandedOver:       reg.Counter("sauti_ivr_handed_over_total", "Calls put through to a coordinator because Sauti could not go on.")}
 	if dial != "" && callerID != "" {
-		o.Offers = ivr.Offers(store, ids, log)
+		o.Beside = &sync.WaitGroup{}
+		o.Offers = ivr.Offers(store, ids, resume, o.Beside, o.LookupFailures, log)
 	}
 	return o
 }
@@ -485,6 +486,7 @@ func outboundTerm(events func(context.Context, func(ari.Event)) error, st *outbo
 			}
 			if out.Bridge != nil {
 				out.Bridge.Forget()
+				out.Bridge.Wait()
 			}
 		}()
 		var sub sync.WaitGroup

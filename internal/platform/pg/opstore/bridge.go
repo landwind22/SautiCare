@@ -58,25 +58,23 @@ func bridgeTarget(inc pgtype.UUID, ref, role string, resp pgtype.UUID) dispatch.
 		ResponderID: uuid.UUID(resp.Bytes)}
 }
 
-// OpenIncidentForCaller finds the newest open incident reported from a
-// number (its lookup MACs), assigned or not.
-func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {
+// OpenReportsForCaller finds the open incidents reported from a number (its
+// lookup MACs), assigned or not: first those that nobody has accepted, then by
+// the caller's latest session (at most 20).
+func (s *Store) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	ids, err := s.q.OpenIncidentForCaller(ctx, sums)
-	if err != nil || len(ids) == 0 {
-		return uuid.UUID{}, false, mapErr(err)
+	rows, err := s.q.OpenReportsForCaller(ctx, sums)
+	if err != nil {
+		return nil, mapErr(err)
 	}
-	return uuid.UUID(ids[0].Bytes), true, nil
-}
-
-// ReportWaits reports whether the incident is a finished report that nobody
-// has accepted (op_ivr).
-func (s *Store) ReportWaits(ctx context.Context, id uuid.UUID) (bool, error) {
-	w, err := s.q.ReportWaits(ctx, pgID(id))
-	return len(w) == 1 && w[0], mapErr(err)
+	out := make([]dispatch.OpenReport, len(rows))
+	for i, r := range rows {
+		out[i] = dispatch.OpenReport{IncidentID: r.ID.Bytes, Unaccepted: r.Unaccepted, Finished: r.Finished}
+	}
+	return out, nil
 }
 
 // Escalate records an incident.escalated event for reason through the

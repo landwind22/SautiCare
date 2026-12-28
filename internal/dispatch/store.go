@@ -209,6 +209,13 @@ type BridgeTarget struct {
 	Language    string // the language the caller reported in ("" for a responder's own targets, or none chosen)
 }
 
+// OpenReport is an open incident that a number reported.
+type OpenReport struct {
+	IncidentID uuid.UUID
+	Unaccepted bool // responders are being looked for, and nobody has accepted
+	Finished   bool // this caller has answered every question, or theirs was merged into it
+}
+
 // BridgeCallLeft is what a new leader reads about a bridge call that an
 // earlier one placed: its open incident, or the one that was merged into (zero:
 // none), and what the log says of the call.

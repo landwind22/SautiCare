@@ -45,6 +45,41 @@ func TestResumeSessionAppendsResumedEvent(t *testing.T) {
 	}
 }
 
+// A caller with no unfinished report never waits for the event log: reading it
+// takes longer with every month that it holds, and this is on the way of each
+// caller's first question.
+func TestAFirstTimeCallerDoesNotWaitForTheEventLog(t *testing.T) {
+	c := pgtest.Cluster(t)
+	s, op := storeAs(t, c, "op_intake"), openParams(t)
+	op.PhoneMAC = crypto.MAC{KeyID: "dev:k:2", Sum: []byte("0123456789abcdef0123456789abcdef")}
+	if _, err := s.OpenIncident(t.Context(), op); err != nil {
+		t.Fatal(err)
+	}
+	log, err := c.Owner(t, pg.StoreOperational).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = log.Rollback(context.Background()) }()
+	if _, err := log.Exec(t.Context(), "LOCK TABLE op.incident_events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	find := func(mac crypto.MAC) error {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, ok, err := s.FindResumable(ctx, []crypto.MAC{mac}, 10*time.Minute)
+		if ok {
+			t.Error("found a report without the log")
+		}
+		return err
+	}
+	if err := find(crypto.MAC{KeyID: "dev:k:1", Sum: make([]byte, 32)}); err != nil {
+		t.Errorf("a first-time caller waits for the log: %v", err)
+	}
+	if err := find(op.PhoneMAC); err == nil {
+		t.Error("the log is not locked, so this test shows nothing")
+	}
+}
+
 // Only an unfinished, open incident whose last activity is inside the window
 // is resumable, and only by its caller's number (any key period).
 func TestFindResumable(t *testing.T) {
@@ -65,7 +100,7 @@ func TestFindResumable(t *testing.T) {
 		t.Fatal("resumed with another caller's MAC")
 	}
 	owner := c.Owner(t, pg.StoreOperational)
-	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET updated_at = clock_timestamp() - interval '11 minutes' WHERE id = $1", o.IncidentID); err != nil {
+	if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = clock_timestamp() - interval '11 minutes' WHERE incident_id = $1", o.IncidentID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, _ := s.FindResumable(ctx, []crypto.MAC{op.PhoneMAC}, 10*time.Minute); ok {
@@ -73,7 +108,10 @@ func TestFindResumable(t *testing.T) {
 	}
 	// Tool 1 finished but T2 never recorded (a request failed in between):
 	// the redial resumes it, so T2 is recorded (C1).
-	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET updated_at = clock_timestamp(), last_screen = 8 WHERE id = $1", o.IncidentID); err != nil {
+	if _, err := owner.Exec(ctx, "UPDATE op.incidents SET last_screen = 8 WHERE id = $1", o.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, "UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1", o.IncidentID); err != nil {
 		t.Fatal(err)
 	}
 	if id, ok, _ := s.FindResumable(ctx, []crypto.MAC{op.PhoneMAC}, 10*time.Minute); !ok || id != o.IncidentID {

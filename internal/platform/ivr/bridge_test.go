@@ -297,39 +297,87 @@ func (bridgeKeys) PhoneLookupMACs(_ context.Context, p pii.Phone) ([]crypto.MAC,
 }
 
 type bridgeStore struct {
-	mu          sync.Mutex
-	failLookup  bool
-	onLookup    func()               // runs while the caller is being looked up
-	slowFinish  bool                 // the end of a call is logged only when its time runs out
-	responders  map[string]uuid.UUID // MAC sum → responder
-	byResp      map[uuid.UUID][]dispatch.BridgeTarget
-	byCaller    map[string][]dispatch.BridgeTarget // MAC sum → targets
-	phones      map[uuid.UUID]string               // responder → number (default responderNum)
-	begun       []string                           // initiated_by
-	last        uuid.UUID                          // the bridge call begun last
-	answered    int
-	failAnswers int                     // how many records of an answer fail first
-	placed      map[uuid.UUID]uuid.UUID // bridge call → its open incident
-	talked      bool                    // the placed calls have their answer in the log
-	failReads   int                     // how many reads of a placed call fail first
-	failRaises  int                     // how many escalations fail first
-	finished    map[uuid.UUID]string
-	open        map[string]uuid.UUID // MAC sum → the open incident reported from it
-	alertWaits  bool                 // the responder's menu can answer an alert
-	reportWaits bool                 // a finished report that nobody has accepted
-	escalated   []string             // "<incident> <reason> <scope>"
+	mu             sync.Mutex
+	failLookup     bool
+	onLookup       func()               // runs while the caller is being looked up
+	slowFinish     bool                 // the end of a call is logged only when its time runs out
+	responders     map[string]uuid.UUID // MAC sum → responder
+	byResp         map[uuid.UUID][]dispatch.BridgeTarget
+	byCaller       map[string][]dispatch.BridgeTarget // MAC sum → targets
+	phones         map[uuid.UUID]string               // responder → number (default responderNum)
+	begun          []string                           // initiated_by
+	last           uuid.UUID                          // the bridge call begun last
+	answered       int
+	failAnswers    int                     // how many records of an answer fail first
+	placed         map[uuid.UUID]uuid.UUID // bridge call → its open incident
+	talked         bool                    // the placed calls have their answer in the log
+	failReads      int                     // how many reads of a placed call fail first
+	failRaises     int                     // how many escalations fail first
+	finished       map[uuid.UUID]string
+	open           map[string]uuid.UUID  // MAC sum → the open incident reported from it
+	more           []dispatch.OpenReport // their other open reports
+	goesOn         uuid.UUID             // a report that its caller can go on with
+	alertWaits     bool                  // the responder's menu can answer an alert
+	heard          time.Time             // when the caller of the report last did something
+	complete       bool                  // the report has all its answers
+	accepted       bool                  // a responder has accepted it, or none is looked for yet
+	failAlertWaits bool
+	slowAlertWaits bool          // the look for an alert takes all the time there is
+	failOpen       int           // how many looks for a report fail first
+	slowOpen       time.Duration // how long the look for a report takes
+	failMine       bool          // the look for a responder's own incidents fails
+	failWaits      int           // how many looks at whether the report waits fail first
+	slowWaits      time.Duration // how long each look takes
+	escalated      []string      // "<incident> <reason> <scope>"
 }
 
-func (s *bridgeStore) AlertWaits(context.Context, uuid.UUID) (bool, error) { return s.alertWaits, nil }
-
-func (s *bridgeStore) ReportWaits(context.Context, uuid.UUID) (bool, error) {
-	return s.reportWaits, nil
+func (s *bridgeStore) AlertWaits(ctx context.Context, _ uuid.UUID) (bool, error) {
+	if s.slowAlertWaits {
+		<-ctx.Done()
+	}
+	if s.failAlertWaits {
+		return true, errors.New("db down")
+	}
+	return s.alertWaits, ctx.Err() // as a query on an expired context
 }
 
-func (s *bridgeStore) OpenIncidentForCaller(_ context.Context, macs []crypto.MAC) (uuid.UUID, bool, error) {
+func (s *bridgeStore) ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(s.slowWaits):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if window <= 0 {
+		return false, errors.New("the store takes no such window")
+	}
+	if s.failWaits > 0 {
+		s.failWaits--
+		return false, errors.New("db down")
+	}
+	return !s.accepted && r.IncidentID != s.goesOn && (r.Finished || time.Since(s.heard) > window), nil
+}
+
+func (s *bridgeStore) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(s.slowOpen):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failOpen > 0 {
+		s.failOpen--
+		return nil, errors.New("db down")
+	}
 	id, ok := s.open[string(macs[0].Sum)]
-	return id, ok, nil
+	if !ok {
+		return nil, nil
+	}
+	return append([]dispatch.OpenReport{{IncidentID: id, Unaccepted: !s.accepted, Finished: s.complete}}, s.more...), nil
 }
+
 func (s *bridgeStore) Escalate(_ context.Context, id uuid.UUID, reason, scope string, every time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -361,6 +409,9 @@ func (s *bridgeStore) ResponderByPhone(_ context.Context, macs []crypto.MAC) (uu
 	return id, ok, nil
 }
 func (s *bridgeStore) BridgeTargetsForResponder(_ context.Context, id uuid.UUID) ([]dispatch.BridgeTarget, error) {
+	if s.failMine {
+		return nil, errors.New("db down")
+	}
 	return s.byResp[id], nil
 }
 func (s *bridgeStore) BridgeTargetsForCaller(_ context.Context, macs []crypto.MAC) ([]dispatch.BridgeTarget, error) {
@@ -627,6 +678,21 @@ func TestBridgeOpenIncidentIsIndistinguishableFromAnUnknownNumber(t *testing.T) 
 	if e := open.escalations(); e[0] != inc.String()+" bridge_unanswered bridge-open every 10m0s" || len(unknown.escalations()) != 0 {
 		t.Fatalf("escalations: open %v unknown %v", e, unknown.escalations())
 	}
+
+	// With several reports, each rings, also one that a responder had accepted, who
+	// may be the helper that this caller asked for, and also if the store fails once.
+	// The caller hears the same.
+	second, third := uuid.NewV7(), uuid.NewV7()
+	several := &bridgeStore{open: open.open, failRaises: 1, more: []dispatch.OpenReport{{IncidentID: second, Unaccepted: true}, {IncidentID: third}}}
+	if got := run(several); !reflect.DeepEqual(got, want) {
+		t.Errorf("several open reports are distinguishable: %+v", got)
+	}
+	waitFor(t, "the quiet escalations", func() bool { return len(several.escalations()) == 3 })
+	for _, id := range []uuid.UUID{inc, second, third} {
+		if e := id.String() + " bridge_unanswered bridge-open every 10m0s"; !slices.Contains(several.escalations(), e) {
+			t.Errorf("escalated %v, want also %s", several.escalations(), e)
+		}
+	}
 }
 
 // A caller whose responder does not answer, or whose phone is unreachable,
@@ -707,11 +773,12 @@ func TestBridgeEndsWhenTheOtherPhoneIsUnreachable(t *testing.T) {
 // bridge not wired in this process, hands the call to a coordinator — it
 // never plays "nothing to connect" or hangs up.
 func TestBridgeFailuresGoToACoordinator(t *testing.T) {
-	st := &bridgeStore{failLookup: true}
-	b, a, _ := bridgeRig(t, st, 30*time.Second)
-	dialIn(b, "in-1", responderNum)
-	if !slices.Equal(a.continued, []string{"in-1→" + FallbackContext}) || slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-no-assignment") {
-		t.Fatalf("database failure: continued %v plays %v", a.continued, a.plays)
+	for name, st := range map[string]*bridgeStore{"the caller": {failLookup: true}, "their reports": {failOpen: 1}} {
+		b, a, _ := bridgeRig(t, st, 30*time.Second)
+		dialIn(b, "in-1", responderNum)
+		if !slices.Equal(a.continued, []string{"in-1→" + FallbackContext}) || slices.Contains(a.lastSounds("in-1"), "sauti/en/bridge-coordinator-option") {
+			t.Fatalf("%s cannot be looked up: continued %v plays %v", name, a.continued, a.plays)
+		}
 	}
 	unwired := newBridgeARI()
 	Outbound{ARI: unwired}.Handle(context.Background(), Event{Type: EventStasisStart, ChannelID: "in-2", Args: []string{"bridge"}})

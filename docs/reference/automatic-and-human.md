@@ -30,7 +30,7 @@ The coordinator line rings every 2 minutes until somebody presses 1. After 3 una
 | The caller stopped answering after a danger sign, after a red result, or after giving a ward | after 120 seconds of silence | `abandoned_after_danger_yes`, `abandoned_red_before_dispatch`, `dispatch_not_started` |
 | The voice line could not go on: three wrong keys, silence after an answer, or a fault. The caller is also put through | at once | `voice_handed_over` |
 | The caller rang their helper and nobody answered. The caller is also put through | at once | `bridge_unanswered` |
-| The caller rang back, and nobody has accepted their report | at once, at most once in 10 minutes | `bridge_unanswered` |
+| The caller rang the free number again, and nobody has accepted their report. A report that they can still go on with does not count: it has a question left, and the caller answered or rang less than 10 minutes ago (`resume_window`; 9 minutes if they are offered an alert or a connection, which takes time). If several of their reports wait, each one counts, 20 at most, also if a helper is on the way for another one. On the bridge, if the helper is gone since the offer, every open report counts, 20 at most | at once, at most once in 10 minutes for each report | `bridge_unanswered` |
 | The responder reports that they cannot find the patient, or that the place is unsafe | at once | `assigned_follow_up` |
 | Dispatch is suspended, by staff or by the stopping rule | at once, and again at each later suspension | `dispatch_suspended` |
 | Somebody accepted, but the patient has not left the scene and the case is still open | 20 minutes after the first acceptance | `assigned_follow_up` |

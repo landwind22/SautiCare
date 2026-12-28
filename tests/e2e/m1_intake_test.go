@@ -49,11 +49,12 @@ func (s *syncBuffer) String() string {
 }
 
 type intakeRig struct {
-	c    *pgtest.TestCluster
-	ussd *sim.USSD
-	ro   *opstore.Store
-	logs *syncBuffer
-	keys *devkeys.Store // shared by every process, as OpenBao is in production
+	c      *pgtest.TestCluster
+	ussd   *sim.USSD
+	ro     *opstore.Store
+	logs   *syncBuffer
+	keys   *devkeys.Store // shared by every process, as OpenBao is in production
+	beside sync.WaitGroup // what the front door does beside the calls
 }
 
 // newIntakeRig runs intake-gw's components (the front door over
