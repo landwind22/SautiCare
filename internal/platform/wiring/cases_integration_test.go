@@ -394,8 +394,8 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 		}
 	}
 
-	// They may open a case on any channel. One from the console takes no answer
-	// until a member of staff stands behind it, with the flag on or off.
+	// They may open a case on any channel. One from the console takes nothing
+	// of substance until a member of staff stands behind it, with the flag on or off.
 	for _, role := range []string{"op_intake", "op_ivr"} {
 		s := r.as(t, role)
 		number, err := pii.ParsePhone("0772123456")
@@ -409,8 +409,24 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 		}
 		answer := incident.AppendParams{IncidentID: made.IncidentID, Type: incident.EvScreenAnswered, ActorKind: incident.ActorCaller,
 			Payload: []byte(`{"screen": 1, "field": "language", "value": "en"}`), IdemKey: "s1"}
-		if _, err := s.Append(r.ctx, answer); err == nil || !strings.Contains(err.Error(), "who entered it") {
+		if _, err := s.Append(r.ctx, answer); err == nil || !strings.Contains(err.Error(), "member of staff") {
 			t.Errorf("%s answers a case that nobody entered: %v", role, err)
+		}
+		// Nor does it take what follows from answers, or the word of anybody else.
+		for _, a := range []incident.AppendParams{
+			{Type: incident.EvClassified, Payload: []byte(`{"severity": "red"}`), LogicVersion: "tool1-v1+sha256:" + strings.Repeat("0", 64)},
+			{Type: incident.EvDispatchReady, Payload: []byte(`{"zone": {"col": 1, "row": 1}, "location_quality": "landmark"}`)},
+			{Type: incident.EvFlagged, Payload: []byte(`{"flag": "ems_phoned_in"}`)},
+		} {
+			a.IncidentID, a.ActorKind, a.IdemKey = made.IncidentID, incident.ActorSystem, string(a.Type)
+			if _, err := s.Append(r.ctx, a); err == nil {
+				t.Errorf("%s writes %s about a case that nobody entered", role, a.Type)
+			}
+		}
+		// The sweeper can still say that the entry stopped.
+		if _, err := s.Append(r.ctx, incident.AppendParams{IncidentID: made.IncidentID, Type: incident.EvFlagged, ActorKind: incident.ActorSystem,
+			Payload: []byte(`{"flag": "abandoned"}`), IdemKey: "abandoned"}); err != nil {
+			t.Errorf("%s cannot flag it as abandoned: %v", role, err)
 		}
 		if err := r.console.ConsoleRecordPhonedIn(r.ctx, made.IncidentID, uuid.NewV7()); err != nil {
 			t.Fatal(err)

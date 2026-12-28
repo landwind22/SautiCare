@@ -33,24 +33,34 @@ REVOKE ALL ON FUNCTION op.record_phoned_in(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.record_phoned_in(uuid, uuid) TO op_console;
 
 --    Intake and the voice line may open a case on any channel. One from the console
---    takes no answer before that event, so without a member of staff it never has a
---    severity or a place, and is never dispatched. It holds with the flag off too.
-CREATE FUNCTION op.phoned_in_before_answers() RETURNS trigger
+--    has no substance before that event, and only a member of staff can write it. So
+--    without one it never has an answer, a severity or a place, and is never
+--    dispatched. It can be rung about, flagged and closed, as the sweeper does with
+--    any report that stops. All of it holds with the flag off too. The write path
+--    keeps staff events to the console's login (op.append_event_core).
+CREATE FUNCTION op.phoned_in_by_staff_first() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
 AS $$
 BEGIN
+    IF NEW.type = 'incident.flagged' THEN
+        IF NEW.payload ->> 'flag' = 'ems_phoned_in' AND (NEW.actor_kind <> 'staff' OR NEW.staff_id IS NULL) THEN
+            PERFORM op.reject('only a member of staff says that 912 phoned a case in');
+        END IF;
+        RETURN NEW;
+    END IF;
     PERFORM 1 FROM op.incidents i
       WHERE i.id = NEW.incident_id AND i.channel = 'console' AND NOT 'ems_phoned_in' = ANY (i.flags);
     IF FOUND THEN
-        PERFORM op.reject('a case from the console takes no answer before it is recorded who entered it');
+        PERFORM op.reject(NEW.type || ': a case from the console waits for the member of staff who entered it');
     END IF;
     RETURN NEW;
 END
 $$;
-REVOKE ALL ON FUNCTION op.phoned_in_before_answers() FROM PUBLIC;
+REVOKE ALL ON FUNCTION op.phoned_in_by_staff_first() FROM PUBLIC;
 CREATE TRIGGER incident_events_phoned_in_first BEFORE INSERT ON op.incident_events
-    FOR EACH ROW WHEN (NEW.type = 'screen.answered') EXECUTE FUNCTION op.phoned_in_before_answers();
+    FOR EACH ROW WHEN (NEW.type NOT IN ('session.started', 'incident.escalated', 'incident.closed'))
+    EXECUTE FUNCTION op.phoned_in_by_staff_first();
 
 -- 3. ivr-controller reads when it last rang about an incident, so that callers
 --    who are put through keep the line for a limited time only.

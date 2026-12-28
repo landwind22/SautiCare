@@ -341,7 +341,7 @@ func TestClientListsChannelsWithTheirApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr", Args: []string{"sauti-bridge"}}}) {
+	if !reflect.DeepEqual(got, []Channel{{ID: "chan-9", App: "sauti-ivr", Args: []string{"sauti-bridge", "sauti-return"}}}) {
 		t.Fatalf("channels %+v", got)
 	}
 }
