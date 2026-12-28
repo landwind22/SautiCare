@@ -64,6 +64,26 @@ CREATE TRIGGER incident_events_phoned_in_first BEFORE INSERT ON op.incident_even
     FOR EACH ROW WHEN (NEW.type NOT IN ('session.started', 'incident.escalated', 'incident.closed'))
     EXECUTE FUNCTION op.phoned_in_by_staff_first();
 
--- 3. ivr-controller reads when it last rang about an incident, so that callers
+-- 3. The masked bridge: the number that 912 gave reaches the responders of its own
+--    case, because the responder rings that number and whoever missed the call
+--    rings back. Once the case has joined another, the responder rings the caller
+--    of that one, and the number reaches nobody. All else is as in 0053.
+CREATE OR REPLACE FUNCTION op.bridge_targets_for_caller(p_macs bytea[])
+RETURNS TABLE (incident_id uuid, reference text, role text, responder_id uuid, language text)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+    SELECT s.incident_id, i.reference, s.role, s.responder_id, coalesce(own.language, i.language)
+      FROM op.assignments s JOIN op.incidents i ON i.id = s.incident_id
+      CROSS JOIN LATERAL (
+            SELECT m.language FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
+             WHERE x.phone_mac = ANY (p_macs) AND (m.id = i.id OR m.merged_into = i.id AND x.channel <> 'console')
+             ORDER BY x.started_at DESC
+             LIMIT 1) own
+     WHERE s.released_at IS NULL AND i.state NOT IN ('closed', 'merged')
+     ORDER BY s.accepted_at DESC
+$$;
+
+-- 4. ivr-controller reads when it last rang about an incident, so that callers
 --    who are put through keep the line for a limited time only.
 GRANT SELECT (last_call_at) ON op.coordinator_calls TO op_ivr;

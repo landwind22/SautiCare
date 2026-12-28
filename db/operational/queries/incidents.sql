@@ -140,12 +140,13 @@ SELECT count(*)::int AS sessions FROM op.sessions WHERE incident_id = sqlc.arg(i
 -- Dispatch begins before the last question, so a report can wait for a helper and
 -- still be unfinished. It is finished for this caller too if theirs was merged
 -- into it, or if 912 phoned it in with their number: they cannot go on with it
--- (FindResumable), whatever its own caller does.
+-- (FindResumable), whatever its own caller does. A case that 912 phoned in and
+-- that was merged gives its number no report here (op.bridge_targets_for_caller).
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
        (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
 FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL AND x.channel <> 'console') AS own, max(x.started_at) AS last
         FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
-       WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[])
+       WHERE x.phone_mac = ANY (sqlc.arg(macs)::bytea[]) AND (m.merged_into IS NULL OR x.channel <> 'console')
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')

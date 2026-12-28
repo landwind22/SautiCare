@@ -886,6 +886,7 @@ threats:
       - The database takes no answer, classification or place for a case from the console before a member of staff is recorded, and that record only from the console's login, so neither intake nor the voice line can make one up
       - The signed rules classify the case; nobody at the form can choose or lower the severity
       - The number is sealed at once and never returned, and neither it nor a place in words is logged
+      - A number that 912 gave reaches the responder only while the responder would ring it, which ends when the case joins a caller's report
       - Whoever rings from a number that 912 gave wrongly can be connected to the responder, but sees no number, and any key but 1 reports a new emergency; the DPO decides on this first (D-7)
       - A repeated request gives the same case, and one with anything else on the form is refused before its author is recorded, also if both arrive at once
       - A case never takes over an open report by its number, because 912 may give a number that has reported already, and a caller never goes on with such a case
@@ -899,6 +900,7 @@ threats:
       - internal/platform/consoleapi/cases_test.go::TestOnlyWhoRunsDispatchEntersACase
       - internal/platform/consoleapi/cases_test.go::TestTheConsoleEntersACaseThat912PhonesIn
       - internal/platform/wiring/cases_integration_test.go::TestWhoMayRecordThat912PhonedACaseIn
+      - internal/platform/pg/opstore/bridge_integration_test.go::TestBridgeNumberThat912Gave
       - internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded
       - internal/intake/entry_test.go::TestAnEntryIsNotChangedByItsRepeat
       - internal/intake/entry_test.go::TestTwoEntriesOfOneRequestAtOnce
