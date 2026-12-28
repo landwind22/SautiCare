@@ -23,16 +23,20 @@ const (
 	ReasonNoFacilityAcknowledged     = "no_facility_acknowledged"
 	ReasonDispatchSuspended          = "dispatch_suspended"
 	ReasonAssignedFollowUp           = "assigned_follow_up"
+	// Only with a flag of ADR-0073 on, or with the calls to the 912 desk.
+	ReasonRedReport          = "red_report"
+	ReasonSilentCaller       = "silent_caller"
+	ReasonEMSDeskUnconfirmed = "ems_desk_unconfirmed"
 )
 
 // EscalationReasons lists every reason in announcement order, most urgent
 // first. The order is PENDING the PI.
 var EscalationReasons = []string{
 	ReasonTriageRuleError, ReasonRedNoAcceptance, ReasonDispatchStalled, ReasonDispatchError,
-	ReasonDispatchNotStarted, ReasonVoiceHandedOver, ReasonAbandonedDangerYes, ReasonAbandonedRedBeforeDispatch,
+	ReasonDispatchNotStarted, ReasonRedReport, ReasonVoiceHandedOver, ReasonAbandonedDangerYes, ReasonAbandonedRedBeforeDispatch,
 	ReasonOutOfAreaAfterDanger, ReasonNoEligibleResponder, ReasonNoResponderNearby, ReasonBridgeUnanswered,
 	ReasonMergedCallEscalated, ReasonForwardedToFacility, ReasonNoFacilityAcknowledged, ReasonDispatchSuspended,
-	ReasonAssignedFollowUp,
+	ReasonEMSDeskUnconfirmed, ReasonSilentCaller, ReasonAssignedFollowUp,
 }
 
 // ReasonRank is the reason's place in EscalationReasons, or

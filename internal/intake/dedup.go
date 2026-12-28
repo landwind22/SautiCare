@@ -146,7 +146,14 @@ func Consequences(call, survivor Candidate, unacked []EscalationPair) (MergeCons
 			return out, err
 		}
 	}
-	out.Escalate = unacked
+	for _, p := range unacked {
+		// Another red report of a case that is red already is no news: that case
+		// has rung about it itself (ADR-0073).
+		if p.Reason == incident.ReasonRedReport && survivor.Severity == incident.SevRed {
+			continue
+		}
+		out.Escalate = append(out.Escalate, p)
+	}
 	return out, nil
 }
 

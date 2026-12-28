@@ -150,6 +150,9 @@ type Deps struct {
 	// OutOfAreaEscalateAfterDanger is the gated flag of that name (F-07):
 	// off, "Somewhere else" closes the incident, as the protocol says.
 	OutOfAreaEscalateAfterDanger bool
+	// RedToCoordinator is the gated flag red_to_coordinator (ADR-0073): off, a
+	// coordinator hears of a red report only when something goes wrong with it.
+	RedToCoordinator bool
 }
 
 // Suspension reports whether dispatch is suspended (the operational store).
@@ -578,12 +581,32 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 		}
 	}
 	if s.d.Machine.DispatchDue(p) {
+		if err := s.tellOfRed(ctx, p); err != nil {
+			return p, err
+		}
 		if err := s.dispatchReady(ctx, p, matched); err != nil {
 			return p, err
 		}
 		return s.d.Reader.Projection(ctx, id)
 	}
 	return p, nil
+}
+
+// tellOfRed rings the coordinator line about a red report whose place is known,
+// once, with red_to_coordinator on (ADR-0073). It comes before T2: were it after
+// and failed, the next request would find T2 and record nothing. Before it, a
+// call that is merged at T2 also takes it to the case that it joins.
+func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
+	if !s.d.RedToCoordinator || p.Severity != incident.SevRed {
+		return nil
+	}
+	esc, err := newEvent(p.ID, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
+		incident.EscalationKey(incident.ReasonRedReport, ""), "")
+	if err != nil {
+		return err
+	}
+	_, err = s.d.Incidents.Append(ctx, esc)
+	return err
 }
 
 // CatchUp records what an incident's stored answers imply but its log lacks

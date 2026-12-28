@@ -35,6 +35,7 @@ It prints each open incident with unacknowledged escalations (reference, severit
 | `dispatch_stalled` | intake-gw's watchdog: two minutes after T2 dispatch has neither alerted anyone nor escalated, or a dispatch timer is overdue — dispatch-worker is down or stuck: see [dispatch-worker-down.md](dispatch-worker-down.md) |
 | `dispatch_error` | the worker could not process the incident: see [dispatch-worker-down.md](dispatch-worker-down.md) |
 | `dispatch_not_started` | the abandonment sweeper: the caller gave a ward but the call went idle before dispatch started (no T2); nobody has been alerted |
+| `red_report` | only with the `red_to_coordinator` flag on: a red report whose place is known. Responders are being alerted as well. A red caller on the voice line is put through to you at the same time ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)): if you spoke to them, press 1 on this call too |
 | `voice_handed_over` | the toll-free voice line handed the caller to the coordinator line (wrong keys three times, silence after the caller answered, a failed prompt or an intake error); if nobody answered the transfer, the caller is waiting for a call: see [ivr-controller-down.md](ivr-controller-down.md) |
 | `abandoned_after_danger_yes` | the caller answered danger yes and the call went idle before dispatch: see [abandoned-danger-callback.md](abandoned-danger-callback.md) |
 | `abandoned_red_before_dispatch` | a red call went idle before dispatch: see [abandoned-danger-callback.md](abandoned-danger-callback.md) |
@@ -46,6 +47,8 @@ It prints each open incident with unacknowledged escalations (reference, severit
 | `forwarded_to_facility` | amended mode: 2.5 km reached with a role unaccepted; the nearest health centre is being called |
 | `no_facility_acknowledged` | every forwarding health centre was tried and none acknowledged |
 | `dispatch_suspended` | dispatch is suspended: see [suspension-and-resumption.md](suspension-and-resumption.md) |
+| `ems_desk_unconfirmed` | only with the `ems_desk_notify` flag on: nobody at the 912 dispatch centre confirmed Sauti's first call, or the ward's centre has no usable number. Telephone 912 yourself and read out the reference, the condition and the place. Sauti rings the centre twice more meanwhile |
+| `silent_caller` | only with the `silent_to_coordinator` flag on: a caller to the voice line never pressed a key and was put through. The incident has no answers and nobody is alerted. If the call reached nobody, or only noise, press 1 |
 | `assigned_follow_up` | a responder accepted, but the incident is still open after the follow-up time: check with the responder whether help arrived |
 
 ## Impact

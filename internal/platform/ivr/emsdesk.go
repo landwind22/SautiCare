@@ -27,6 +27,8 @@ import (
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
+	// Escalate rings the coordinator line about the incident, once per scope.
+	Escalate(ctx context.Context, incidentID uuid.UUID, reason, scope string, every time.Duration) error
 	// IncidentFlagged reports whether the incident has the flag.
 	IncidentFlagged(ctx context.Context, id uuid.UUID, flag string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
@@ -53,6 +55,7 @@ type DeskCallsConfig struct {
 	Talk      time.Duration // how long an answered call may last in all (default DefaultDeskTalk)
 	Retry     time.Duration // from one call about an incident to the next (default DefaultDeskRetry)
 	MaxCalls  int           // then the desk counts as unanswered (default DefaultDeskCalls)
+	Lines     *OutgoingLines
 }
 
 // The defaults are PENDING agreement with 912.
@@ -152,6 +155,15 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 			continue
 		}
 		number, ok := d.number(facts.Ward)
+		// A coordinator telephones 912 after the first call that nobody confirmed,
+		// while Sauti goes on calling (ADR-0073). It is recorded before anything
+		// else: a failure is made good in the next round. The first time, the
+		// incident is then newer than x, so what follows waits for that round too.
+		if !ok || x.Calls > 0 {
+			if err := d.escalate(ctx, x.IncidentID); err != nil {
+				return n, err
+			}
+		}
 		if !ok || x.Calls >= d.c.MaxCalls {
 			fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
 			if err != nil {
@@ -162,7 +174,14 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 			}
 			continue
 		}
+		done, free := d.c.Lines.take(ctx)
+		if !free {
+			continue // not claimed, so it is due again in the next round
+		}
 		fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1))
+		if err != nil || !fresh {
+			done()
+		}
 		if err != nil {
 			return n, err
 		}
@@ -175,13 +194,28 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 		}); err != nil {
 			d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
 		}
+		done()
 	}
 	return n, nil
 }
 
+// escalate rings the coordinator line once about an incident that 912 has not
+// confirmed. An incident that is over takes no escalation and needs none.
+func (d *DeskCalls) escalate(ctx context.Context, id uuid.UUID) error {
+	_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
+		return struct{}{}, d.c.Store.Escalate(c, id, incident.ReasonEMSDeskUnconfirmed, "ems-desk", 0)
+	})
+	if errors.Is(err, incident.ErrIllegalTransition) {
+		return nil
+	}
+	return err
+}
+
 // deskChannel is the ID of the n-th call about an incident. It is the same in
 // every process, so a later one can find a call that an earlier one placed.
-func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf("ems-desk-%s-%d", id, n) }
+func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf(deskPrefix+"%s-%d", id, n) }
+
+const deskPrefix = "ems-desk-"
 
 // over reports whether the call before is gone from the exchange. One that is
 // still open and that nobody serves is past its time: a crash lost its timer, or

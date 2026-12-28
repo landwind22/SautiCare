@@ -17,3 +17,14 @@ capability_aware_forwarding: false
 ems_desk_notify: false
 # On: a responder who has arrived can ask for an ambulance, and take it back.
 ems_ambulance_request: false
+# People and telephones, for the time before messages are agreed (ADR-0073).
+# The first two change the study protocol: the PI amends it first, and a
+# coordinator is on duty day and night. The third needs the DPO first.
+# On: a red report rings the coordinator line as soon as the place is known, and
+# a red caller on the voice line is put through at once. Responders are alerted
+# as before.
+red_to_coordinator: false
+# On: a caller who never presses a key is put through, instead of being cut off.
+silent_to_coordinator: false
+# On: a coordinator can enter a case that 912 phones in.
+ems_phoned_cases: false

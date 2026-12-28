@@ -95,6 +95,180 @@ func TestIVRAnotherLandmarkNeedsCallback(t *testing.T) {
 	}
 }
 
+// reasons are the escalations of an incident, in order.
+func (r *rig) reasons(t *testing.T, id uuid.UUID) (out []string) {
+	t.Helper()
+	r.inc.mu.Lock()
+	defer r.inc.mu.Unlock()
+	for _, e := range r.inc.events[id] {
+		if e.Type == incident.EvEscalated {
+			reason, _, err := incident.ParseEscalated(e.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, reason)
+		}
+	}
+	return out
+}
+
+// The answers of a red report up to its landmark: English, danger, trauma, an
+// adult, a danger sign, the first ward, its first landmark.
+var redAnswers = []string{"1", "1", "1", "3", "1", "1", "1"}
+
+// ADR-0073: with red_to_coordinator on, a red caller goes to a coordinator once
+// the place is known. The report is then complete: the number that the call
+// shows is kept without a question, T2 is recorded, and the coordinator line
+// has been told. Off, nothing changes.
+func TestARedCallerIsPutThroughOnceThePlaceIsKnown(t *testing.T) {
+	for _, trigger := range []int{7, 8} {
+		for _, on := range []bool{true, false} {
+			r := redRig(t, trigger, on)
+			v := r.callIVR(t, "call-1", "+256772123456")
+			var turn IVRTurn
+			for i, d := range redAnswers {
+				var err error
+				if turn, err = r.svc.AnswerIVR(t.Context(), v.call, d); err != nil {
+					t.Fatal(err)
+				}
+				if v.call = turn.Call; turn.PutThrough && i < len(redAnswers)-1 {
+					t.Fatalf("put through after answer %d, before the place is known", i+1)
+				}
+			}
+			p := v.projection()
+			if p.Severity != incident.SevRed {
+				t.Fatalf("the answers are not red: %+v", p)
+			}
+			if !on {
+				if turn.PutThrough || turn.Prompt.Kind != KindCallback || len(r.reasons(t, p.ID)) != 0 {
+					t.Errorf("trigger %d, off: %+v, escalations %v", trigger, turn, r.reasons(t, p.ID))
+				}
+				continue
+			}
+			if !turn.PutThrough || turn.Prompt.Kind != KindComplete || p.LastScreen != 8 || p.T[2] == nil ||
+				!slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+				t.Errorf("trigger %d, on: %+v, projection %+v, escalations %v", trigger, turn, p, r.reasons(t, p.ID))
+			}
+			// Nobody answered: the caller hears what every other caller hears.
+			if pr, err := r.svc.Unanswered(t.Context(), "call-1"); err != nil || pr.Kind != KindComplete || pr.Reference != p.Reference.Spoken() {
+				t.Errorf("trigger %d: closing %+v, %v", trigger, pr, err)
+			}
+		}
+	}
+}
+
+// A red caller whose number is withheld says a number first: nobody could call
+// them back.
+func TestARedCallerWithAWithheldNumberSaysOneFirst(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	if v.last.Kind != KindCallback {
+		t.Fatalf("after the place: %s", v.last.Kind)
+	}
+	turn, err := r.svc.AnswerIVR(t.Context(), v.call, "0772999888")
+	if err != nil || !turn.PutThrough {
+		t.Errorf("after the number: %+v, %v", turn, err)
+	}
+}
+
+func TestACallerWhoIsNotRedIsNotPutThrough(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772123456")
+	var turn IVRTurn
+	for _, d := range []string{"1", "2", "4", "3", "2", "1", "2", "1"} {
+		var err error
+		if turn, err = r.svc.AnswerIVR(t.Context(), v.call, d); err != nil {
+			t.Fatal(err)
+		}
+		v.call = turn.Call
+	}
+	if p := v.projection(); turn.PutThrough || !turn.Prompt.End || len(r.reasons(t, p.ID)) != 0 {
+		t.Errorf("%s: %+v, escalations %v", p.Severity, turn, r.reasons(t, p.ID))
+	}
+}
+
+// A red USSD report rings the coordinator line when its place is known. A second
+// red report of the same case joins it and rings nobody again, and a red report
+// that joins a case of a lower severity takes its ring with it.
+func TestARedReportRingsTheCoordinatorOnce(t *testing.T) {
+	r := redRig(t, 7, true)
+	first := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		first.press(d)
+	}
+	second := r.callIVR(t, "call-2", "+256772123457")
+	for _, d := range redAnswers {
+		second.press(d)
+	}
+	if p := second.projection(); p.MergedInto == nil || *p.MergedInto != first.call.IncidentID {
+		t.Fatalf("the second report did not join the first: %+v", p)
+	}
+	if got := r.reasons(t, first.call.IncidentID); !slices.Equal(got, []string{incident.ReasonRedReport}) {
+		t.Errorf("escalations of the case: %v", got)
+	}
+
+	yellow := cand("trauma", here, base, base.Add(time.Minute))
+	yellow.Severity = incident.SevYellow
+	pair := []EscalationPair{{Reason: incident.ReasonRedReport}}
+	c := call("trauma", here, base.Add(2*time.Minute))
+	c.Severity = incident.SevRed
+	if got, err := Consequences(c, yellow, pair); err != nil || !slices.Equal(got.Escalate, pair) || got.Raise == nil {
+		t.Errorf("a red report that joins a yellow case: %+v, %v", got, err)
+	}
+}
+
+// If the escalation is refused, T2 is not recorded either. So the next request
+// records both, and no red case goes on without its ring.
+func TestARedReportIsNotDispatchedWithoutItsRing(t *testing.T) {
+	mem := newMemIncidents()
+	f := &refuseEscalation{memIncidents: mem, refuse: true}
+	r := redRigWith(t, f, mem, 7, true)
+	v := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers[:6] {
+		v.press(d)
+	}
+	if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); err == nil {
+		t.Fatal("the refused escalation was not reported")
+	}
+	if p := v.projection(); p.T[2] != nil {
+		t.Fatalf("T2 without the ring: %+v", p)
+	}
+	f.refuse = false
+	if ok, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !ok ||
+		!slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+		t.Errorf("after the repair: %v %v, escalations %v", ok, err, r.reasons(t, v.call.IncidentID))
+	}
+}
+
+// refuseEscalation is a store that refuses escalations while refuse is set.
+type refuseEscalation struct {
+	*memIncidents
+	refuse bool
+}
+
+func (f *refuseEscalation) Append(ctx context.Context, a incident.AppendParams) (incident.Appended, error) {
+	if f.refuse && a.Type == incident.EvEscalated {
+		return incident.Appended{}, errors.New("store down")
+	}
+	return f.memIncidents.Append(ctx, a)
+}
+
+func redRig(t *testing.T, trigger int, on bool) *rig {
+	t.Helper()
+	mem := newMemIncidents()
+	return redRigWith(t, mem, mem, trigger, on)
+}
+
+func redRigWith(t *testing.T, inc Incidents, mem *memIncidents, trigger int, on bool) *rig {
+	t.Helper()
+	r := newRigWith(t, inc, mem, nil, nil, trigger)
+	r.svc.d.RedToCoordinator = on
+	return r
+}
+
 // A withheld number is treated as unknown: the IVR asks for a callback
 // number, and dispatch proceeds on location (Build Prompt §10.2).
 func TestIVRWithheldAsksCallback(t *testing.T) {

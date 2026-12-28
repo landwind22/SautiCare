@@ -305,6 +305,7 @@ type ForwardCallsConfig struct {
 	Log       *slog.Logger
 	OpTimeout time.Duration
 	NoInput   time.Duration // the longest an answered call goes without a key it offers (default DefaultNoInput)
+	Lines     *OutgoingLines
 }
 
 // ForwardCalls calls forwarded health centres: press 1 to acknowledge.
@@ -360,10 +361,17 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, d := range due {
+		done, ok := f.c.Lines.take(ctx)
+		if !ok {
+			return n, nil // not claimed, so it is due again in the next round
+		}
 		claim, err := bounded(ctx, f.c.OpTimeout, func(c context.Context) (claimed, error) {
 			id, fresh, err := f.c.Store.BeginForwardAttempt(c, d.IncidentID, d.FacilityID, dispatch.ChannelVoice)
 			return claimed{id, fresh}, err
 		})
+		if err != nil || !claim.fresh {
+			done()
+		}
 		if err != nil {
 			return n, err
 		}
@@ -375,6 +383,7 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 		// The one call is claimed: it is placed also when the term has just ended.
 		// The next leader hears its answer.
 		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return f.dial(c, d) })
+		done()
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"
@@ -507,6 +516,30 @@ type CoordinatorCallsConfig struct {
 	// (escalation.backup_after_calls; default 3). "" is no tier 2.
 	BackupEndpoint   string
 	BackupAfterCalls int
+	// Callers names the callers that the fallback dialplan is putting through to
+	// this same line (CallersPutThrough; ADR-0073). Each holds a call of the line,
+	// so that Sauti's own call does not make it busy for them. nil: not asked.
+	Callers func(ctx context.Context) ([]string, error)
+}
+
+// callerHolds is the longest that a caller who is put through keeps Sauti's own
+// calls off the line: three rings of 30 s, and the messages between them. A
+// longer conversation does not hold back another emergency: the line is then
+// rung, and after a few rings the backup line too.
+const callerHolds = 2 * time.Minute
+
+// CallersPutThrough reads from Asterisk which calls are in the fallback dialplan.
+func CallersPutThrough(list func(context.Context) ([]ari.Channel, error)) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		chans, err := list(ctx)
+		var out []string
+		for _, ch := range chans {
+			if ch.Context == FallbackContext && ch.App == "" {
+				out = append(out, ch.ID)
+			}
+		}
+		return out, err
+	}
 }
 
 // ringMargin is how long after the ring time an unanswered call still holds
@@ -534,6 +567,35 @@ type CoordinatorCalls struct {
 	// unknown is since when Asterisk has not said which calls it holds (zero: it
 	// has). One that an earlier leader placed may be on the line.
 	unknown time.Time
+	// callers is since when each caller has been on the way to the line.
+	callers map[string]time.Time
+}
+
+// callersNow is how many calls of the line the callers who are put through hold.
+// If Asterisk does not say, none do: the line is rung.
+func (k *CoordinatorCalls) callersNow(ctx context.Context, now time.Time) int {
+	if k.c.Callers == nil {
+		return 0
+	}
+	ids, err := bounded(ctx, k.c.OpTimeout, k.c.Callers)
+	if err != nil {
+		k.c.Log.Error("Asterisk did not say which callers are put through; ringing the coordinator line", "err", err)
+		return 0
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	since, n := map[string]time.Time{}, 0
+	for _, id := range ids {
+		first, seen := k.callers[id]
+		if !seen {
+			first = now
+		}
+		if since[id] = first; now.Sub(first) < callerHolds {
+			n++
+		}
+	}
+	k.callers = since
+	return n
 }
 
 // lineUnknownFor is how long a line that may be in use is not rung. After that
@@ -608,6 +670,9 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 	unknown := !k.unknown.IsZero() && now.Sub(k.unknown) < lineUnknownFor
 	k.mu.Unlock()
 	if free <= 0 || unknown {
+		return 0, nil
+	}
+	if free -= k.callersNow(ctx, now); free <= 0 {
 		return 0, nil
 	}
 	due, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) ([]dispatch.CoordinatorCall, error) {

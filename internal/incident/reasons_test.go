@@ -25,7 +25,7 @@ func TestReasonRankOrdersTriageRuleErrorFirst(t *testing.T) {
 		}
 		seen[r] = true
 	}
-	if len(EscalationReasons) != 17 {
-		t.Fatalf("%d reasons, want 17", len(EscalationReasons))
+	if len(EscalationReasons) != 20 {
+		t.Fatalf("%d reasons, want 20", len(EscalationReasons))
 	}
 }

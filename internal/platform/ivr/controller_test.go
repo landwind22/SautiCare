@@ -54,6 +54,16 @@ func (f *fakeARI) SetReference(_ context.Context, ch, ref string) error {
 	return nil
 }
 
+func (f *fakeARI) SetReturn(_ context.Context, ch string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failRef {
+		return errors.New("asterisk: variable refused")
+	}
+	f.seq = append(f.seq, "return "+ch)
+	return nil
+}
+
 func (f *fakeARI) note(s string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -174,6 +184,15 @@ type scripted struct {
 	log         *fakeARI            // where HandOver notes itself among the ARI requests
 	onHand      func(callID string) // runs inside HandOver, before it returns
 	recorded    int                 // HandOver requests that succeeded
+	red         bool                // the finished report is red: PutThrough
+	noClosing   bool                // Unanswered has nothing to say
+}
+
+func (s *scripted) Unanswered(context.Context, string) (intake.Prompt, error) {
+	if s.noClosing {
+		return intake.Prompt{}, intake.ErrNothingToSay
+	}
+	return s.prompts[len(s.prompts)-1], nil
 }
 
 func (s *scripted) HandOver(_ context.Context, c intake.IVRCall, reason string) error {
@@ -237,7 +256,7 @@ func (s *scripted) AnswerIVR(_ context.Context, c intake.IVRCall, input string) 
 	s.inputs = append(s.inputs, input)
 	next := s.prompts[min(len(s.inputs), len(s.prompts)-1)]
 	c.Shown = next.Kind
-	return intake.IVRTurn{Call: c, Prompt: next}, nil
+	return intake.IVRTurn{Call: c, Prompt: next, PutThrough: s.red && next.End}, nil
 }
 
 func (s *scripted) answered() []string {

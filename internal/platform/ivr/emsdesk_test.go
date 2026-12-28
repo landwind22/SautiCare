@@ -45,6 +45,9 @@ type deskStore struct {
 	over  bool
 	broke error
 	ver   int64
+	// rung are the escalations recorded, each once, and refused fails them.
+	rung    []string
+	refused error
 	// between runs after the due list was read, as another process would.
 	between func()
 }
@@ -87,6 +90,19 @@ func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, 
 	return true, nil
 }
 
+func (s *deskStore) Escalate(_ context.Context, _ uuid.UUID, reason, scope string, _ time.Duration) error {
+	switch {
+	case s.refused != nil:
+		return s.refused
+	case s.over:
+		return incident.ErrIllegalTransition
+	case !slices.Contains(s.rung, reason+" "+scope):
+		s.rung = append(s.rung, reason+" "+scope)
+		s.ver++
+	}
+	return nil
+}
+
 func (s *deskStore) IncidentFlagged(_ context.Context, _ uuid.UUID, flag string) (bool, error) {
 	return s.count(flag) > 0, s.broke
 }
@@ -94,6 +110,10 @@ func (s *deskStore) IncidentFlagged(_ context.Context, _ uuid.UUID, flag string)
 func (s *deskStore) MessageFacts(context.Context, uuid.UUID) (dispatch.MessageFacts, error) {
 	return dispatch.MessageFacts{Reference: "1234567894", Severity: incident.SevRed, Category: "trauma", Ward: s.ward, Landmark: "w01_market"}, nil
 }
+
+// told is a coordinator who has heard of the unconfirmed call already: the round
+// that records it, and rings nobody else, is over.
+var told = []string{"ems_desk_unconfirmed ems-desk"}
 
 func desk(t *testing.T, g location.File) (*DeskCalls, *deskARI, *deskStore) {
 	t.Helper()
@@ -145,7 +165,7 @@ func TestTheWardsCentreIsRungAndConfirms(t *testing.T) {
 
 func TestADeskThatDoesNotConfirmIsRecordedAfterThreeCalls(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
-	for range 6 {
+	for range 7 { // one round goes to the coordinator, whose escalation makes the incident newer
 		if _, err := d.RunOnce(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -164,9 +184,60 @@ func TestAWardWithoutACentreIsRecordedAndNobodyIsRung(t *testing.T) {
 		g := gazetteer(t)
 		change(&g)
 		d, a, st := desk(t, g)
-		if _, err := d.RunOnce(t.Context()); err != nil || len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 1 {
-			t.Errorf("%s: rang %v, flags %v, err %v", name, a.originated, st.keys, err)
+		for range 2 {
+			if _, err := d.RunOnce(t.Context()); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
+		if len(a.originated) != 0 || st.count(incident.FlagDeskUnanswered) != 1 || !slices.Equal(st.rung, told) {
+			t.Errorf("%s: rang %v, flags %v, coordinator %v", name, a.originated, st.keys, st.rung)
+		}
+	}
+}
+
+// ADR-0073: a coordinator hears of it after the first call that nobody
+// confirmed, once, and Sauti goes on calling the desk.
+func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	run := func() {
+		t.Helper()
+		if _, err := d.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if len(a.originated) != 1 || len(st.rung) != 0 {
+		t.Fatalf("before the first call is over: %d calls, coordinator %v", len(a.originated), st.rung)
+	}
+	a.exists = map[string]bool{deskChannel(st.id, 1): true} // still talking
+	run()
+	if len(st.rung) != 0 {
+		t.Fatalf("a coordinator was rung during the call: %v", st.rung)
+	}
+	a.exists = nil
+	st.refused = errors.New("database down")
+	if _, err := d.RunOnce(t.Context()); err == nil || len(a.originated) != 1 {
+		t.Fatalf("a refused escalation: %v, %d calls", err, len(a.originated))
+	}
+	st.refused = nil
+	for range 6 {
+		run()
+	}
+	if !slices.Equal(st.rung, told) || len(a.originated) != DefaultDeskCalls {
+		t.Errorf("coordinator %v, want %v; %d desk calls", st.rung, told, len(a.originated))
+	}
+}
+
+func TestAConfirmedDeskCallRingsNoCoordinator(t *testing.T) {
+	d, _, st := desk(t, gazetteer(t))
+	if _, err := d.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FlagIncident(t.Context(), st.id, 0, incident.FlagDeskSeen, "ems-desk:seen"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RunOnce(t.Context()); err != nil || len(st.rung) != 0 {
+		t.Errorf("coordinator %v, %v", st.rung, err)
 	}
 }
 
@@ -203,6 +274,7 @@ func TestAConfirmationOfAnIncidentThatIsOverEndsTheCall(t *testing.T) {
 func TestNobodyIsRungWhoHasConfirmedMeanwhile(t *testing.T) {
 	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
 		d, a, st := desk(t, gazetteer(t))
+		st.rung = told
 		for range before {
 			if _, err := d.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
@@ -246,6 +318,7 @@ func TestACallEndsBeforeTheNextCanBegin(t *testing.T) {
 func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, a, st := desk(t, gazetteer(t))
+		st.rung = told
 		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled // by the last leader
 		ch := deskChannel(st.id, 1)
 		a.exists = map[string]bool{ch: true}
@@ -291,6 +364,7 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
 	for _, served := range []bool{true, false} {
 		d, a, st := desk(t, gazetteer(t))
+		st.rung = told
 		st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
 		ch := deskChannel(st.id, 1)
 		d.looked([]ari.Channel{{ID: ch}})
@@ -310,6 +384,7 @@ func TestAFoundDeskCallThatEndsAtOnceHoldsUpNothing(t *testing.T) {
 func TestACallThatIsStillOpenIsEndedBeforeAnything(t *testing.T) {
 	for name, before := range map[string]int{"the second call": 1, "the word unanswered": DefaultDeskCalls} {
 		_, a, st := desk(t, gazetteer(t))
+		st.rung = told
 		for n := range before {
 			st.keys[fmt.Sprintf("ems-desk:call:%d", n+1)] = incident.FlagDeskCalled // by a process that is gone
 		}

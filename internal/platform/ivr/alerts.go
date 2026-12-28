@@ -79,6 +79,7 @@ type AlertCallsConfig struct {
 	// whose end event is lost is treated as ended PromptMax + NoInput after
 	// it, or its latest recording, started.
 	PromptMax time.Duration
+	Lines     *OutgoingLines // how many calls may be open at once (nil: no limit)
 }
 
 type alertCall struct {
@@ -147,10 +148,17 @@ func (a *AlertCalls) RunOnce(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, d := range due {
+		done, ok := a.c.Lines.take(ctx)
+		if !ok {
+			return n, nil // not claimed, so it is due again in the next round
+		}
 		claim, err := bounded(ctx, a.c.OpTimeout, func(c context.Context) (claimed, error) {
 			id, fresh, err := a.c.Store.BeginAttempt(c, d.AlertID, dispatch.PurposeAlert, dispatch.ChannelVoice)
 			return claimed{id, fresh}, err
 		})
+		if err != nil || !claim.fresh {
+			done()
+		}
 		if err != nil {
 			return n, err
 		}
@@ -162,6 +170,7 @@ func (a *AlertCalls) RunOnce(ctx context.Context) (int, error) {
 		// The one call is claimed: it is placed also when the term has just ended.
 		// The next leader hears its answer.
 		ref, cerr := bounded(context.WithoutCancel(ctx), originateTimeout, func(c context.Context) (string, error) { return a.dial(c, d.ResponderID, attempt) })
+		done()
 		status := "sent"
 		if cerr != nil {
 			status = "unknown"

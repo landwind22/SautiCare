@@ -44,6 +44,7 @@ type ARI interface {
 	Hangup(ctx context.Context, channelID string) error
 	ListChannels(ctx context.Context) ([]ari.Channel, error)
 	SetReference(ctx context.Context, channelID, ref string) error
+	SetReturn(ctx context.Context, channelID string) error
 }
 
 // Intake is the voice side of intake.Service.
@@ -51,6 +52,7 @@ type Intake interface {
 	StartIVR(ctx context.Context, callID string, phone pii.Phone) (intake.IVRTurn, error)
 	AnswerIVR(ctx context.Context, call intake.IVRCall, input string) (intake.IVRTurn, error)
 	HandOver(ctx context.Context, call intake.IVRCall, reason string) error
+	Unanswered(ctx context.Context, callID string) (intake.Prompt, error)
 }
 
 // FallbackContext is the dialplan context that takes a call Sauti cannot
@@ -58,15 +60,22 @@ type Intake interface {
 // (telephony/asterisk/extensions.conf; hard constraint 14).
 const FallbackContext = "sauti-ivr-fallback"
 
+// UnansweredArg is what the fallback gives the application with a call that it
+// brings back, because no coordinator answered (SetReturn).
+const UnansweredArg = "unanswered"
+
 // Options tune the call behaviour.
 type Options struct {
 	// NoInput is how long silence lasts, counted from the end of a prompt,
 	// before the prompt is played again. After MaxReprompts a caller who
 	// has answered a screen (or resumed past the first) goes to a
 	// coordinator; a call silent from the first prompt ends, as a pocket
-	// dial (ADR-0029 rule 2; resume brings the caller back).
-	NoInput      time.Duration
-	MaxReprompts int
+	// dial (ADR-0029 rule 2; resume brings the caller back), unless
+	// SilentToCoordinator is set (the gated flag silent_to_coordinator;
+	// ADR-0073): then it goes to a coordinator too.
+	NoInput             time.Duration
+	MaxReprompts        int
+	SilentToCoordinator bool
 	// MaxNoMatch is how many invalid answers in a row to one question hand
 	// the caller to a coordinator (default 3).
 	MaxNoMatch int
@@ -95,8 +104,9 @@ type Options struct {
 	// an offer was heard: they opened no report of their own.
 	LookupFailures, DroppedAtDoor *metrics.Counter
 	// Calls counts calls that entered the application, HandedOver those that
-	// Sauti put through to a coordinator because it could not go on.
-	Calls, HandedOver *metrics.Counter
+	// Sauti put through to a coordinator because it could not go on, PutThrough
+	// those that it put through as intended: a red case, or a silent caller.
+	Calls, HandedOver, PutThrough *metrics.Counter
 }
 
 // maxCallbackDigits bounds a typed callback number (E.164 is at most 15).
@@ -131,6 +141,7 @@ type call struct {
 	timerGen  int
 	begun     bool
 	ended     bool
+	silent    bool               // put through because the caller never pressed a key
 	pending   *pendingEscalation // its escalation, registered before its hand-over began (adoption)
 }
 
@@ -240,7 +251,7 @@ func (c *Controller) escalate(ctx context.Context, st *call) {
 	}
 	c.pendingMu.Unlock()
 	hctx, cancel := c.op(ctx)
-	err := c.in.HandOver(hctx, p.call, incident.ReasonVoiceHandedOver)
+	err := c.in.HandOver(hctx, p.call, p.reason)
 	cancel()
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
@@ -265,7 +276,10 @@ func (c *Controller) registerLocked(st *call) (*pendingEscalation, bool) {
 	if p := c.escalating[st.ch]; p != nil {
 		return p, false
 	}
-	p := &pendingEscalation{ch: st.ch, call: st.turn.Call}
+	p := &pendingEscalation{ch: st.ch, call: st.turn.Call, reason: incident.ReasonVoiceHandedOver}
+	if st.silent {
+		p.reason = incident.ReasonSilentCaller
+	}
 	c.escalating[st.ch] = p
 	return p, true
 }
@@ -285,6 +299,7 @@ var errStopping = errors.New("ivr-controller stopped before the escalation was r
 type pendingEscalation struct {
 	ch       string
 	call     intake.IVRCall
+	reason   string
 	reported bool // its loss is logged and counted (once)
 }
 
@@ -490,11 +505,12 @@ func (c *Controller) Handle(ctx context.Context, e Event) {
 	defer c.mu.Unlock()
 	w := c.workers[e.ChannelID]
 	if w == nil {
-		if e.Type != EventStasisStart || c.adopted[e.ChannelID] {
+		back := slices.Contains(e.Args, UnansweredArg)
+		if e.Type != EventStasisStart || c.adopted[e.ChannelID] && !back {
 			return
 		}
-		if c.opt.Calls != nil {
-			c.opt.Calls.Add(1)
+		if !back { // else it was counted when it first came
+			count(c.opt.Calls)
 		}
 		w = &worker{wake: make(chan struct{}, 1), call: &call{ch: e.ChannelID}}
 		c.workers[e.ChannelID] = w
@@ -604,6 +620,10 @@ func (c *Controller) start(ctx context.Context, st *call, e Event) {
 	// The channel is the call ID: a start that fails after the session
 	// opened is escalated under it, so HandOver finds that incident.
 	st.turn.Call.CallID = st.ch
+	if slices.Contains(e.Args, UnansweredArg) {
+		c.unanswered(ctx, st)
+		return
+	}
 	octx, cancel := c.op(ctx)
 	err := c.ari.Answer(octx, st.ch)
 	cancel()
@@ -691,7 +711,48 @@ func (c *Controller) answer(ctx context.Context, st *call, input string) {
 		c.handOver(ctx, st)
 		return
 	}
-	c.play(ctx, st, Sounds(turn.Prompt), turn.Prompt.End)
+	c.follow(ctx, st)
+}
+
+// follow does what the call's turn says: it plays the prompt, or puts the caller
+// through.
+func (c *Controller) follow(ctx context.Context, st *call) {
+	if st.turn.PutThrough {
+		c.putThrough(ctx, st)
+		return
+	}
+	c.play(ctx, st, Sounds(st.turn.Prompt), st.turn.Prompt.End)
+}
+
+// putThrough gives a red caller to a coordinator, who hears of the case from its
+// own escalation (red_report). If nobody answers, the call comes back for the
+// closing message (unanswered), so that the caller is told no less than without
+// a coordinator.
+func (c *Controller) putThrough(ctx context.Context, st *call) {
+	count(c.opt.PutThrough)
+	octx, cancel := c.op(ctx)
+	err := c.ari.SetReturn(octx, st.ch)
+	cancel()
+	if err != nil { // the fallback then ends the call with its own message
+		c.log.Error("ivr call will not come back if nobody answers", "channel", st.ch, "err", err)
+	}
+	c.transfer(ctx, st)
+}
+
+// unanswered says the closing message to a caller whom no coordinator answered.
+// If there is none to say, they hear the fallback's own.
+func (c *Controller) unanswered(ctx context.Context, st *call) {
+	octx, cancel := c.op(ctx)
+	defer cancel()
+	pr, err := c.in.Unanswered(octx, st.ch)
+	if err != nil {
+		c.log.Error("ivr closing message not found", "channel", st.ch, "err", err)
+		st.turn.Prompt = intake.Prompt{End: true}
+		c.play(ctx, st, []string{fallbackClosing}, true)
+		return
+	}
+	st.turn.Prompt = pr
+	c.play(ctx, st, Sounds(pr), true)
 }
 
 func (c *Controller) noInput(ctx context.Context, st *call) {
@@ -707,7 +768,14 @@ func (c *Controller) noInput(ctx context.Context, st *call) {
 			c.handOver(ctx, st)
 			return
 		}
-		c.silentHangup(ctx, st)
+		if !c.opt.SilentToCoordinator {
+			c.silentHangup(ctx, st)
+		} else if !c.gone(ctx, st) { // or they rang off and Sauti was not told: nobody waits
+			st.silent = true
+			count(c.opt.PutThrough)
+			c.escalate(ctx, st)
+			c.transfer(ctx, st)
+		}
 		return
 	}
 	st.reprompts++
@@ -766,10 +834,14 @@ func (c *Controller) play(ctx context.Context, st *call, sounds []string, end bo
 func (c *Controller) handOver(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
 	c.leftAtDoor(st)
-	if c.opt.HandedOver != nil {
-		c.opt.HandedOver.Add(1)
-	}
+	count(c.opt.HandedOver)
 	c.escalate(ctx, st)
+	return c.transfer(ctx, st)
+}
+
+// transfer passes the call to the fallback dialplan. It reports as handOver does.
+func (c *Controller) transfer(ctx context.Context, st *call) bool {
+	c.stopTimer(st)
 	c.present(ctx, st)
 	octx, cancel := c.op(ctx)
 	defer cancel()
@@ -819,7 +891,7 @@ func (c *Controller) retryHandOver(ctx context.Context, p *pendingEscalation) {
 			stopping = true
 		}
 		octx, cancel := c.op(ctx)
-		err := c.in.HandOver(octx, p.call, incident.ReasonVoiceHandedOver)
+		err := c.in.HandOver(octx, p.call, p.reason)
 		cancel()
 		if err == nil {
 			return

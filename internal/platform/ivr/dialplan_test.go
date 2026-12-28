@@ -104,8 +104,18 @@ func TestFallbackDialplanRetriesThenCloses(t *testing.T) {
 	if dial < 0 || !slices.Contains(lines[:dial], "same => n,Set(TRIES=0)") {
 		t.Errorf("the try counter is not set before the dial loop: %q", lines)
 	}
-	n := len(lines)
-	if n < 2 || lines[n-2] != "same => n(closing),Playback(sauti/fallback-closing)" || lines[n-1] != "same => n(done),Hangup()" {
+	// ADR-0073: a call that ivr-controller marked goes back to it once for the
+	// closing message. Every other call, and one that finds ivr-controller gone,
+	// hears the recorded one. The mark is cleared first, so no call goes round.
+	want := []string{
+		`same => n(closing),GotoIf($["${SAUTI_RETURN}"!="1"]?last)`,
+		"same => n,Set(SAUTI_RETURN=)",
+		"same => n,Stasis(sauti-ivr," + UnansweredArg + ")",
+		`same => n,GotoIf($["${STASISSTATUS}"!="FAILED"]?done)`,
+		"same => n(last),Playback(sauti/fallback-closing)",
+		"same => n(done),Hangup()",
+	}
+	if len(lines) < len(want) || !slices.Equal(lines[len(lines)-len(want):], want) {
 		t.Errorf("the fallback does not end with the closing message, then a hang-up: %q", lines)
 	}
 }
