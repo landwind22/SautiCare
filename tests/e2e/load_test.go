@@ -15,8 +15,11 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/tests/load"
 )
 
@@ -86,11 +89,14 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 			}
 		})
 	}
+	db, stop, slowest := r.c.Owner(t, pg.StoreOperational), make(chan struct{}), make(chan time.Duration, 1)
+	go func() { slowest <- slowestCommit(t, db, stop) }()
 	close(dial)
 	callers.Wait()
+	close(stop)
 	slices.Sort(times)
 	at := func(q float64) time.Duration { return times[int(q*float64(len(times)-1))].Round(time.Millisecond) }
-	t.Logf("%d answers to %d callers: p50 %v, p95 %v, slowest %v", len(times), load.Sessions, at(.5), at(.95), at(1))
+	t.Logf("%d answers to %d callers: p50 %v, p95 %v, slowest %v; one empty commit took up to %v", len(times), load.Sessions, at(.5), at(.95), at(1), (<-slowest).Round(time.Millisecond))
 	if at(.95) > load.AnswerP95 {
 		t.Errorf("95 percent of the answers took up to %v, budget %v", at(.95), load.AnswerP95)
 	}
@@ -128,4 +134,23 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 	}
 	r.noDrift(t)
 	return open
+}
+
+// slowestCommit commits nothing, again and again, until stop. Each answer waits for a
+// commit or more, and a disk that is busy with something else makes them slow. So a
+// failed run says whether it was the disk.
+func slowestCommit(t *testing.T, db *pgx.Conn, stop <-chan struct{}) (slowest time.Duration) {
+	for {
+		start := time.Now()
+		if _, err := db.Exec(context.Background(), "SELECT pg_logical_emit_message(true, 'load', '')"); err != nil {
+			t.Errorf("an empty commit: %v", err)
+			return slowest
+		}
+		slowest = max(slowest, time.Since(start))
+		select {
+		case <-stop:
+			return slowest
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
