@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -220,6 +221,102 @@ func TestTwoEntriesOfOneRequestAtOnce(t *testing.T) {
 	other.Danger, other.SpecificDanger = "no", "no"
 	if got, err, inner := enter(mem, r, e, other); !errors.Is(err, ErrEnteredDifferently) || inner != nil {
 		t.Errorf("entered = %+v, %v, the other one: %v", got, err, inner)
+	}
+}
+
+// Two entries with one ID and different answers. The other one comes between any
+// two answers of the first, and its store fails after any number of answers. No
+// case has some answers of each.
+func TestNoCaseMixesTheAnswersOfTwoEntries(t *testing.T) {
+	first := entry(t)
+	other := first
+	other.AgeBand, other.SpecificDanger, other.Landmark = "age_60_plus", "no", "w01_clinic"
+	outcomes := map[string]int{}
+	for at := 1; at <= 8; at++ {
+		for stop := 0; stop <= 8; stop++ {
+			mem := newMemIncidents()
+			b := &betweenAnswers{memIncidents: mem, at: at, stop: stop}
+			r := newRigWith(t, b, mem, nil, nil, 7)
+			enter := func(e Entry) error {
+				_, err := r.svc.Enter(t.Context(), e, (&recorder{inc: mem}).record)
+				return err
+			}
+			var otherErr error
+			b.do = func() { otherErr = enter(other) }
+			firstErr := enter(first)
+			p, _ := mem.Projection(t.Context(), b.id)
+			if first.contradicts(p) && other.contradicts(p) {
+				t.Errorf("the other one, before answer %d and for %d answers, leaves a case with some of each: %+v", at, stop, p)
+			}
+			if (firstErr == nil && (first.contradicts(p) || p.T[2] == nil)) || (otherErr == nil && (other.contradicts(p) || p.T[2] == nil)) {
+				t.Errorf("before answer %d, for %d answers: %v and %v, but the case is %+v", at, stop, firstErr, otherErr, p)
+			}
+			switch {
+			case firstErr == nil && otherErr != nil:
+				outcomes["the first"]++
+			case otherErr == nil && errors.Is(firstErr, ErrEnteredDifferently):
+				outcomes["the other"]++
+			case otherErr != nil && errors.Is(firstErr, ErrEnteredDifferently):
+				outcomes["the other, once it is sent again"]++
+				if err := enter(other); err != nil {
+					t.Errorf("before answer %d, for %d answers: sent again: %v", at, stop, err)
+				}
+			default:
+				t.Errorf("before answer %d, for %d answers: %v and %v", at, stop, firstErr, otherErr)
+			}
+		}
+	}
+	if len(outcomes) != 3 {
+		t.Errorf("not every outcome was tried: %v", outcomes)
+	}
+}
+
+// betweenAnswers does something once, just before the at-th answer is stored. What
+// is done there can store only stop answers.
+type betweenAnswers struct {
+	*memIncidents
+	at, stop, n int
+	do          func()
+	doing       bool
+	id          uuid.UUID
+}
+
+func (b *betweenAnswers) AppendBatch(ctx context.Context, ps []incident.AppendParams) ([]incident.Appended, error) {
+	b.id = ps[0].IncidentID
+	if b.doing {
+		if b.stop--; b.stop < 0 {
+			return nil, errors.New("store down")
+		}
+	} else if b.n++; b.n == b.at {
+		b.doing = true
+		b.do()
+		b.doing = false
+	}
+	return b.memIncidents.AppendBatch(ctx, ps)
+}
+
+// A case that was entered while dispatch ran is sent again after dispatch was
+// suspended. Its responders have been alerted: nobody says otherwise, and nobody
+// is rung about it.
+func TestARepeatedEntrySaysWhatBecameOfItsOwnCase(t *testing.T) {
+	for _, alerted := range []bool{true, false} {
+		r := newRig(t, nil, nil)
+		e := entry(t)
+		got, err := r.svc.Enter(t.Context(), e, (&recorder{inc: r.inc}).record)
+		if err != nil || got.Suspended {
+			t.Fatalf("entered: %+v, %v", got, err)
+		}
+		if alerted {
+			if _, err := r.inc.Append(t.Context(), incident.AppendParams{IncidentID: got.IncidentID, Type: incident.EvAlertIssued,
+				Payload: json.RawMessage(`{"alert":"0195f3a2-7c1e-7d4b-9a10-0000000000a1","responder":"0195f3a2-7c1e-7d4b-9a10-0000000000b1","role":"vht","ring":1,"wave":1}`), ActorKind: incident.ActorSystem, IdemKey: "alert"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.suspension.on.Store(true)
+		again, err := r.svc.Enter(t.Context(), e, (&recorder{inc: r.inc}).record)
+		if err != nil || again.Suspended == alerted || (len(r.reasons(t, got.IncidentID)) == 0) != alerted {
+			t.Errorf("alerted %v: %+v, %v, escalations %v", alerted, again, err, r.reasons(t, got.IncidentID))
+		}
 	}
 }
 

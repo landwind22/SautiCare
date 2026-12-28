@@ -221,8 +221,8 @@ func TestARedReportRingsTheCoordinatorOnce(t *testing.T) {
 }
 
 // The ring and dispatch do not wait for each other. If the store refuses one of
-// them, the other is recorded all the same, the request fails, and the sweeper
-// makes it good.
+// them, the other is recorded all the same, and the next step makes it good. A
+// caller goes on without the ring, but not without dispatch.
 func TestTheRingAndDispatchDoNotWaitForEachOther(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ring bool // refused: the ring, or else T2
@@ -244,8 +244,8 @@ func TestTheRingAndDispatchDoNotWaitForEachOther(t *testing.T) {
 		for _, d := range redAnswers[:6] {
 			v.press(d)
 		}
-		if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); err == nil {
-			t.Fatalf("%s: not reported", name)
+		if turn, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[6]); (err == nil) != tc.ring || turn.PutThrough != tc.ring {
+			t.Fatalf("%s: %+v, %v", name, turn, err)
 		}
 		if p := v.projection(); (p.T[2] != nil) != tc.t2 || !slices.Equal(r.reasons(t, p.ID), tc.told) {
 			t.Errorf("%s: T2 %v, escalations %v", name, p.T[2], r.reasons(t, p.ID))
@@ -263,19 +263,51 @@ func TestTheRingAndDispatchDoNotWaitForEachOther(t *testing.T) {
 // Dispatch may wait for the last screen (dispatch.trigger_screen: 8). The
 // coordinator does not: the line rings once the place is known.
 func TestTheCoordinatorIsRungBeforeTheLastQuestion(t *testing.T) {
-	r := redRig(t, 8, true)
-	v := r.callIVR(t, "call-1", "") // withheld, so one question is left
-	for i, d := range redAnswers {
-		if v.press(d); len(r.reasons(t, v.call.IncidentID)) != 0 && i < len(redAnswers)-1 {
-			t.Fatalf("rung after answer %d, before the place is known", i+1)
+	for _, refused := range []bool{false, true} { // the store does not take the ring at first
+		mem := newMemIncidents()
+		f := &refuseEscalation{memIncidents: mem, refuse: refused}
+		r := redRigWith(t, f, mem, 8, true)
+		v := r.callIVR(t, "call-1", "") // withheld, so one question is left
+		for i, d := range redAnswers {
+			if v.press(d); len(r.reasons(t, v.call.IncidentID)) != 0 && i < len(redAnswers)-1 {
+				t.Fatalf("rung after answer %d, before the place is known", i+1)
+			}
+		}
+		if p := v.projection(); p.T[2] != nil || slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) == refused {
+			t.Errorf("refused %v: T2 %v, escalations %v", refused, p.T[2], r.reasons(t, p.ID))
+		}
+		if v.last.Kind != KindCallback {
+			t.Fatalf("refused %v: the caller hears %s, and not the last question", refused, v.last.Kind)
+		}
+		f.refuse = false
+		v.press("0772999888")
+		if p := v.projection(); p.T[2] == nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
+			t.Errorf("refused %v, at the end: T2 %v, escalations %v", refused, p.T[2], r.reasons(t, p.ID))
 		}
 	}
-	if p := v.projection(); p.T[2] != nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
-		t.Errorf("T2 %v, escalations %v", p.T[2], r.reasons(t, p.ID))
+}
+
+// ADR-0073: a caller whose report has joined another hears the closing message of
+// their own, also while the other one still waits for its last answer.
+func TestACallerWhoseReportHasJoinedHearsTheirOwnClosingMessage(t *testing.T) {
+	r := redRig(t, 7, true)
+	first := r.dial(t, "S1", "0772123456") // dispatched, and not asked yet where to call back
+	first.send("")
+	for _, d := range redAnswers {
+		first.send(d)
 	}
-	v.press("0772999888")
-	if p := v.projection(); p.T[2] == nil || !slices.Equal(r.reasons(t, p.ID), []string{incident.ReasonRedReport}) {
-		t.Errorf("at the end: T2 %v, escalations %v", p.T[2], r.reasons(t, p.ID))
+	r.inc.now = r.inc.now.Add(time.Minute)
+	v := r.callIVR(t, "call-1", "+256772999888")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	p := v.projection()
+	if p.MergedInto == nil || *p.MergedInto != first.incidentID() || first.projection().LastScreen == 8 {
+		t.Fatalf("the reports are not as meant: %+v and %+v", p, first.projection())
+	}
+	pr, err := r.svc.Unanswered(t.Context(), "call-1")
+	if err != nil || !pr.End || pr.Kind != KindComplete || pr.Reference != p.Reference.Spoken() {
+		t.Errorf("the caller hears %+v, %v, want the reference %s", pr, err, p.Reference)
 	}
 }
 
@@ -300,7 +332,7 @@ func TestARedReportRingsForTheRedCaseThatItJoins(t *testing.T) {
 				v.press(d)
 			}
 			f.refuse = i == 0 && trigger == 7
-			if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[len(redAnswers)-1]); (err != nil) != f.refuse {
+			if _, err := r.svc.AnswerIVR(t.Context(), v.call, redAnswers[len(redAnswers)-1]); err != nil {
 				t.Fatal(err)
 			}
 			if p := v.projection(); p.MergedInto == nil || *p.MergedInto != e.IncidentID {

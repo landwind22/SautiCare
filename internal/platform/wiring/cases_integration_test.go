@@ -106,6 +106,139 @@ func TestACaseThat912PhonesIn(t *testing.T) {
 	}
 }
 
+// Red reports that owe the coordinator line its ring, on a real database (ADR-0073).
+// Whatever kept the ring from being recorded, the abandonment sweeper makes it good:
+// also for a report that has joined a case, which no other list holds.
+func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
+	r := newEngineRig(t, nil)
+	o := options(t, r.c, false)
+	quiet, err := wiring.BuildIntake(r.ctx, o) // the flag is off, so nothing rings
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Config.Flags.RedToCoordinator = true
+	in, err := wiring.BuildIntake(r.ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staff := uuid.NewV7()
+	entered := func(ward, landmark string) uuid.UUID {
+		t.Helper()
+		number, _ := pii.ParsePhone("0772123456")
+		got, err := quiet.Service.Enter(r.ctx, intake.Entry{RequestID: uuid.NewV7(), Language: "en", Danger: "yes", Category: "obstetric", AgeBand: "age_18_59",
+			SpecificDanger: "yes", Ward: ward, Landmark: landmark, Phone: number},
+			func(ctx context.Context, id uuid.UUID) error { return r.console.ConsoleRecordPhonedIn(ctx, id, staff) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.IncidentID
+	}
+	untold := func() []uuid.UUID {
+		t.Helper()
+		ids, err := r.intake.ListUntoldRed(r.ctx, 2*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	sweep := func() {
+		t.Helper()
+		if _, err := intake.NewSweeper(r.intake, in.Incidents, in.Service, 2*time.Minute).RunOnce(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A coordinator knows of the case that they entered: nobody is told.
+	joined := entered("w01", "w01_market")
+	if ids := untold(); len(ids) != 0 {
+		t.Fatalf("a case that a coordinator entered is listed: %v", ids)
+	}
+	// A caller's red report joins it, and its ring was not recorded.
+	caller := r.voice(t, quiet.Service, "ch-joins", "0772999888", "1", "1", "2", "3", "1", "1", "1", "1")
+	if p, err := r.intake.Projection(r.ctx, caller); err != nil || p.MergedInto == nil || *p.MergedInto != joined {
+		t.Fatalf("the report did not join the case: %+v, %v", p, err)
+	}
+	if ids := untold(); !slices.Equal(ids, []uuid.UUID{joined}) {
+		t.Fatalf("listed %v, want the case %s that the report joined", ids, joined)
+	}
+	if idle, err := r.intake.ListIdle(r.ctx, time.Second); err != nil || slices.ContainsFunc(idle, func(x intake.Idle) bool { return x.ID == joined || x.ID == caller }) {
+		t.Fatalf("the abandoned reports hold it after all: %v, %v", idle, err)
+	}
+	for range 2 {
+		sweep()
+	}
+	var rings int
+	if err := r.c.Owner(t, pg.StoreOperational).QueryRow(r.ctx, `SELECT count(*) FROM op.incident_events
+		WHERE type = 'incident.escalated' AND payload ->> 'reason' = 'red_report' AND incident_id = $1`, joined).Scan(&rings); err != nil || rings != 1 {
+		t.Errorf("%d rings, %v, want one", rings, err)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("listed after the ring: %v", ids)
+	}
+
+	// No answer of its own is asked of the case that a caller has joined: they hear
+	// their own reference.
+	p, err := r.intake.Projection(r.ctx, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := in.Service.Unanswered(r.ctx, "ch-joins"); err != nil || !pr.End || pr.Reference != p.Reference.Spoken() {
+		t.Errorf("the caller hears %+v, %v, want the reference %s", pr, err, p.Reference)
+	}
+
+	// A report of its own is listed for a day.
+	alone := r.answered(t, incident.SevRed)
+	if ids := untold(); !slices.Equal(ids, []uuid.UUID{alone}) {
+		t.Errorf("listed %v, want %s", ids, alone)
+	}
+	// The same report, had a coordinator entered it and not finished: they are still
+	// at it for two minutes.
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, `UPDATE op.incidents SET channel = 'console' WHERE id = $1`, alone); err != nil {
+		t.Fatal(err)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("listed while a coordinator is entering it: %v", ids)
+	}
+	r.age(t, alone, 3*time.Minute)
+	if ids := untold(); !slices.Equal(ids, []uuid.UUID{alone}) {
+		t.Errorf("an entry that was left unfinished: listed %v, want %s", ids, alone)
+	}
+	r.age(t, alone, 24*time.Hour)
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("listed a day later: %v", ids)
+	}
+	over := r.answered(t, incident.SevRed)
+	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: over, Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("a case that is over is listed: %v", ids)
+	}
+	r.answered(t, incident.SevYellow)
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("a yellow report is listed: %v", ids)
+	}
+}
+
+// voice answers every question of one voice call, and is the caller's own report.
+func (r *engineRig) voice(t *testing.T, s *intake.Service, callID, number string, answers ...string) uuid.UUID {
+	t.Helper()
+	phone, err := pii.ParsePhone(number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.StartIVR(r.ctx, callID, phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range answers {
+		if turn, err = s.AnswerIVR(r.ctx, turn.Call, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return turn.Call.IncidentID
+}
+
 // 912 phones in a case that is already open: the two become one, with the
 // reference of the first.
 func TestACaseThat912PhonesInJoinsTheOpenOne(t *testing.T) {

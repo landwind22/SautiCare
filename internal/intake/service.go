@@ -114,6 +114,8 @@ type Reader interface {
 	// IVRCallIncident finds the incident of a voice call from its call ID
 	// (the IVR session's provider ID).
 	IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error)
+	// IVRCallReport is the caller's own report, also when it has joined another.
+	IVRCallReport(ctx context.Context, callID string) (uuid.UUID, bool, error)
 }
 
 // Keys computes keyed hashes for step keys and redial lookup
@@ -209,6 +211,10 @@ type session struct {
 	// attended: a coordinator gives the answers on the console, and so knows of
 	// a red report without a call.
 	attended bool
+	// entry, if set, is what the coordinator entered. No answer of it is added to a
+	// report that says something else. The answers of a report are recorded once
+	// each and in one order, so it never has some of two entries.
+	entry *Entry
 }
 
 func (s session) key(screen int, suffix string) string {
@@ -345,6 +351,9 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 	p, err := s.d.Reader.Projection(ctx, id)
 	if err != nil {
 		return Prompt{}, err
+	}
+	if sess.entry != nil && sess.entry.contradicts(p) {
+		return Prompt{}, ErrEnteredDifferently
 	}
 	if shown == KindComplete || shown == KindSuspended || shown == KindOutOfArea || shown == "" {
 		return s.next(ctx, p, sess.hasPhone)
@@ -570,12 +579,20 @@ func (s *Service) classification(p incident.Projection, specificDanger string) (
 // direction: dispatch goes ahead on the ward's zones and a human confirms
 // the location.
 func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (incident.Projection, error) {
-	p, err := s.d.Reader.Projection(ctx, id)
-	if err != nil {
-		return p, err
+	p, err := s.settle(ctx, id, sess.landmark)
+	if !sess.attended {
+		// Whatever became of dispatch. A failure stops nobody: the next step tries
+		// again, and so does the sweeper, which reports it (TellOfRed).
+		_ = s.tellOfRed(ctx, p)
 	}
-	if p.State.Terminal() {
-		return p, s.tellOfRed(ctx, p, sess)
+	return p, err
+}
+
+// settle records the classification and T2 (catchUp).
+func (s *Service) settle(ctx context.Context, id uuid.UUID, landmark string) (incident.Projection, error) {
+	p, err := s.d.Reader.Projection(ctx, id)
+	if err != nil || p.State.Terminal() {
+		return p, err
 	}
 	if p.SpecificDanger != "" && p.Severity == "" {
 		batch, err := s.classification(p, p.SpecificDanger)
@@ -590,29 +607,29 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (inci
 		}
 	}
 	if s.d.Machine.DispatchDue(p) {
-		if err := s.dispatchReady(ctx, p, sess.landmark); err != nil {
-			return p, errors.Join(err, s.tellOfRed(ctx, p, sess))
-		}
-		if p, err = s.d.Reader.Projection(ctx, id); err != nil {
+		if err := s.dispatchReady(ctx, p, landmark); err != nil {
 			return p, err
 		}
+		return s.d.Reader.Projection(ctx, id)
 	}
-	return p, s.tellOfRed(ctx, p, sess)
+	return p, nil
 }
 
 // tellOfRed rings the coordinator line about a red report as soon as its place
-// is known, with red_to_coordinator on (ADR-0073). Dispatch comes first, and
-// neither depends on the other. The key allows one ring for each case, so every
-// later step tries again, and a report that has joined another case rings for
-// that one.
-func (s *Service) tellOfRed(ctx context.Context, p incident.Projection, sess session) error {
-	if !s.d.RedToCoordinator || sess.attended || p.Severity != incident.SevRed || p.Landmark == "" || p.State == incident.StateClosed {
+// is known, with red_to_coordinator on (ADR-0073). A report that has joined
+// another case rings for that one.
+func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
+	if !s.d.RedToCoordinator || p.Severity != incident.SevRed || p.Landmark == "" || p.State == incident.StateClosed {
 		return nil
 	}
-	id := p.ID
 	if p.MergedInto != nil {
-		id = *p.MergedInto
+		return s.ringForRed(ctx, *p.MergedInto)
 	}
+	return s.ringForRed(ctx, p.ID)
+}
+
+// ringForRed records the escalation, once for each case.
+func (s *Service) ringForRed(ctx context.Context, id uuid.UUID) error {
 	esc, err := newEvent(id, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
 		incident.EscalationKey(incident.ReasonRedReport, ""), "")
 	if err != nil {
@@ -622,6 +639,23 @@ func (s *Service) tellOfRed(ctx context.Context, p incident.Projection, sess ses
 		return nil // the case is over
 	}
 	return err
+}
+
+// TellOfRed rings the coordinator line about the cases of r with a red report that
+// it has not been rung about, with red_to_coordinator on (the abandonment sweeper;
+// ADR-0073). One that fails does not hold up the others.
+func (s *Service) TellOfRed(ctx context.Context, r IdleReader, idleFor time.Duration) error {
+	if !s.d.RedToCoordinator {
+		return nil
+	}
+	ids, err := r.ListUntoldRed(ctx, idleFor)
+	errs := []error{err}
+	for _, id := range ids {
+		if err := s.ringForRed(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("incident %s: red report: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // CatchUp records what an incident's stored answers imply but its log lacks

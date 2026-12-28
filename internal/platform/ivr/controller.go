@@ -154,6 +154,7 @@ type worker struct {
 	queue []item
 	wake  chan struct{}
 	call  *call
+	back  bool // it serves a call that no coordinator answered (UnansweredArg)
 }
 
 func (w *worker) push(it item) {
@@ -454,9 +455,10 @@ func (c *Controller) Adopt(ctx context.Context) error {
 		}
 		listed[ch.ID] = true
 		// No coordinator answered this one, and its start was lost with the stream:
-		// it is served here, or it would go round again.
+		// it is served here, or it would go round again. The worker that put it
+		// through may not have ended yet: run then starts the next one.
 		if slices.Contains(ch.Args, UnansweredArg) {
-			if c.workers[ch.ID] == nil {
+			if w := c.workers[ch.ID]; w == nil || !w.back {
 				c.handleLocked(ctx, Event{Type: EventStasisStart, ChannelID: ch.ID, Args: ch.Args})
 			}
 			continue
@@ -527,7 +529,7 @@ func (c *Controller) handleLocked(ctx context.Context, e Event) {
 		if !back { // else it was counted when it first came
 			count(c.opt.Calls)
 		}
-		w = &worker{wake: make(chan struct{}, 1), call: &call{ch: e.ChannelID}}
+		w = &worker{wake: make(chan struct{}, 1), call: &call{ch: e.ChannelID}, back: back}
 		c.workers[e.ChannelID] = w
 		c.running.Add(1)
 		go c.run(ctx, w)

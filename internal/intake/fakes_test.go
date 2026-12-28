@@ -191,7 +191,15 @@ func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error
 	return n, nil
 }
 
-func (m *memIncidents) IVRCallIncident(_ context.Context, callID string) (uuid.UUID, bool, error) {
+func (m *memIncidents) IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error) {
+	id, ok, err := m.IVRCallReport(ctx, callID)
+	if p, err := m.Projection(ctx, id); ok && err == nil && p.MergedInto != nil {
+		id = *p.MergedInto
+	}
+	return id, ok, err
+}
+
+func (m *memIncidents) IVRCallReport(_ context.Context, callID string) (uuid.UUID, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, ok := m.sessions[string(incident.ChannelIVR)+"|"+callID]

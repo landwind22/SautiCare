@@ -207,6 +207,49 @@ func TestAReturningCallWhoseStartWasLostIsServed(t *testing.T) {
 	}
 }
 
+// The same while the worker that put the call through has not ended yet. It leaves
+// the call to the next one, however often the channels are looked at.
+func TestAReturningCallWhoseStartWasLostIsServedAfterItsOldWorker(t *testing.T) {
+	c, a, _ := newController(t, redReport())
+	a.onContinue = func() {
+		a.mu.Lock()
+		a.channels = []ari.Channel{{ID: "ch1", App: "sauti-ivr", Args: []string{UnansweredArg}}}
+		a.mu.Unlock()
+		for range 2 {
+			if err := c.Adopt(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	complete(t, c, a, "ch1")
+	waitFor(t, "the closing message", func() bool { return a.playCount() == 3 })
+	settle(t, c)
+	if _, sounds := a.lastPlay(); a.playCount() != 3 || !slices.Contains(sounds, "sauti/en/complete") || len(a.continues) != 1 {
+		t.Errorf("%d prompts, the last %v, continues %v", a.playCount(), sounds, a.continues)
+	}
+}
+
+// The channels are looked at while a call that came back is being ended. It is not
+// served a second time.
+func TestAReturningCallIsServedOnce(t *testing.T) {
+	c, a, _ := newController(t, redReport())
+	a.channels = []ari.Channel{{ID: "ch1", App: "sauti-ivr", Args: []string{UnansweredArg}}}
+	adopt := func() {
+		if err := c.Adopt(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	a.onHangup = adopt
+	adopt()
+	waitFor(t, "the closing message", func() bool { return a.playCount() == 1 })
+	pb, _ := a.lastPlay()
+	send(t, c, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb})
+	waitFor(t, "the call to end", func() bool { return c.OpenCalls() == 0 })
+	if a.playCount() != 1 || a.count(&a.hangups) != 1 || len(a.continues) != 0 {
+		t.Errorf("%d prompts, hang-ups %v, continues %v", a.playCount(), a.hangups, a.continues)
+	}
+}
+
 // With silent_to_coordinator on, a caller who never presses a key is put through
 // after the same two repeats, and the coordinator line is told why. A caller who
 // has rung off meanwhile troubles nobody.

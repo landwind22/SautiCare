@@ -41,29 +41,77 @@ func (q *Queries) AmbulanceNeeded(ctx context.Context, incidentID pgtype.UUID) (
 	return items, nil
 }
 
-const dueDeskCalls = `-- name: DueDeskCalls :many
-SELECT i.id, i.version, count(e.id)::int AS calls,
-       (i.t2 <= clock_timestamp() - $1::interval)::boolean AS overdue,
-       (i.t2 < clock_timestamp() - $2::interval)::boolean AS too_late
+const deskSilences = `-- name: DeskSilences :many
+SELECT i.id, i.version, count(e.id)::int AS calls
 FROM op.incidents i
 LEFT JOIN op.incident_events e
        ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
 WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - interval '1 day'
-  AND (i.t2 >= clock_timestamp() - $2::interval
-       OR NOT EXISTS (SELECT FROM op.incident_events t
-                       WHERE t.incident_id = i.id AND t.type = 'incident.escalated' AND t.payload ->> 'reason' = 'ems_desk_unconfirmed'))
+  AND i.state NOT IN ('closed', 'merged')
+  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_phoned_in']
+  AND NOT EXISTS (SELECT FROM op.incident_events t
+                   WHERE t.incident_id = i.id AND t.type = 'incident.escalated' AND t.payload ->> 'reason' = 'ems_desk_unconfirmed')
+GROUP BY i.id, i.version, i.t2, i.flags
+HAVING 'ems_desk_unanswered' = ANY (i.flags) OR coalesce(min(e.recorded_at), i.t2) <= clock_timestamp() - $1::interval
+ORDER BY i.t2
+LIMIT $2::int
+`
+
+type DeskSilencesParams struct {
+	Retry   pgtype.Interval
+	MaxRows int32
+}
+
+type DeskSilencesRow struct {
+	ID      pgtype.UUID
+	Version int64
+	Calls   int32
+}
+
+// Open red incidents of the last day that no person at the 912 desk has
+// confirmed, and of which no coordinator has been told (ADR-0073): retry after
+// the first call, or after dispatch began if there was none, and at once if Sauti
+// has stopped calling. It depends on no call: not on a free line, and not on the
+// age at which Sauti stops ringing 912.
+func (q *Queries) DeskSilences(ctx context.Context, arg DeskSilencesParams) ([]DeskSilencesRow, error) {
+	rows, err := q.db.Query(ctx, deskSilences, arg.Retry, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeskSilencesRow
+	for rows.Next() {
+		var i DeskSilencesRow
+		if err := rows.Scan(&i.ID, &i.Version, &i.Calls); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dueDeskCalls = `-- name: DueDeskCalls :many
+SELECT i.id, i.version, count(e.id)::int AS calls
+FROM op.incidents i
+LEFT JOIN op.incident_events e
+       ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
+WHERE i.severity = 'red'
+  AND i.t2 >= clock_timestamp() - $1::interval
   AND i.state NOT IN ('closed', 'merged')
   AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered', 'ems_phoned_in']
 GROUP BY i.id, i.version, i.t2
-HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - $1::interval, true)
-ORDER BY too_late, i.t2
+HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - $2::interval, true)
+ORDER BY i.t2
 LIMIT $3::int
 `
 
 type DueDeskCallsParams struct {
-	Retry   pgtype.Interval
 	MaxAge  pgtype.Interval
+	Retry   pgtype.Interval
 	MaxRows int32
 }
 
@@ -71,17 +119,12 @@ type DueDeskCallsRow struct {
 	ID      pgtype.UUID
 	Version int64
 	Calls   int32
-	Overdue bool
-	TooLate bool
 }
 
 // Open red incidents that no person at the 912 desk has confirmed, whose last
 // call is long enough ago. 912 is not rung about a case that it phoned in.
-// overdue: the time for one call has passed since dispatch began.
-// too_late: 912 is not rung any more about a case this old. It is listed for a
-// day, until a coordinator has been told that nobody confirmed (ADR-0073).
 func (q *Queries) DueDeskCalls(ctx context.Context, arg DueDeskCallsParams) ([]DueDeskCallsRow, error) {
-	rows, err := q.db.Query(ctx, dueDeskCalls, arg.Retry, arg.MaxAge, arg.MaxRows)
+	rows, err := q.db.Query(ctx, dueDeskCalls, arg.MaxAge, arg.Retry, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -89,13 +132,7 @@ func (q *Queries) DueDeskCalls(ctx context.Context, arg DueDeskCallsParams) ([]D
 	var items []DueDeskCallsRow
 	for rows.Next() {
 		var i DueDeskCallsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Version,
-			&i.Calls,
-			&i.Overdue,
-			&i.TooLate,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Version, &i.Calls); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

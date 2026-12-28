@@ -150,7 +150,7 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if err != nil {
 		return Entered{}, err
 	}
-	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true, attended: true}
+	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true, attended: true, entry: &e}
 	opened, err := s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: incident.ChannelConsole,
 		ProviderSessionID: e.RequestID.String(), Phone: e.Phone, IdemKey: sess.idem + ":start"})
 	if err != nil {
@@ -182,7 +182,10 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if p, err = s.catchUp(ctx, p.ID, sess); err != nil {
 		return Entered{}, err
 	}
-	pr, err := s.next(ctx, p, true)
+	pr := s.d.Machine.Next(p, true)
+	if pr.Kind != KindComplete || p.T[3] == nil { // else it was entered before, and responders have been alerted
+		pr, err = s.next(ctx, p, true)
+	}
 	for err == nil && !pr.End {
 		key, ok := keys[pr.Kind]
 		if !ok || pr.Notice != "" {
@@ -196,9 +199,8 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if p, err = s.d.Reader.Projection(ctx, p.ID); err != nil {
 		return Entered{}, err
 	}
-	// Another entry with this request ID may have come at the same moment, and
-	// each answer is recorded once. Nobody gets the number of a case that says
-	// something else than they do.
+	// Another entry with this request ID may have given the last answers. Nobody
+	// gets the number of a case that says something else than they do.
 	if e.contradicts(p) {
 		return Entered{}, ErrEnteredDifferently
 	}
@@ -208,5 +210,5 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 			return Entered{}, err
 		}
 	}
-	return Entered{IncidentID: p.ID, Reference: p.Reference, Severity: p.Severity, Joined: joined, Suspended: pr.Kind == KindSuspended}, nil
+	return Entered{IncidentID: p.ID, Reference: p.Reference, Severity: p.Severity, Joined: joined, Suspended: pr.Kind == KindSuspended && p.T[3] == nil}, nil
 }

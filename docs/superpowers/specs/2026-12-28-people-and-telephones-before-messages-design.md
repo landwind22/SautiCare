@@ -12,7 +12,7 @@ Messages between Sauti and 912 wait for an agreement. Emergencies do not. Until 
 2. A caller who presses no key reaches a person.
 3. A coordinator is rung about 3 minutes after dispatch if nobody at the 912 desk has confirmed.
 4. 912 can hand Sauti a case by telephone, and both sides use one reference.
-5. Callers can always get a line.
+5. Sauti's own calls leave lines for callers.
 
 ## Not in this design
 

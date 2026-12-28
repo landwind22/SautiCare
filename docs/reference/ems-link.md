@@ -33,7 +33,7 @@ Before you switch any of them on:
 1. The PI approves `red_to_coordinator` and `silent_to_coordinator` through the amendment gate, and a coordinator is on duty day and night.
 2. The DPO agrees to the records of `ems_phoned_cases`: a new channel value, a flag, and in the audit ledger who entered the case. 912's own case number is not kept.
 3. The Ministry, 912 and the Medical Director approve `ems_desk_notify` ([ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md)). 912 agrees who answers Sauti's calls, which number it telephones to hand over a case, and that both sides use Sauti's reference.
-4. The operator sets `SAUTI_OUTBOUND_LINES` from the number of calls that the trunk carries at once, so that Sauti's own calls leave lines for callers.
+4. The operator sets `SAUTI_OUTBOUND_LINES` from the number of calls that the trunk carries at once, so that alert calls and desk calls leave lines for callers. To guarantee lines for them, the trunk reserves some for incoming calls.
 
 ## Try it
 

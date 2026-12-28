@@ -33,6 +33,10 @@ type Idle struct {
 // IdleReader lists idle incidents (the operational store adapter).
 type IdleReader interface {
 	ListIdle(ctx context.Context, idleFor time.Duration) ([]Idle, error)
+	// ListUntoldRed lists the open cases with a red report about which the
+	// coordinator line has not been rung (red_report; ADR-0073). A report that a
+	// coordinator enters counts once it is idleFor old and unfinished.
+	ListUntoldRed(ctx context.Context, idleFor time.Duration) ([]uuid.UUID, error)
 }
 
 // Appender appends incident events atomically: all or none
@@ -46,6 +50,8 @@ type Appender interface {
 // whether dispatch is under way (Service.CatchUp).
 type CatchUpper interface {
 	CatchUp(ctx context.Context, id uuid.UUID) (dispatched bool, err error)
+	// TellOfRed rings about the red reports that r lists (Service.TellOfRed).
+	TellOfRed(ctx context.Context, r IdleReader, idleFor time.Duration) error
 }
 
 // Sweeper flags abandoned Tool 1 sessions. Every abandoned session is kept
@@ -80,24 +86,23 @@ func system(id uuid.UUID, typ incident.EventType, payload map[string]string, ide
 // incident's flags and escalation are one batch: were the flag stored
 // without the escalation, the incident would leave the idle list with the
 // coordinator never alerted. An incident that fails is reported and skipped,
-// so it never holds up the others behind it (F-10).
+// so it never holds up the others behind it (F-10). Red reports that no
+// coordinator has been told of are made good beside it.
 func (s *Sweeper) RunOnce(ctx context.Context) (int, error) {
+	errs := []error{s.c.TellOfRed(ctx, s.r, s.idleFor)}
 	idle, err := s.r.ListIdle(ctx, s.idleFor)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(append(errs, err)...)
 	}
 	n := 0
-	var errs []error
 	for _, in := range idle {
-		// A failed catch-up is reported; the call is then escalated as
-		// undispatched (the fail-safe direction). If it is dispatched, only the
-		// ring about a red report is missing (ADR-0073): the next sweep tries again.
-		dispatched, err := s.c.CatchUp(ctx, in.ID)
-		in.Dispatched = in.Dispatched || dispatched
-		if err != nil {
-			errs = append(errs, fmt.Errorf("incident %s: catch-up: %w", in.ID, err))
-			if in.Dispatched {
-				continue
+		if !in.Dispatched {
+			// A failed catch-up is reported; the call is then escalated as
+			// undispatched (the fail-safe direction).
+			if d, err := s.c.CatchUp(ctx, in.ID); err != nil {
+				errs = append(errs, fmt.Errorf("incident %s: catch-up: %w", in.ID, err))
+			} else {
+				in.Dispatched = d
 			}
 		}
 		key := "sweep:" + in.ID.String() + ":"

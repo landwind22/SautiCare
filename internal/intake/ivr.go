@@ -98,9 +98,10 @@ var ErrNothingToSay = errors.New("intake: the call has no finished report")
 
 // Unanswered is the closing message of a call that was put through and that no
 // coordinator answered: that help is coming, the reference and the first-aid
-// line, as if the call had never been put through.
+// line, as if the call had never been put through. It is that of the caller's own
+// report: the case that it has joined may still wait for answers of its own.
 func (s *Service) Unanswered(ctx context.Context, callID string) (Prompt, error) {
-	id, ok, err := s.d.Reader.IVRCallIncident(ctx, callID)
+	id, ok, err := s.d.Reader.IVRCallReport(ctx, callID)
 	if err != nil {
 		return Prompt{}, err
 	}

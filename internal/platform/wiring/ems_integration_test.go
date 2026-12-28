@@ -287,7 +287,7 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 		}
 		return fresh
 	}
-	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 || d[0].Overdue || !due(0)[0].Overdue {
+	if d := due(time.Minute); len(d) != 1 || d[0].IncidentID != red || d[0].Calls != 0 {
 		t.Fatalf("due %+v, want the red incident %s and not %s", d, red, yellow)
 	}
 	r.board(t, red, opstore.ConsoleTaskCounts{}, func(e *opstore.ConsoleEMS) bool { return e == nil })
@@ -370,31 +370,82 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	r.noDrift(t)
 }
 
-// ivr-controller was stopped for hours. 912 is not rung about the old cases, but
-// each stays listed until a coordinator has been told, for a day at most, and none
-// comes before a case that can still be called about.
-func TestAnOldCaseIsListedUntilACoordinatorIsTold(t *testing.T) {
+// Which cases a coordinator is told of, because nobody at the 912 desk confirmed
+// in time (ADR-0073). It depends on no call: a case is on this list also if no line
+// was free for one, and if ivr-controller was stopped until it was too old for one.
+func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	r := newEngineRig(t, nil)
-	stopped, forgotten, fresh := r.answered(t, incident.SevRed), r.answered(t, incident.SevRed), r.answered(t, incident.SevRed)
-	r.age(t, stopped, 2*time.Hour)
-	r.age(t, forgotten, 25*time.Hour)
-	due := func() []opstore.DeskCall {
+	told := func(retry time.Duration) map[uuid.UUID]opstore.DeskCall {
 		t.Helper()
-		d, err := r.ivr.DueDeskCalls(r.ctx, 3*time.Minute, time.Hour, 10)
+		l, err := r.ivr.DeskSilences(r.ctx, retry, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return d
+		out := map[uuid.UUID]opstore.DeskCall{}
+		for _, x := range l {
+			out[x.IncidentID] = x
+		}
+		return out
 	}
-	d := due()
-	if len(d) != 2 || d[0].IncidentID != fresh || d[0].TooLate || d[1].IncidentID != stopped || !d[1].TooLate || !d[1].Overdue {
-		t.Fatalf("due %+v, want %s and then %s", d, fresh, stopped)
+	flag := func(id uuid.UUID, f, key string) {
+		t.Helper()
+		if _, err := r.ivr.FlagIncident(r.ctx, id, 0, f, key); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := r.ivr.EscalateIf(r.ctx, stopped, d[1].Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); err != nil {
+	red := map[string]uuid.UUID{}
+	for _, name := range []string{"new", "never called", "just called", "called", "no number", "confirmed", "phoned in", "stopped for hours", "yesterday", "closed"} {
+		red[name] = r.answered(t, incident.SevRed)
+	}
+	yellow := r.answered(t, incident.SevYellow)
+	for _, name := range []string{"never called", "just called", "called", "confirmed", "phoned in", "closed"} {
+		if name == "called" || name == "confirmed" {
+			flag(red[name], incident.FlagDeskCalled, "ems-desk:call:1")
+		}
+		r.age(t, red[name], 4*time.Minute)
+	}
+	r.age(t, yellow, 4*time.Minute)
+	flag(red["just called"], incident.FlagDeskCalled, "ems-desk:call:1")
+	flag(red["called"], incident.FlagDeskCalled, "ems-desk:call:2") // just now, but the first one is over
+	flag(red["confirmed"], incident.FlagDeskSeen, "ems-desk:seen")
+	if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, `UPDATE op.incidents SET channel = 'console' WHERE id = $1`, red["phoned in"]); err != nil {
 		t.Fatal(err)
 	}
-	if d := due(); len(d) != 1 || d[0].IncidentID != fresh {
-		t.Errorf("due after the coordinator was told: %+v", d)
+	if err := r.console.ConsoleRecordPhonedIn(r.ctx, red["phoned in"], uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	flag(red["no number"], incident.FlagDeskUnanswered, "ems-desk:unanswered")
+	r.age(t, red["stopped for hours"], 5*time.Hour)
+	r.age(t, red["yesterday"], 25*time.Hour)
+	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: red["closed"], Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"never called": 0, "called": 2, "no number": 0, "stopped for hours": 0} // and the calls so far
+	got := told(3 * time.Minute)
+	if len(got) != len(want) {
+		t.Errorf("%d cases, want %d: %v of %v", len(got), len(want), got, red)
+	}
+	for name, calls := range want {
+		x, ok := got[red[name]]
+		if !ok || x.Calls != calls {
+			t.Errorf("%s: listed %v with %d calls, want %d", name, ok, x.Calls, calls)
+			continue
+		}
+		if err := r.ivr.EscalateIf(r.ctx, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := told(3 * time.Minute); len(got) != 0 {
+		t.Errorf("after a coordinator was told: %v", got)
+	}
+	// The desk is still called about those that are new enough.
+	due, err := r.ivr.DueDeskCalls(r.ctx, 3*time.Minute, time.Hour, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(due, func(x opstore.DeskCall) bool { return x.IncidentID == red["never called"] }) ||
+		slices.ContainsFunc(due, func(x opstore.DeskCall) bool { return x.IncidentID == red["stopped for hours"] }) {
+		t.Errorf("912 is to be rung about %+v", due)
 	}
 }
 

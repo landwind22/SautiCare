@@ -15,6 +15,12 @@ import (
 type idleReader struct {
 	idle   []Idle
 	window time.Duration
+	untold []uuid.UUID // cases that owe the ring about a red report
+	broke  error       // the list of untold cases cannot be read
+}
+
+func (r *idleReader) ListUntoldRed(context.Context, time.Duration) ([]uuid.UUID, error) {
+	return r.untold, r.broke
 }
 
 func (r *idleReader) ListIdle(_ context.Context, idleFor time.Duration) ([]Idle, error) {
@@ -180,11 +186,20 @@ type noCatchUp struct{}
 
 func (noCatchUp) CatchUp(context.Context, uuid.UUID) (bool, error) { return false, nil }
 
+func (noCatchUp) TellOfRed(context.Context, IdleReader, time.Duration) error { return nil }
+
 // catchUps records the catch-ups and reports some incidents dispatched.
 type catchUps struct {
 	dispatches map[uuid.UUID]bool
 	asked      []uuid.UUID
 	fail       error
+	ring       error // TellOfRed fails
+	rung       int   // how often it was asked
+}
+
+func (c *catchUps) TellOfRed(context.Context, IdleReader, time.Duration) error {
+	c.rung++
+	return c.ring
 }
 
 func (c *catchUps) CatchUp(_ context.Context, id uuid.UUID) (bool, error) {
@@ -192,21 +207,57 @@ func (c *catchUps) CatchUp(_ context.Context, id uuid.UUID) (bool, error) {
 	return c.dispatches[id], c.fail
 }
 
-// ADR-0073: a red report that is dispatched may still owe the coordinator line
-// its ring. The sweeper tries again, and the report stays on its list until the
-// ring is recorded.
-func TestSweeperMakesTheRingOfADispatchedReportGood(t *testing.T) {
+// ADR-0073: the ring about a red report and the abandoned reports do not wait for
+// each other, and a failure of the ring is reported.
+func TestSweeperRingsAboutRedReportsBesideTheAbandonedOnes(t *testing.T) {
 	id := uuid.NewV7()
-	r := &idleReader{idle: []Idle{{ID: id, Danger: "yes", Category: "trauma", Severity: incident.SevRed, Ward: "w01", Dispatched: true}}}
-	log, c := &appendLog{}, &catchUps{dispatches: map[uuid.UUID]bool{id: true}, fail: errors.New("store down")}
-	s := NewSweeper(r, log, c, time.Minute)
-	if n, err := s.RunOnce(t.Context()); n != 0 || err == nil || len(log.calls) != 0 {
-		t.Fatalf("the ring fails: %d, %v, events %v", n, err, log.payloads(id))
+	r := &idleReader{idle: []Idle{{ID: id, Danger: "no", Category: "trauma", Dispatched: true}}}
+	log, c := &appendLog{}, &catchUps{ring: errors.New("store down")}
+	if n, err := NewSweeper(r, log, c, time.Minute).RunOnce(t.Context()); n != 1 || !errors.Is(err, c.ring) || c.rung != 1 || len(c.asked) != 0 {
+		t.Errorf("flagged %d, %v, rung %d times, catch-ups %v", n, err, c.rung, c.asked)
 	}
-	c.fail = nil
-	if n, err := s.RunOnce(t.Context()); n != 1 || err != nil || len(c.asked) != 2 || len(escalations(log, id)) != 0 {
-		t.Errorf("the ring is recorded: %d, %v, events %v", n, err, log.payloads(id))
+}
+
+// Service.TellOfRed rings once for each case that is listed. One that fails does
+// not hold up the others, one that is over needs nothing, and with the flag off
+// nobody is rung.
+func TestTheSweeperRingsForEachRedCaseOnce(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		mem := newMemIncidents()
+		broken := &refuseCase{memIncidents: mem, id: uuid.NewV7()}
+		r := redRigWith(t, broken, mem, 7, on)
+		one, over := r.callIVR(t, "call-1", "+256772123456"), r.callIVR(t, "call-2", "+256772123457")
+		if _, err := r.inc.Append(t.Context(), incident.AppendParams{IncidentID: over.call.IncidentID, Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
+			t.Fatal(err)
+		}
+		list := &idleReader{untold: []uuid.UUID{broken.id, over.call.IncidentID, one.call.IncidentID}}
+		want := []string{incident.ReasonRedReport}
+		if !on {
+			want = nil
+		}
+		for range 2 {
+			if err := r.svc.TellOfRed(t.Context(), list, time.Minute); (err != nil) != on || !slices.Equal(r.reasons(t, one.call.IncidentID), want) {
+				t.Errorf("flag %v: %v, escalations %v", on, err, r.reasons(t, one.call.IncidentID))
+			}
+		}
+		list.broke = errors.New("store down")
+		if err := r.svc.TellOfRed(t.Context(), list, time.Minute); errors.Is(err, list.broke) != on {
+			t.Errorf("flag %v: the list cannot be read: %v", on, err)
+		}
 	}
+}
+
+// refuseCase is a store that takes nothing about one case.
+type refuseCase struct {
+	*memIncidents
+	id uuid.UUID
+}
+
+func (f *refuseCase) Append(ctx context.Context, a incident.AppendParams) (incident.Appended, error) {
+	if a.IncidentID == f.id {
+		return incident.Appended{}, errors.New("store down")
+	}
+	return f.memIncidents.Append(ctx, a)
 }
 
 func escalations(log *appendLog, id uuid.UUID) []string {

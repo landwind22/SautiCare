@@ -26,6 +26,9 @@ import (
 // DeskStore is the store as desk calls see it (op_ivr).
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
+	// DeskSilences lists the incidents that nobody at the desk has confirmed in
+	// time, and of which no coordinator has been told.
+	DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]opstore.DeskCall, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
 	// EscalateIf rings the coordinator line about the incident, once per scope, if
 	// the incident is as it was read (else incident.ErrVersionConflict).
@@ -67,8 +70,10 @@ const (
 	// deskMargin is for placing a call and hanging it up.
 	deskMargin = 30 * time.Second
 	// deskMaxAge keeps a start after a long stop from ringing 912 about old
-	// incidents. A coordinator still hears of each (DeskCall.TooLate).
+	// incidents. A coordinator still hears of each (tell).
 	deskMaxAge = time.Hour
+	// deskBatch is how many incidents one round takes from each list.
+	deskBatch = 50
 )
 
 // DeskCalls rings the 912 desk: press 1 to confirm, 3 to hear it again.
@@ -134,14 +139,21 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	return d, nil
 }
 
-// RunOnce rings about every incident that is due. The flag is recorded before
-// the call, and only if the incident is as it was read. So two instances never
-// ring twice, and nobody is rung who has confirmed meanwhile. An incident that
-// has changed is looked at again in the next round, and so is one that fails: it
-// does not hold up the others.
+// RunOnce rings about every incident that is due, and tells a coordinator of those
+// that nobody at 912 has confirmed in time (ADR-0073). Neither depends on the
+// other, and one incident that fails does not hold up the others: it is looked at
+// again in the next round.
 func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
+	n, err := d.ring(ctx)
+	return n, errors.Join(err, d.tell(ctx))
+}
+
+// ring calls the desk. The flag is recorded before the call, and only if the
+// incident is as it was read. So two instances never ring twice, and nobody is
+// rung who has confirmed meanwhile.
+func (d *DeskCalls) ring(ctx context.Context) (int, error) {
 	due, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
-		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, 50)
+		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, deskBatch)
 	})
 	if err != nil {
 		return 0, err
@@ -149,7 +161,7 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, x := range due {
-		rang, err := d.look(ctx, x)
+		rang, err := d.call(ctx, x)
 		if rang {
 			n++
 		}
@@ -160,8 +172,8 @@ func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	return n, errors.Join(errs...)
 }
 
-// look does what is due about one incident, and reports whether it rang.
-func (d *DeskCalls) look(ctx context.Context, x opstore.DeskCall) (bool, error) {
+// call rings the desk about one incident, and reports whether it did.
+func (d *DeskCalls) call(ctx context.Context, x opstore.DeskCall) (bool, error) {
 	facts, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) {
 		return d.c.Store.MessageFacts(c, x.IncidentID)
 	})
@@ -172,19 +184,6 @@ func (d *DeskCalls) look(ctx context.Context, x opstore.DeskCall) (bool, error) 
 		return false, nil
 	}
 	number, ok := d.number(facts.Ward)
-	// A coordinator telephones 912 if nobody there has confirmed when the time
-	// for the first call is over, also if no line was free for it. Sauti goes on
-	// calling (ADR-0073). It is recorded before anything else: a failure is made
-	// good in the next round. The first time, the incident is then newer than x,
-	// so what follows waits for that round too.
-	if !ok || x.Overdue {
-		if same, err := d.escalate(ctx, x); err != nil || !same {
-			return false, err
-		}
-	}
-	if x.TooLate {
-		return false, nil
-	}
 	if !ok || x.Calls >= d.c.MaxCalls {
 		fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
 		if fresh {
@@ -208,17 +207,26 @@ func (d *DeskCalls) look(ctx context.Context, x opstore.DeskCall) (bool, error) 
 	return true, nil
 }
 
-// escalate rings the coordinator line once about an incident that 912 has not
-// confirmed. It reports false if the incident is over or has changed since x was
-// read: somebody may have confirmed it.
-func (d *DeskCalls) escalate(ctx context.Context, x opstore.DeskCall) (bool, error) {
-	_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
-		return struct{}{}, d.c.Store.EscalateIf(c, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk")
+// tell rings the coordinator line, once for each incident that nobody at 912 has
+// confirmed in time, so that a coordinator telephones 912. Sauti goes on calling.
+func (d *DeskCalls) tell(ctx context.Context) error {
+	silent, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
+		return d.c.Store.DeskSilences(c, d.c.Retry, deskBatch)
 	})
-	if errors.Is(err, incident.ErrVersionConflict) || errors.Is(err, incident.ErrIllegalTransition) {
-		return false, nil
+	errs := []error{err}
+	for _, x := range silent {
+		if d.serves(deskChannel(x.IncidentID, x.Calls)) {
+			continue // somebody is on the line, and may confirm yet
+		}
+		_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
+			return struct{}{}, d.c.Store.EscalateIf(c, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk")
+		})
+		// Over, or changed since it was read: somebody may have confirmed it.
+		if err != nil && !errors.Is(err, incident.ErrVersionConflict) && !errors.Is(err, incident.ErrIllegalTransition) {
+			errs = append(errs, fmt.Errorf("incident %s: telling a coordinator: %w", x.IncidentID, err))
+		}
 	}
-	return err == nil, err
+	return errors.Join(errs...)
 }
 
 // deskChannel is the ID of the n-th call about an incident. It is the same in

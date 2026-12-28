@@ -43,6 +43,7 @@ type fakeARI struct {
 	lists        int    // ListChannels requests
 	onList       func() // runs inside ListChannels, before it answers
 	onContinue   func() // runs once Asterisk has moved the call on, before it answers
+	onHangup     func() // runs before Asterisk ends the call
 }
 
 func (f *fakeARI) SetReference(_ context.Context, ch, ref string) error {
@@ -130,19 +131,27 @@ func (f *fakeARI) StopPlayback(_ context.Context, pb string) error {
 
 func (f *fakeARI) Continue(_ context.Context, ch, dialContext, ext string, prio int) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.failContinue && (f.failContext == "" || f.failContext == dialContext) {
+		f.mu.Unlock()
 		return errors.New("asterisk: continue failed")
 	}
 	f.seq = append(f.seq, "continue "+ch)
 	f.continues = append(f.continues, ch+" "+dialContext+","+ext+","+string(rune('0'+prio)))
-	if f.onContinue != nil {
-		f.onContinue()
+	hook := f.onContinue
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	return nil
 }
 
 func (f *fakeARI) Hangup(_ context.Context, ch string) error {
+	f.mu.Lock()
+	hook := f.onHangup
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failHangup {

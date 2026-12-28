@@ -17,7 +17,7 @@ import (
 // calls to the 912 desk have a prefix of their own (deskPrefix).
 const OutgoingPrefix = "sauti-out-"
 
-// OutgoingLines keeps lines of the trunk free for callers (SAUTI_OUTBOUND_LINES;
+// OutgoingLines leaves lines of the trunk for callers (SAUTI_OUTBOUND_LINES;
 // ADR-0073). Alerts and calls to the 912 desk wait while max calls of Sauti are
 // open, before their attempt is claimed. An alert that waits until its responder
 // has no time left is not rung: they had the SMS, and the next one is asked. A

@@ -372,29 +372,34 @@ func (q *Queries) GetIncident(ctx context.Context, id pgtype.UUID) (GetIncidentR
 }
 
 const iVRCallIncident = `-- name: IVRCallIncident :many
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.sessions s
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, i.id AS report_id FROM op.sessions s
 JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = $1::text
 LIMIT 1
 `
 
+type IVRCallIncidentRow struct {
+	IncidentID pgtype.UUID
+	ReportID   pgtype.UUID
+}
+
 // The incident of a voice call, from its call ID (the IVR session's provider
 // ID): ivr-controller escalates a call it adopted after a restart (op_ivr).
 // A call merged into another incident resolves to its survivor, the
-// incident that takes escalations.
-func (q *Queries) IVRCallIncident(ctx context.Context, callID string) ([]pgtype.UUID, error) {
+// incident that takes escalations. report_id is the caller's own.
+func (q *Queries) IVRCallIncident(ctx context.Context, callID string) ([]IVRCallIncidentRow, error) {
 	rows, err := q.db.Query(ctx, iVRCallIncident, callID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []IVRCallIncidentRow
 	for rows.Next() {
-		var incident_id pgtype.UUID
-		if err := rows.Scan(&incident_id); err != nil {
+		var i IVRCallIncidentRow
+		if err := rows.Scan(&i.IncidentID, &i.ReportID); err != nil {
 			return nil, err
 		}
-		items = append(items, incident_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1474,6 +1479,44 @@ type UnfinishedReportsParams struct {
 // each month of it, and that takes longer every month.
 func (q *Queries) UnfinishedReports(ctx context.Context, arg UnfinishedReportsParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, unfinishedReports, arg.Macs, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const untoldRed = `-- name: UntoldRed :many
+SELECT i.id FROM op.incidents i
+WHERE i.state NOT IN ('closed', 'merged')
+  AND NOT EXISTS (SELECT FROM op.incident_events e
+                   WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+  AND EXISTS (SELECT FROM op.incidents r
+               WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                 AND r.severity = 'red' AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
+                 AND (r.channel <> 'console'
+                      OR r.last_screen < 8 AND r.created_at < clock_timestamp() - $1::int * interval '1 second'))
+ORDER BY i.created_at
+LIMIT 500
+`
+
+// Open cases with a red report of the last day whose place is known, and about
+// which the coordinator line has never been rung as red_report (ADR-0073). The
+// report may be one that has joined the case. One that a coordinator entered
+// counts only if it was left unfinished.
+func (q *Queries) UntoldRed(ctx context.Context, idleSeconds int32) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, untoldRed, idleSeconds)
 	if err != nil {
 		return nil, err
 	}

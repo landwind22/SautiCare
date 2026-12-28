@@ -221,8 +221,8 @@ SELECT floor(extract(epoch FROM clock_timestamp()) / sqlc.arg(seconds)::int)::bi
 -- The incident of a voice call, from its call ID (the IVR session's provider
 -- ID): ivr-controller escalates a call it adopted after a restart (op_ivr).
 -- A call merged into another incident resolves to its survivor, the
--- incident that takes escalations.
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.sessions s
+-- incident that takes escalations. report_id is the caller's own.
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, i.id AS report_id FROM op.sessions s
 JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = sqlc.arg(call_id)::text
 LIMIT 1;
@@ -252,6 +252,23 @@ WHERE state NOT IN ('closed', 'merged') AND (last_screen < 8 OR t2 IS NULL)
        OR (NOT escalated AND t2 IS NULL AND ward IS DISTINCT FROM 'elsewhere'
            AND (danger = 'yes' OR severity = 'red' OR ward IS NOT NULL)))
 ORDER BY updated_at
+LIMIT 500;
+
+-- name: UntoldRed :many
+-- Open cases with a red report of the last day whose place is known, and about
+-- which the coordinator line has never been rung as red_report (ADR-0073). The
+-- report may be one that has joined the case. One that a coordinator entered
+-- counts only if it was left unfinished.
+SELECT i.id FROM op.incidents i
+WHERE i.state NOT IN ('closed', 'merged')
+  AND NOT EXISTS (SELECT FROM op.incident_events e
+                   WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+  AND EXISTS (SELECT FROM op.incidents r
+               WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                 AND r.severity = 'red' AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
+                 AND (r.channel <> 'console'
+                      OR r.last_screen < 8 AND r.created_at < clock_timestamp() - sqlc.arg(idle_seconds)::int * interval '1 second'))
+ORDER BY i.created_at
 LIMIT 500;
 
 -- name: DedupCandidates :many
