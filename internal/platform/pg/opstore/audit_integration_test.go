@@ -261,9 +261,9 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile("(?s)```sql\n(.*?)```").FindSubmatch(doc)
-	if m == nil {
-		t.Fatal("the runbook has no script")
+	m := regexp.MustCompile("(?s)```sql\n(.*?)```").FindAllSubmatch(doc, -1)
+	if len(m) != 2 {
+		t.Fatalf("the runbook has %d scripts, want the search and the correction", len(m))
 	}
 	c := pgtest.Cluster(t)
 	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
@@ -291,11 +291,22 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A record and its row are of one transaction.
+	for id, want := range map[string]uuid.UUID{row: o.EventID, second: other.EventID} {
+		rows, err := owner.Query(ctx, strings.ReplaceAll(string(m[0][1]), "<outbox_id>", id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToMap)
+		if err != nil || len(found) != 1 || found[0]["id"] != [16]byte(want) || found[0]["type"] != "session.started" {
+			t.Errorf("the search finds %v, %v; want the record %s", found, err, want)
+		}
+	}
 	// A record of the same moment that has no entry is not this row's.
 	rewrite(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID)
 	correct := func(row string) error {
 		return pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
-			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<record_id>", o.EventID.String()).Replace(string(m[1])))
+			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<record_id>", o.EventID.String()).Replace(string(m[1][1])))
 			return err
 		})
 	}
@@ -333,6 +344,13 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if _, err := owner.Exec(ctx, "UPDATE op.outbox SET payload = '{}'"); pgCode(err) != "SA403" {
 		t.Errorf("after these: %v, want SA403", err)
 	}
+	const twice = `INSERT INTO op.incident_events (id, recorded_at, incident_id, seq, type, actor_kind, payload_salt, payload, idem_key)
+		SELECT id, recorded_at + interval '1 second', incident_id, 1001, type, 'system', payload_salt, payload, 'twice' FROM op.incident_events WHERE id = $1`
+	rewrite(twice, o.EventID)
+	if err := correct(row); pgCode(err) != "P0001" {
+		t.Errorf("two records of one ID: %v, want a refusal", err)
+	}
+	rewrite("DELETE FROM op.incident_events WHERE idem_key = 'twice'")
 	if err := correct(row); err != nil {
 		t.Fatalf("the script: %v", err)
 	}

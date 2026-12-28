@@ -140,7 +140,7 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, befo
 		for _, row := range page {
 			at := made(row.ID)
 			req, err := ParseOutboxPayload(row)
-			agree := !at.After(latest) && !req.OccurredAt.After(latest) && at.Sub(req.OccurredAt).Abs() <= entryDelay
+			agree := !at.After(latest) && !req.OccurredAt.After(latest) && at.Sub(req.OccurredAt).Abs() <= entryDelay+time.Millisecond // an ID has whole ones
 			young := !at.Before(before) && !at.After(latest) && !req.OccurredAt.Before(before)
 			if err == nil && young && agree {
 				continue // perhaps still on its way

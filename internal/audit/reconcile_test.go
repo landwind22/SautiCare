@@ -141,6 +141,9 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	odd(GapNotInLog, queued(t, now.Add(25*time.Hour)), true, nil)                                                    // its turn would never come
 	ahead := queued(t, now.Add(25*time.Hour))
 	odd(GapTimes, ahead, true, &ahead)
+	edge := queued(t, at.Truncate(time.Millisecond).Add(455*time.Microsecond), at.Add(-time.Hour)) // an ID has no microseconds
+	r.queue = append(r.queue, edge)
+	add(edge)
 	mixed := queued(t, now.Add(48*time.Hour), now) // an ID of now does not make it young
 	odd(GapTimes, mixed, true, &mixed)
 	odd(GapTimes, queued(t, now.Add(2*time.Hour), now), true, nil)
@@ -177,8 +180,8 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
 		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1517 || c.Entries != 1511 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1517 and 1511", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1518 || c.Entries != 1512 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1518 and 1512", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
 	for _, g := range found {

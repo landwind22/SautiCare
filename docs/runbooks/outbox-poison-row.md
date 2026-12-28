@@ -38,11 +38,22 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
    2. See that the ledger does not have the entry. As `audit_reader`: `SELECT seq FROM audit.entries WHERE entry_id = '<outbox_id>';`. If it has, do not use the script: the relay would leave the ledger's entry as it is and mark the row delivered. The ledger does not say why the row is different. The operational store may have been restored from a backup that is older than a correction of this row, or somebody changed the row after the relay had read it. See whether there was a restore, and check the ledger against its witness ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)), before you call it tampering. The row then needs a migration and proof of its own, as in step 4.
    3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from its record.
 
-      Find out first which record that is, and write in the deviation record what shows it: the `event_id` of the row as you kept it, or, if that cannot be read, other evidence, such as the incident's other events, the programs' logs, or the code that wrote the row. A record that happens to have no entry is no proof.
+      Find out first which record that is, and write in the deviation record what shows it. The row itself is no proof, because a fault can have given it all the fields of another record. A record that happens to have no entry is no proof either. But a record and its row are written in one transaction, and PostgreSQL marks both with the number of that transaction. As the store's owner, ask for the records of the row's transaction:
 
-      Then compare the record with the row as you kept it. The script takes the record's type, incident, person, logic version and time as they are now, and the hash does not cover them. Each of these fields that can still be read in the row must agree. For one that cannot, find other evidence, and write it down too. If a field does not agree, or nothing confirms it, stop as in step 4.
+      ```sql
+      SELECT r.* FROM op.outbox o CROSS JOIN LATERAL (
+          SELECT id, recorded_at AS at, type, incident_id FROM op.incident_events WHERE xmin = o.xmin
+          UNION ALL SELECT event_id, occurred_at, event_type, incident_id FROM op.console_audit_events WHERE xmin = o.xmin
+          UNION ALL SELECT id, revealed_at, 'privacy.phone_revealed', incident_id FROM op.reveal_log WHERE xmin = o.xmin
+          UNION ALL SELECT id, recorded_at, 'dispatch.' || action, NULL FROM op.dispatch_control_log WHERE xmin = o.xmin) r
+       WHERE o.id = '<outbox_id>' AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute';
+      ```
 
-      The script needs both IDs. It fails, and changes nothing, unless the row is not delivered and has the salted hash of that record, which no other record has, and unless the record has no other entry and was made within a minute of the row's own ID. In a database that does not have the row, such as a new one, it does nothing, because every migration runs there as well:
+      If it gives several, each has a row of its own, with the same `xmin`: leave out the records that the other rows name. In a store that was loaded from a dump, or if somebody has changed the row or the record since, the numbers prove nothing. You then need other evidence from outside the row, such as the programs' logs. If there is none, stop as in step 4.
+
+      Then compare the record with the row as you kept it. The script takes the record's type, incident, person, logic version and time as they are now, and the hash does not cover them. Each of these fields that can still be read in the row must agree. For one that cannot, find other evidence, such as the incident's other events, and write it down too. If a field does not agree, or nothing confirms it, stop as in step 4.
+
+      The script needs both IDs. It fails, and changes nothing, unless the row is not delivered and has the salted hash of that record, and unless the record's ID is unique, and the record has no other entry and was made within a minute of the row's own ID. In a database that does not have the row, such as a new one, it does nothing and says nothing, because every migration runs there as well. A wrong `<outbox_id>` does the same, so compare the ID in the finished migration with the one from Diagnosis first:
 
       ```sql
       ALTER TABLE op.outbox DISABLE TRIGGER append_only;
@@ -58,11 +69,12 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
            WHERE o.id = '<outbox_id>' AND r.id = '<record_id>' AND o.delivered_at IS NULL
              AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute'
              AND op.payload_sum(r.salt, r.payload) = o.payload ->> 'payload_sha256'
+             AND (SELECT count(*) FROM op.audit_records x WHERE x.id = r.id) = 1
              AND NOT EXISTS (SELECT 1 FROM op.outbox x WHERE x.id <> o.id AND CASE WHEN pg_input_is_valid(x.payload ->> 'event_id', 'uuid')
                              THEN (x.payload ->> 'event_id')::uuid = r.id END);
           GET DIAGNOSTICS v_rows = ROW_COUNT;
           IF v_rows <> 1 AND EXISTS (SELECT 1 FROM op.outbox WHERE id = '<outbox_id>') THEN
-              RAISE EXCEPTION 'not corrected: the row is delivered, or it does not have the hash and the time of this record, or the record has another entry';
+              RAISE EXCEPTION 'not corrected: the row is delivered, or it does not have the hash and the time of this record, or the record has another entry or a second copy';
           END IF;
       END
       $$;
