@@ -142,6 +142,7 @@ No table and no column is new. 912's own case number is not kept.
 
 **What to decide.**
 - Whether 912 may give Sauti a person's number by telephone, and on what basis.
+- Whether whoever rings Sauti from that number may be connected to the responder of the case, as other callers are. It is built that way, because the responder's own call to that number shows Sauti's number, and a person who missed it rings back. If 912 gave a wrong number, a stranger could be connected. Numbers stay hidden in both directions.
 - Whether 912's own case number should be kept. It would be a new kind of record.
 
 **Recommendation.** Agree to the records above, and leave 912's number out until the agreement with 912 says what it is needed for. Both sides use Sauti's reference.

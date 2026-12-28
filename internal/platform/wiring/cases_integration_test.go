@@ -311,6 +311,7 @@ func TestACaseThat912PhonesInJoinsTheOpenOne(t *testing.T) {
 
 // The report counts from the first caller, and never from the entry of a
 // coordinator: whichever of the two came first, and whichever took in the other.
+// Nor is that entry one more call about the case.
 func TestTheReportCountsFromTheFirstCaller(t *testing.T) {
 	r := newEngineRig(t, nil)
 	in, err := wiring.BuildIntake(r.ctx, options(t, r.c, false))
@@ -337,7 +338,7 @@ func TestTheReportCountsFromTheFirstCaller(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	calledAfterT1 := func() *time.Duration {
+	calledAfterT1 := func(moreCalls int) *time.Duration {
 		t.Helper()
 		recs, _, err := r.as(t, "op_readonly").ReportingFacts(r.ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 		if err != nil {
@@ -347,6 +348,9 @@ func TestTheReportCountsFromTheFirstCaller(t *testing.T) {
 		if len(recs) != 1 {
 			t.Fatalf("%d cases, want one", len(recs))
 		}
+		if recs[0].AbsorbedCount != moreCalls {
+			t.Errorf("%d more calls about the case, want %d", recs[0].AbsorbedCount, moreCalls)
+		}
 		if recs[0].CalledAt == nil {
 			return nil
 		}
@@ -355,26 +359,30 @@ func TestTheReportCountsFromTheFirstCaller(t *testing.T) {
 	}
 
 	alone := enter()
-	if d := calledAfterT1(); d != nil {
+	if d := calledAfterT1(0); d != nil {
 		t.Errorf("nobody called, and the report counts from %v after the entry", *d)
 	}
 	exec("UPDATE op.incidents SET state = 'merged' WHERE id = $1", alone) // out of the way
 
 	open := r.answered(t, incident.SevRed)
-	if got := enter(); got != open {
-		t.Fatalf("the entry is %s, want the open case %s", got, open)
+	for range 2 {
+		if got := enter(); got != open {
+			t.Fatalf("the entry is %s, want the open case %s", got, open)
+		}
 	}
 	// The coordinator began a minute before the caller.
 	exec(`UPDATE op.incidents i SET t1 = i.created_at - interval '1 minute',
 		absorbed = (SELECT jsonb_object_agg(k, i.created_at - interval '1 minute') FROM jsonb_object_keys(i.absorbed) k) WHERE id = $1`, open)
-	if d := calledAfterT1(); d == nil || *d != time.Minute {
+	if d := calledAfterT1(0); d == nil || *d != time.Minute {
 		t.Errorf("the entry came first: the report counts from %v after it, want one minute", d)
 	}
-	// The other way round: the case of the coordinator took in that of the caller.
+	// The other way round: the case of the coordinator took in those of two callers.
 	exec(`UPDATE op.incidents SET channel = CASE WHEN id = $1 THEN 'console' ELSE 'ussd_at' END WHERE id = $1 OR merged_into = $1`, open)
-	if d := calledAfterT1(); d == nil || *d != 0 {
-		t.Errorf("the caller came first: the report counts from %v after them, want at once", d)
+	if d := calledAfterT1(1); d == nil || *d != 0 {
+		t.Errorf("the callers came first: the report counts from %v after them, want at once", d)
 	}
+	exec(`UPDATE op.incidents SET channel = 'ussd_at' WHERE id = $1`, open) // three callers
+	calledAfterT1(2)
 }
 
 // Only the console says who entered a case, only of a case entered there, and

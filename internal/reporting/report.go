@@ -56,7 +56,7 @@ type IncidentRecord struct {
 	T5, T6, T7          *time.Time
 	Escalated           bool
 	Flags               []string
-	AbsorbedCount       int
+	AbsorbedCount       int // calls about the case after the first one
 	RespondersByRole    map[string]int
 	OutcomeKind         string
 	ArrivalGrade        string

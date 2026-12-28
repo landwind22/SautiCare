@@ -15,7 +15,11 @@ WITH win AS (
                    WHERE x.channel <> 'console'))::timestamptz AS called_at,
            i.escalated,
            i.flags,
-           (SELECT count(*)::int FROM jsonb_object_keys(i.absorbed)) AS absorbed_count,
+           -- The calls about it after the first one. An entry of a coordinator is no call.
+           greatest((SELECT count(*) FROM jsonb_object_keys(i.absorbed) AS a
+                       LEFT JOIN op.incidents x ON x.id = a::uuid
+                      WHERE x.channel IS DISTINCT FROM 'console')
+                    - CASE WHEN i.channel = 'console' THEN 1 ELSE 0 END, 0)::int AS absorbed_count,
            coalesce((SELECT f.facility_id FROM op.forwards f
                       WHERE f.incident_id = i.id AND f.acknowledged_at IS NOT NULL
                       ORDER BY f.acknowledged_at DESC, f.facility_id ASC LIMIT 1), '')::text AS destination_facility,
