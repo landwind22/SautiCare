@@ -42,7 +42,6 @@
    BEGIN;
    SET LOCAL lock_timeout = '500ms';
    ALTER TABLE op.incident_events DETACH PARTITION op.incident_events_default;
-   SELECT max(recorded_at) FROM op.incident_events_default; -- note it for Verification
    DO $$
    DECLARE
        v_month date;
@@ -76,7 +75,10 @@ Platform lead.
 
 ## Verification
 
-`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. Then wait until the script ended more than 5 minutes ago and the relay has delivered every entry from before its end: as `op_readonly`, `SELECT count(*) FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL AND created_at <= '<end of the script>';` returns 0. Run `sautictl verify-coverage`: it leaves out younger records, so before that it can pass over an event that the script moved. The time after `records before` in its output must also be later than the `max(recorded_at)` that the script printed, if it printed one: if the clock was set back since, wait longer. If the session broke and you do not know whether the script's `COMMIT` succeeded, use `SELECT max(recorded_at) FROM op.incident_events;` for that time: it is not earlier than any event that was moved. An event with a time in the future that is wrong would make you wait for that time. Leave it out of this comparison if `verify-coverage --all` named it before the script as `a record of a time that cannot be`, and names it again now with the same ID: that also shows that it came through the move. It must report `coverage OK`, or, with `--all`, only the documented gaps from Mitigation step 1. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
+1. `SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. This also shows whether the script's `COMMIT` succeeded, if the session broke.
+2. As `op_readonly`, note both times that this gives: `SELECT clock_timestamp(), max(recorded_at) FROM op.incident_events WHERE recorded_at <= clock_timestamp() + interval '24 hours';`. No event that was moved is later than the second one, except an event that the next check names as `a record of a time that cannot be`.
+3. Wait until the relay has delivered every entry from before the first time: `SELECT count(*) FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL AND created_at <= '<the first time>';` returns 0.
+4. Run `sautictl verify-coverage --all`. It leaves out the youngest records: the time after `records before` in its output must be later than the second time from step 2. If it is not, wait and run it again. It must report `coverage OK`, or only the documented gaps from Mitigation step 1. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
 
 ## References
 

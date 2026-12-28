@@ -144,7 +144,9 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 func slowestCommit(ctx context.Context, t *testing.T, db *pgx.Conn) (slowest time.Duration) {
 	for ctx.Err() == nil {
 		start := time.Now()
-		_, err := db.Exec(ctx, "SELECT pg_logical_emit_message(true, 'load', '')")
+		one, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err := db.Exec(one, "SELECT pg_logical_emit_message(true, 'load', '')")
+		cancel()
 		slowest = max(slowest, time.Since(start)) // also of one that the end of the measurement cut off
 		if err != nil && ctx.Err() == nil {
 			t.Errorf("an empty commit: %v", err)

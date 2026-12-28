@@ -428,7 +428,7 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 // The runbook moves events out of the DEFAULT partition. The script is run as it
 // is written there.
 func TestTheRunbookMovesStrayEvents(t *testing.T) {
-	script := partitionScript(t)
+	script, verify := partitionScript(t)
 	c := pgtest.Cluster(t)
 	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
 	var part string
@@ -459,6 +459,16 @@ func TestTheRunbookMovesStrayEvents(t *testing.T) {
 	if _, drift, err := opstore.VerifyProjections(ctx, ro); err != nil || len(drift) != 0 {
 		t.Fatalf("drift %v %v", drift, err)
 	}
+	reader, err := pg.Connect(ctx, c.DSN(pg.StoreOperational, "op_readonly"), "test", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, sql := range verify {
+		if _, err := reader.Exec(ctx, strings.ReplaceAll(sql, "<the first time>", "now")); err != nil {
+			t.Errorf("the runbook's Verification: %s: %v", sql, err)
+		}
+	}
 	for _, sql := range []string{"DELETE FROM op.incident_events", "TRUNCATE op.incident_events_default", "TRUNCATE " + part} {
 		if _, err := owner.Exec(ctx, sql); pgCode(err) != "SA403" {
 			t.Errorf("after the script: %s: %v, want SA403", sql, err)
@@ -466,7 +476,8 @@ func TestTheRunbookMovesStrayEvents(t *testing.T) {
 	}
 }
 
-func partitionScript(t *testing.T) string {
+// partitionScript returns the runbook's script, and the queries of its Verification.
+func partitionScript(t *testing.T) (script string, verify []string) {
 	t.Helper()
 	doc, err := os.ReadFile("../../../../docs/runbooks/event-partition-maintenance.md")
 	if err != nil {
@@ -476,14 +487,22 @@ func partitionScript(t *testing.T) string {
 	if m == nil {
 		t.Fatal("the runbook has no script")
 	}
-	return string(m[1])
+	_, after, _ := strings.Cut(string(doc), "## Verification")
+	verify = regexp.MustCompile("`(SELECT [^`]*;)`").FindAllString(after, -1)
+	if len(verify) != 4 {
+		t.Fatalf("the runbook's Verification has %d queries, want 4", len(verify))
+	}
+	for i, q := range verify {
+		verify[i] = strings.Trim(q, "`")
+	}
+	return string(m[1]), verify
 }
 
 // A new partition needs the event log for itself, and a check at night reads the
 // log for minutes. The partition can wait for tomorrow. A report cannot, and it
 // queues behind whoever waits for the lock.
 func TestAReportDoesNotWaitForAPartition(t *testing.T) {
-	script := partitionScript(t)
+	script, _ := partitionScript(t)
 	c := pgtest.Cluster(t)
 	ctx := pgtest.Context(t)
 	maintainer, reader, watch := c.Owner(t, pg.StoreOperational), c.Owner(t, pg.StoreOperational), c.Owner(t, pg.StoreOperational)
