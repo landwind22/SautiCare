@@ -1,6 +1,6 @@
 # What is automatic, and when a person steps in
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Code:** `internal/incident/reasons.go`, `internal/dispatch/plan.go`, `internal/intake/sweeper.go`, `internal/intake/watchdog.go` · **ADRs:** [ADR-0019](../adr/ADR-0019-signed-triage-decision-table.md), [ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md), [ADR-0067](../adr/ADR-0067-one-code-and-one-number.md), [ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Code:** `internal/incident/reasons.go`, `internal/dispatch/plan.go`, `internal/intake/sweeper.go`, `internal/intake/watchdog.go` · **ADRs:** [ADR-0019](../adr/ADR-0019-signed-triage-decision-table.md), [ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md), [ADR-0067](../adr/ADR-0067-one-code-and-one-number.md), [ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)
 
 Sauti triages and dispatches without a person. A coordinator is rung when an automatic step fails, or when nobody has come. The times below are the values in `config/gated/`.
 
@@ -37,15 +37,26 @@ The coordinator line rings every 2 minutes until somebody presses 1. After 3 una
 
 With `mode: amended`, three more reasons apply: `no_responder_nearby`, `forwarded_to_facility` and `no_facility_acknowledged`.
 
+Three more are built and switched off ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)):
+
+| What happened | When | Reason code | Switch |
+|---|---|---|---|
+| A red report has a place. A red caller on the voice line is also put through | at once, while responders are alerted | `red_report` | `red_to_coordinator` |
+| A caller to the voice line never pressed a key. The caller is also put through | after the first question and two repeats | `silent_caller` | `silent_to_coordinator` |
+| Nobody at the 912 desk confirmed Sauti's first call | about 3 minutes after dispatch began, or at once if the desk has no usable number | `ems_desk_unconfirmed` | `ems_desk_notify` |
+
+The first two need a coordinator on duty day and night.
+
 The [runbook](../runbooks/no-eligible-responders.md) says what to do for each, and lists the codes that only a flag or an old record can give.
 
 A person also closes each finished case on the console. Nothing waits for that: a responder is free as soon as their part is recorded as done.
 
 ## Cases that reach nobody today
 
-Both are known, and both are decisions for the Medical Director or the PI.
+All three are known, and all are decisions for the Medical Director or the PI.
 
 - A caller who answers no danger sign, or does not know, and whose call drops before they give a ward ([finding V-07](../explanation/evaluation-audit-2026-11.md)).
+- A caller to the voice line who never presses a key, unless `silent_to_coordinator` is on. The call ends after two repeats.
 - A caller who reports a danger sign and then chooses "somewhere else" as the ward, unless `out_of_area_escalate_after_danger` is on.
 
 ## What would leave less for people to do

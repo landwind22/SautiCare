@@ -47,7 +47,7 @@ It prints each open incident with unacknowledged escalations (reference, severit
 | `forwarded_to_facility` | amended mode: 2.5 km reached with a role unaccepted; the nearest health centre is being called |
 | `no_facility_acknowledged` | every forwarding health centre was tried and none acknowledged |
 | `dispatch_suspended` | dispatch is suspended: see [suspension-and-resumption.md](suspension-and-resumption.md) |
-| `ems_desk_unconfirmed` | only with the `ems_desk_notify` flag on: nobody at the 912 dispatch centre confirmed Sauti's first call, or the ward's centre has no usable number. Telephone 912 yourself and read out the reference, the condition and the place. Sauti rings the centre twice more meanwhile |
+| `ems_desk_unconfirmed` | only with the `ems_desk_notify` flag on: nobody at the 912 dispatch centre confirmed Sauti's first call, or the ward's centre has no usable number. The coordinator telephones 912 and reads out the reference, the condition and the place (PENDING the Medical Director and 912; the flag stays off until that is agreed). Sauti rings the centre twice more meanwhile |
 | `silent_caller` | only with the `silent_to_coordinator` flag on: a caller to the voice line never pressed a key and was put through. The incident has no answers and nobody is alerted. If the call reached nobody, or only noise, press 1 |
 | `assigned_follow_up` | a responder accepted, but the incident is still open after the follow-up time: check with the responder whether help arrived |
 

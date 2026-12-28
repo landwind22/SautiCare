@@ -293,8 +293,31 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | What `ems-link` gives does not grow with time: only open incidents (500 at most), the newest answer of each kind, and 20 reports on units for each incident. The largest reply can be read | `internal/platform/emshttp/answers_test.go::TestTheLargestReplyCanBeRead`, `internal/emslink/threads_test.go::TestThreadsHoldOnlyIncidentsThatAreOpen`, `::TestOneIncidentCannotFillTheReply`, `::TestAThreadHasTheRequestThatStandsAndTheAnswersOf912` |
 | `console-api` reads what the running `ems-link` gives | `cmd/ems-link/serve_integration_test.go::TestServeSharesARealIncidentBothWays` |
 | The same roles as for an incident. Loopback only, and refused in production (T-044) | `internal/platform/consoleapi/consoleapi_test.go::TestWhoMaySee912sAnswers`; `internal/platform/emshttp/answers_test.go::TestAnswersAreReadOnlyFromThisComputer`; `cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction` |
-| A coordinator records that they telephoned 912 | none: it needs a decision about who telephones, and a new code |
+| A coordinator records that they telephoned 912 | none: it needs a new code |
 | The words are approved | none: [P-10](reference/open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) |
+
+### People and telephones, before messages are agreed (ADR-0073)
+
+All parts are built and off. Nobody at the Ministry or 912 has agreed to them, and the PI and the DPO have not yet decided ([P-13](reference/open-decisions.md#p-13-callers-who-are-put-through-to-a-coordinator), [D-7](reference/open-decisions.md#d-7-records-of-a-case-that-912-phones-in)).
+
+| Capability / invariant | Proof |
+|---|---|
+| Everything ships off, and nothing changes while it is off | `internal/config/config_test.go::TestPeopleAndTelephonesShipOff`; `tests/e2e/people_test.go::TestARedCallerHearsTheClosingMessageToday` |
+| A red caller is put through once the place is known, while responders are alerted. A caller who withholds their number gives one first, and a caller who is not red goes on as before | `tests/e2e/people_test.go::TestARedCallerIsPutThroughWhileRespondersAreAlerted`; `internal/intake/ivr_test.go::TestARedCallerIsPutThroughOnceThePlaceIsKnown`, `::TestARedCallerWithAWithheldNumberSaysOneFirst`, `::TestACallerWhoIsNotRedIsNotPutThrough`; `internal/platform/ivr/people_test.go::TestARedCallerGoesToACoordinator` |
+| A red report on USSD rings the coordinator once, and is never dispatched without that ring | `internal/intake/ivr_test.go::TestARedReportRingsTheCoordinatorOnce`, `::TestARedReportIsNotDispatchedWithoutItsRing` |
+| A red caller whom nobody answers comes back and hears the reference and the first-aid line, also after a restart | `internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage`, `::TestAReturningCallIsServedAlsoAfterAnAdoption`, `::TestARedCallerIsPutThroughWhateverAsteriskRefuses`; `internal/platform/ari/client_test.go::TestClientNamesItsCallsAndAsksForTheirReturn` |
+| A caller who never presses a key is put through | `tests/e2e/people_test.go::TestASilentCallerIsPutThroughToACoordinator`; `internal/platform/ivr/people_test.go::TestASilentCallerIsPutThrough` |
+| Sauti does not ring the coordinator line while a caller who was put through needs it, and rings it once they are gone | `internal/platform/ivr/people_test.go::TestTheLineIsLeftToACallerWhoIsPutThrough`, `::TestTheLineIsRungOnceTheCallerIsGone` |
+| A coordinator is rung after the first call that the 912 desk did not confirm, and not after one that it did | `internal/platform/ivr/emsdesk_test.go::TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall`, `::TestAConfirmedDeskCallRingsNoCoordinator`, `::TestAnIncidentThatEndsMeanwhileDoesNotStopTheRound` |
+| A case that 912 phones in is classified, located and dispatched like a caller's, and joins a case that is open | `internal/platform/wiring/cases_integration_test.go::TestACaseThat912PhonesIn`, `::TestACaseThat912PhonesInJoinsTheOpenOne`; `internal/intake/entry_test.go::TestACaseThat912PhonesInIsDispatchedLikeACallers`, `::TestACaseAlreadyOpenIsJoinedAndNotTakenOver`, `::TestEveryAnswerOnTheFormIsTaken`, `::TestAnEntryWhileDispatchIsSuspendedSaysSo` |
+| An incomplete form opens no case. A failed entry is completed by its repeat, and a repeat with other answers or another number is refused | `internal/intake/entry_test.go::TestAnIncompleteEntryOpensNoCase`, `::TestAnEntryThatFailedIsCompletedByItsRepeat`, `::TestAnEntryIsNotChangedByItsRepeat`; `web/console/src/components/cases.test.tsx` |
+| A red case that nobody finished entering rings the coordinator | `internal/intake/entry_test.go::TestARedCaseThatNobodyFinishedEnteringRingsTheCoordinator` |
+| Who entered a case is recorded before the case is answered, and only a coordinator or the medical director may enter one | `internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded`; `internal/platform/wiring/cases_integration_test.go::TestWhoMayRecordThat912PhonedACaseIn`; `internal/platform/consoleapi/cases_test.go::TestOnlyWhoRunsDispatchEntersACase`, `::TestTheConsoleEntersACaseThat912PhonesIn` |
+| The form is refused while it is off, and in production | `internal/platform/consoleapi/cases_test.go::TestCasesAreNotTakenWhileSwitchedOff`; `cmd/console-api/main_test.go::TestRunRefusesToEnterCasesInProduction` |
+| The form says why it was refused, works with a keyboard, and has no fault that axe finds | `internal/platform/consoleapi/cases_test.go::TestACaseThatCannotBeEnteredSaysWhy`; `web/console/tests/ui/console-ui.spec.ts`; no test with people yet ([P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices)) |
+| The reports do not count the time at which such a case was entered as the time of the call | `internal/reporting/report_test.go::TestACaseThat912PhonedInStartsNoIntervalAtItsEntry` |
+| Sauti's own calls leave lines for callers, a call that waits is not lost, and a coordinator's call never waits | `internal/platform/ivr/people_test.go::TestOutgoingLinesAreCounted`, `::TestCallsWaitForALineAndNoneIsLost`, `::TestACallThatNoLongerWaitsIsNotCountedAsWaiting`; `cmd/ivr-controller/main_test.go::TestOutgoingSetting`; `build/prometheus/sauti-rules.test.yml` |
+| The same on a real telephone line and Asterisk, and with a coordinator on duty | none: it needs P0 |
 
 ## One code and one number (ADR-0067)
 

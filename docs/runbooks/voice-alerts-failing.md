@@ -4,8 +4,8 @@
 |---|---|
 | Owner | technical operator on call |
 | Severity | SEV-1 when coordinator calls fail (escalations do not reach a person by voice); SEV-2 otherwise |
-| Alert / trigger | the page `SautiOutboundCallsDown`; `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
-| Last reviewed: | 2026-12-27 |
+| Alert / trigger | the page `SautiOutboundCallsDown`; the warning `SautiOutboundLinesFull`; `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -29,6 +29,8 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 - `/readyz` on the leader reports `outbound_events` failing while its `sauti-alerts` event stream is down. No outbound call is placed until it reconnects: an answer Sauti could not hear would waste a one-shot attempt. Every store and Asterisk operation of the call workers has its own deadline (3 s; 10 s to place a call), so a hung database costs one deadline, not the leadership term.
 - The voice line's own runbook covers Asterisk or ARI being down: [ivr-controller-down.md](ivr-controller-down.md).
 
+- `SautiOutboundLinesFull`: for 2 minutes, calls that Sauti wants to place have waited for a line (`sauti_ivr_outbound_lines_full`; log line `every line for outgoing calls is in use; calls wait`). `SAUTI_OUTBOUND_LINES` keeps the other lines free for callers ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). Alert, forwarding and 912 desk calls wait, and none is lost. Calls to a coordinator do not wait.
+
 ## Impact
 - Without alert calls, responders still get the SMS at 0 s and can use the USSD menu; the cascade moves on at 90 s.
 - Without forwarding calls, health centres still get the SMS. Coordinators call the centre and record its acknowledgement on the console (M5).
@@ -43,8 +45,9 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 ## Mitigation
 1. **Coordinator calls failing:** tell the coordinator lead by voice. Assign someone to watch the escalation list until calls are restored.
 2. Restart ivr-controller if no leader holds the lock, or after a trunk or ARI fix. A claimed attempt is never re-placed (no duplicate call); the next rung covers it. Coordinator calls retry on their own every 2 minutes. A restart also frees every coordinator line the old process held; check first that the coordinator line is not in a call (the Asterisk CLI `core show channels`), or a second call may ring it.
-3. Never reset attempts or `op.coordinator_calls` by hand.
-4. **Going back to a release from before ADR-0069 while the 912 desk is called** (`ems_desk_notify` is on): that release neither serves nor ends a desk call that is still open. Stop every ivr-controller, wait 90 seconds, and look with `core show channels concise` in the Asterisk CLI. The last field of a desk call begins with `ems-desk-`. End each one with `channel request hangup <first field>`, then start the older release.
+3. **Every line in use:** look at `core show channels concise` in the Asterisk CLI. Channels whose ID begins with `sauti-out-` or `ems-desk-` are Sauti's. If they belong to an emergency with many alerts, the calls end within a minute or two and the next ones follow; responders have the SMS already. If they do not end, treat it as calls that hang: step 2. Raise `SAUTI_OUTBOUND_LINES` only if the trunk has lines to spare, because callers then lose them.
+4. Never reset attempts or `op.coordinator_calls` by hand.
+5. **Going back to a release from before ADR-0069 while the 912 desk is called** (`ems_desk_notify` is on): that release neither serves nor ends a desk call that is still open. Stop every ivr-controller, wait 90 seconds, and look with `core show channels concise` in the Asterisk CLI. The last field of a desk call begins with `ems-desk-`. End each one with `channel request hangup <first field>`, then start the older release.
 
 ## Escalation
 Technical operator lead by voice within 15 minutes for coordinator calls, 30 minutes otherwise. The telephony provider for trunk faults.

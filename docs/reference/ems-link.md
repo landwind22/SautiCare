@@ -1,6 +1,6 @@
 # Link with 912: interface reference
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md), [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.3 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Decisions:** [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md), [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) · **Contract:** `api/ems/v1/openapi.yaml`, version 1.0-draft.3 · **Owner:** Sauti engineering · **Status:** draft, not agreed by the Ministry of Health or 912, not live
 
 This page says what each message carries, where Sauti gets it, and what it waits for. The contract file is the source for exact types and rules.
 
@@ -10,11 +10,30 @@ All three are built. All are off, and none is agreed.
 
 | Option | What happens | How it is switched on | What is missing before live use |
 |---|---|---|---|
-| **A.** The desk by telephone | Sauti rings the ward's 912 centre about each red incident. A person presses 1 | `ems_desk_notify: true`, and `SAUTI_ARI_DIAL` | the numbers of the centres, the script and its recordings, enough lines, and who acts when nobody answers |
+| **A.** The desk by telephone | Sauti rings the ward's 912 centre about each red incident. A person presses 1 | `ems_desk_notify: true`, and `SAUTI_ARI_DIAL` | the numbers of the centres, the script and its recordings, enough lines, and approval that Sauti's coordinator acts when nobody confirms |
 | **B.** Messages | 912 reads each step of a red incident and answers | `ems-link serve`, on a development system only. `ems_ambulance_request: true` lets responders ask for an ambulance | everything under [Before a live link](#before-a-live-link) |
 | **C.** The community layer | registered community users move to Sauti, and Sauti runs that layer | `sautictl responder import`, on a development system only | the list, each person's consent, a place to store that consent, and a date |
 
 Sauti's gazetteer has placeholder numbers in a range that reaches nobody. Option A therefore cannot ring a real centre yet.
+
+## People and telephones, until messages are agreed
+
+These parts need telephones and people, and no message between computers ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). All are built, off, and not agreed with 912.
+
+| Need | How | Switch |
+|---|---|---|
+| Sauti tells 912 about a red incident | Sauti rings the desk (Option A), at most three times. The person who answers presses 1 | `ems_desk_notify` |
+| Somebody acts when the desk does not confirm | after the first call that nobody confirmed, about 3 minutes after dispatch, Sauti rings its own coordinator, who telephones 912. The console shows it as well | part of `ems_desk_notify` |
+| 912 asks Sauti for a responder | 912 telephones a Sauti coordinator, who enters the case in the console's section "912". Sauti triages it and alerts responders as for any other report | `ems_phoned_cases` |
+| Both sides name the same case | the 10-digit reference that Sauti gives. The voice line and the desk call say it, a USSD caller sees it, and the console shows it to the coordinator in groups to read out | none |
+| A coordinator speaks to a red caller | the caller is put through as soon as the place is known | `red_to_coordinator` |
+
+Before you switch any of them on:
+
+1. The PI approves `red_to_coordinator` and `silent_to_coordinator` through the amendment gate, and a coordinator is on duty day and night.
+2. The DPO agrees to the records of `ems_phoned_cases`: a new channel value, a flag, and in the audit ledger who entered the case. 912's own case number is not kept.
+3. 912 agrees who answers Sauti's calls, which number it telephones to hand over a case, and that both sides use Sauti's reference.
+4. The operator sets `SAUTI_OUTBOUND_LINES` from the number of calls that the trunk carries at once, so that Sauti's own calls leave lines for callers.
 
 ## Try it
 
@@ -49,6 +68,8 @@ The console's section "912" shows two things ([ADR-0064](../adr/ADR-0064-coordin
 The console says since when it could not read the answers, since when 912 has been silent, and whether 912 has a request, may have it, or was not given it ([ADR-0065](../adr/ADR-0065-what-shows-that-912-has-a-request.md), [ADR-0066](../adr/ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md)). It never says "no answer" when it cannot tell, and it marks an answer to a request that was taken back "for an earlier request". Only incidents that are not over are shown, 500 at most and 20 reports on units for each, and the page says how many are left out. The answers are not stored: after a restart of `ems-link` the earlier ones are gone, and the page says so. A partner that only receives messages at its own address (`-to`) and never reads shows as silent in quiet times.
 
 A coordinator cannot record that they telephoned 912. The incident stays on the list until it ends.
+
+With `ems_phoned_cases` on, the section also has the form for a case that 912 phones in ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). An incident that came this way says so, and Sauti does not ring the desk about it.
 
 ## Messages
 

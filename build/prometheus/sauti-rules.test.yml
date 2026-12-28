@@ -1023,6 +1023,24 @@ tests:
               summary: A voice hand-over is not yet stored, so its incident is not ringing; restarting ivr-controller now would lose it.
               runbook: docs/runbooks/ivr-controller-down.md
 
+  - name: calls that wait for a line warn
+    input_series:
+      - series: 'sauti_ivr_outbound_lines_full{instance="a"}'
+        values: '0 1 1 0 0 0 1 1 1 1'
+      - series: 'sauti_ivr_outbound_lines_full{instance="b"}'
+        values: '0x9'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiOutboundLinesFull
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SautiOutboundLinesFull
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Alert calls to responders wait for a free line, because the lines that Sauti may use are all busy.
+              runbook: docs/runbooks/voice-alerts-failing.md
+
   - name: an unsupported Asterisk warns
     input_series:
       - series: 'sauti_ivr_asterisk_unsupported{instance="a"}'

@@ -29,6 +29,7 @@
 - A call with the header `Sauti-Unattended: 1` is answered but does not extend an idle session. The console sends it on reloads that nobody asked for.
 - `ListTasks` enforces the same per-section RBAC as the standalone `ListFollowUps`, `ListDSRs`, and `ListBreaches` RPCs (e.g., `readonly_observer` receives escalations, location callbacks, and expiring responders only; `pi` does not receive breaches).
 - `GetEMSLink` gives what 912 has answered, read live from `ems-link` and never stored ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)). A link that cannot be read is no error: `reachable` is false, and `read_at` tells the age of the answers below. Each `IncidentSummary` has `ems`: the recorded calls to the 912 desk and the responder's request.
+- `GetCaseForm` gives the questions of Tool 1 for a case that 912 phones in, and `EnterCase` takes the answers ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). Both are for coordinators and the medical director. While `ems_phoned_cases` is off, `enabled` is false and `EnterCase` is refused with `FailedPrecondition`. `request_id` names the case: the same request again gives the same case, and one with other answers or another number is refused. An answer that is missing or not on the form is refused with `InvalidArgument` before anything is stored. The number is sealed, is never returned, and is not logged.
 - `POST /auth/logout` returns `503` and retains the cookie when database revocation fails so the client can retry.
 - `SAUTI_DPOP_ENABLED=true` is restricted to proof-capable non-browser clients; `cmd/console-api` refuses combining it with `SAUTI_CONSOLE_WEB_DIR` until browser WebCrypto key enrolment ships.
 - `GetFinancingSummary` returns observed unit costs immediately, while RBF verified referral claim counts remain unavailable until M3 arrival-grade and audit-reference corroboration are wired (reported in `disclaimer` and surfaced in the console UI rather than as a verified zero).
@@ -41,6 +42,7 @@
 | Capability | coordinator | dpo | pi | medical_director | readonly_observer |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Board, stream, incident, what 912 has answered, tasks, responders, gazetteer, control log | yes | yes | yes | yes | yes |
+| Enter a case that 912 phones in (off by default) | yes | no | no | yes | no |
 | Reports, financing, DHIS2 CSV | yes | yes | yes | yes | no |
 | Reliability snapshot (`GET /api/v1/ops/snapshot`) | yes | yes | yes | yes | yes, without security counters |
 | `ListRevealLog` | yes | yes | yes | yes | no |

@@ -873,3 +873,33 @@ threats:
       - internal/emslink/threads_test.go::TestAnAnswerToTheRequestThatStandsIsNeverLost
       - cmd/console-api/main_test.go::TestRunRefusesTheDraftLinkWith912InProduction
       - "planned:P0 stored answers, or proof between console-api and ems-link of who answers"
+
+  - id: T-045
+    title: A false or careless case from the console sends responders to nobody, or a caller who is put through is lost or shown to a coordinator (ADR-0073)
+    stride: Spoofing
+    asset: responders' time, the coordinator line, and the number of a caller who is put through
+    hard_constraints: [3, 5, 8, 11, 12, 14]
+    mitigations:
+      - All flags ship off, and production refuses the form
+      - Only a coordinator or the medical director may enter a case, in a console session with the checks of every other change
+      - Who entered a case is in the incident's log before the coordinator gets the reference, and the outbox takes it to the audit ledger
+      - The signed rules classify the case; nobody at the form can choose or lower the severity
+      - The number is sealed at once and never returned, and neither it nor a place in words is logged
+      - A repeated request gives the same case, and one with other answers or another number is refused
+      - A case never takes over an open report by its number, because 912 may give a number that has reported already
+      - The coordinator's phone shows Sauti's number and the reference, never the caller's number
+      - A red caller whom nobody answers gets the reference and the first-aid line, and the escalation rings until a person takes it
+      - Without the flag, console-api never holds the login of op_intake
+    verified_by:
+      - internal/config/config_test.go::TestPeopleAndTelephonesShipOff
+      - cmd/console-api/main_test.go::TestRunRefusesToEnterCasesInProduction
+      - internal/platform/consoleapi/cases_test.go::TestCasesAreNotTakenWhileSwitchedOff
+      - internal/platform/consoleapi/cases_test.go::TestOnlyWhoRunsDispatchEntersACase
+      - internal/platform/consoleapi/cases_test.go::TestTheConsoleEntersACaseThat912PhonesIn
+      - internal/platform/wiring/cases_integration_test.go::TestWhoMayRecordThat912PhonedACaseIn
+      - internal/intake/entry_test.go::TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded
+      - internal/intake/entry_test.go::TestAnEntryIsNotChangedByItsRepeat
+      - internal/intake/entry_test.go::TestACaseAlreadyOpenIsJoinedAndNotTakenOver
+      - internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage
+      - internal/platform/ivr/people_test.go::TestARedCallerIsPutThroughWhateverAsteriskRefuses
+      - "planned:P0 a call through a real trunk, and a duty roster"

@@ -110,6 +110,7 @@ Three properties follow from this design:
 | Dispatch-only readiness | `internal/platform/health/health.go` |
 | Defence in depth for PII | `internal/pii/pii.go` masking types, `internal/platform/logging/redact.go`, typed audit columns |
 | Egress allowlist | `internal/platform/egress/egress.go` |
+| Lines kept free for callers: Sauti's alert, forwarding and desk calls wait while its share of the trunk is in use ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)) | `internal/platform/ivr/lines.go` |
 | One incident never holds up another on the draft 912 link | `internal/emslink/delivery.go` |
 | Verifiers | `sautictl verify-ledger`, `sautictl verify-projections` |
 
@@ -119,7 +120,7 @@ The laboratory path now covers Tool 1 on USSD and the voice line, signed triage,
 
 ## Link with 912 (draft, not live)
 
-Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident, and [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) builds three ways to work together. All ship off. [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) shows coordinators what 912 has answered. Neither the Ministry of Health nor 912 has agreed to it.
+Sauti covers the report, the triage and the community responder. 912 covers ambulances. [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) proposes how the two exchange an incident, and [ADR-0063](../adr/ADR-0063-three-ways-to-work-with-912.md) builds three ways to work together. All ship off. [ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md) shows coordinators what 912 has answered. [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) makes a coordinator the link for the time before any message is agreed: they speak to red callers, are rung when the 912 desk does not confirm, and enter cases that 912 phones in. Neither the Ministry of Health nor 912 has agreed to it.
 
 The link sits beside the core and changes nothing in it. Every change to an incident is already an event with a time from the database, so the messages are derived from the event log and need no table of their own. Dispatch never waits for the link.
 
@@ -151,7 +152,8 @@ sequenceDiagram
 | Feed | `internal/platform/emsfeed` | reads the event log and fills the messages |
 | Process | `cmd/ems-link` | `demo`, `sandbox`, `desk` and `serve`, on this computer only |
 | Console | `GetEMSLink` in `internal/platform/consoleapi`, `web/console/src/components/EmsView.tsx` | shows 912's answers and unconfirmed calls, and what it cannot know |
-| Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, off by default |
+| Option A | `internal/platform/ivr/emsdesk.go`, in `ivr-controller` | rings the ward's 912 centre, then a coordinator if nobody confirms the first call. Off by default |
+| Cases that 912 phones in | `internal/intake/entry.go`, `internal/platform/consoleapi/cases.go`, `web/console/src/components/PhonedCases.tsx` | takes a coordinator's answers through the same intake as a caller's. Off by default |
 | Option C | `internal/responder/community.go`, in `sautictl` | moves community users with their consent |
 
 What Sauti records about the link are codes of the existing `incident.flagged` event, so no table was added. One part is missing on purpose. What 912 sends is kept in memory, because it is a new kind of record that the DPO must approve. The [interface reference](../reference/ems-link.md) lists what must be agreed and built before a live link, and [traceability](../traceability.md#draft-link-with-912-adr-0062) maps each rule to its test.
