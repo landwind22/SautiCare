@@ -178,6 +178,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 		INSERT INTO op.bridge_calls (id, incident_id, initiated_by, ended_at, result) SELECT uuidv7(), incident_id, 'transporter', now(), 'failed' FROM op.coordinator_calls`)
 	do("a hand in the ward and a bridge call", err)
 	_, err = owner.Exec(ctx, `UPDATE op.coordinator_calls SET calls = calls;
+		UPDATE op.coordinator_calls SET acknowledged_at = NULL;
 		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
 		UPDATE op.coordinator_calls SET last_call_at = NULL;
 		UPDATE op.coordinator_calls SET calls = 7`)
@@ -215,10 +216,11 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`responder.changed {"by": "op_owner", "now": {}, "changed": ["ward"]}`,
 		`bridge.call_started {"by": "op_owner", "party": "transporter"} about an incident`,
 		`bridge.call_ended {"by": "op_owner", "party": "transporter", "result": "failed"} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": *} about an incident`,
 		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
-		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": true} about an incident`,
-		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
-		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
+		`coordinator.changed {"by": "op_owner", "seq": *, "acked": 0} about an incident`,
 		`bridge.call_started {"by": "op_ivr", "party": "caller"} about an incident`,
 	}
 	for i := range max(len(got), len(want)) {

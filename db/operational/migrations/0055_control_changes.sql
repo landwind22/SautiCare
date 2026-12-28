@@ -130,14 +130,15 @@ CREATE TRIGGER log_end AFTER UPDATE ON op.bridge_calls
 --    escalations (up to "seq"), and each acknowledgement. The row keeps only the
 --    latest escalation that was acknowledged. So "again" says that this went no
 --    further than the acknowledgement before it: that escalation once more, or an
---    earlier one. It is not known here whether the phone rang.
+--    earlier one. It is not known here whether the phone rang. Only a new time is
+--    a ring or an acknowledgement, because Sauti's functions always set it.
 CREATE FUNCTION op.log_coordinator_call() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
 AS $$
 DECLARE -- OLD is null on an insert
     v_rung  boolean := NEW.last_call_at IS NOT NULL AND NEW.last_call_at IS DISTINCT FROM OLD.last_call_at;
-    v_acked boolean := (NEW.acked_seq, NEW.acknowledged_at) IS DISTINCT FROM (coalesce(OLD.acked_seq, 0), OLD.acknowledged_at);
+    v_acked boolean := NEW.acknowledged_at IS NOT NULL AND NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at;
 BEGIN
     IF v_rung THEN
         PERFORM op.log_change('coordinator.call_started', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
@@ -146,8 +147,8 @@ BEGIN
         PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq,
             'again', NEW.acked_seq <= coalesce(OLD.acked_seq, 0)));
     END IF;
-    IF NOT v_rung AND NOT v_acked THEN -- no function of Sauti does this: somebody at a terminal
-        PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
+    IF NOT v_acked AND (NOT v_rung OR NEW.acked_seq <> coalesce(OLD.acked_seq, 0)) THEN -- no function of Sauti does this: somebody at a terminal
+        PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls, 'acked', NEW.acked_seq));
     END IF;
     RETURN NULL;
 END
