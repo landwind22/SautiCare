@@ -47,7 +47,7 @@ func (e *EntryError) Error() string {
 	return "the answer to " + e.Field + " is missing or not on the form"
 }
 
-// ErrEnteredDifferently reports a request ID whose case has other answers.
+// ErrEnteredDifferently reports a request ID whose case was opened by another form.
 var ErrEnteredDifferently = errors.New("this case has already been entered with other answers")
 
 // EntryForm is what a coordinator asks 912, in English and in the words of the

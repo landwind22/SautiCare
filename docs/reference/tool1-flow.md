@@ -34,7 +34,7 @@ The eight screens of Data Collection Tool 1 (Build Prompt §10.1). The wording, 
 
 **Never "help is coming" without T2.** If Tool 1 is finished but T2 could not be recorded, the request fails instead (`intake.ErrNotDispatched`): the caller gets the error screen with the free voice line, and a redial records T2 first.
 
-**Idempotency keys.** What the caller said is keyed by session: `ussd:<provider>:<session>:s<screen>[:<step>]` (or `ivr:<call>:…`), so a retried or duplicated callback writes nothing twice. What the answers imply is keyed by incident (`intake:<incident>:classify`, `:dispatch_ready`, …; [events.md](events.md)), so every session and channel converges on one event.
+**Idempotency keys.** What the caller said is keyed by session: `ussd:<provider>:<session>:s<screen>[:<step>]` (or `ivr:<call>:…`), so a retried or duplicated callback writes nothing twice. A case that 912 phones in has `console:<request>:s<screen>[:<step>]`, and its first event `console:<request>:start:<hash>`, with a keyed hash of the whole form: another form with the same request ID is refused. What the answers imply is keyed by incident (`intake:<incident>:classify`, `:dispatch_ready`, …; [events.md](events.md)), so every session and channel converges on one event.
 
 **Resume** applies when the caller redials from the same number within `resume_window` (10 min) of the last thing they did, on either channel, while the incident is open and unfinished (`last_screen < 8` or no T2 yet, not closed or merged). The redial records any missing classification or T2 (catch-up), then continues at the first unanswered screen through a new session row and a `session.resumed` event; reference and T1 are unchanged. A withheld number never resumes.
 

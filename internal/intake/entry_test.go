@@ -2,12 +2,14 @@ package intake
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
@@ -216,6 +218,42 @@ func TestTwoEntriesOfOneRequestAtOnce(t *testing.T) {
 		t.Errorf("the place that was matched is lost: %s, flags %v", p.LocationQuality, p.Flags)
 	}
 
+}
+
+// The key of the hash changes between an entry and its repeat. The repeat still finds
+// its case, and another form is still refused.
+func TestAnEntryIsRecognisedAfterAKeyRotation(t *testing.T) {
+	r := newRig(t, nil, nil)
+	e := entry(t)
+	got, err := r.svc.Enter(t.Context(), e, (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.svc.d.Keys = rotatedKeys{}
+	if again, err := r.svc.Enter(t.Context(), e, (&recorder{inc: r.inc}).record); err != nil || again.IncidentID != got.IncidentID {
+		t.Errorf("the repeat: %+v, %v", again, err)
+	}
+	e.AgeBand = "age_60_plus"
+	if again, err := r.svc.Enter(t.Context(), e, (&recorder{inc: r.inc}).record); !errors.Is(err, ErrEnteredDifferently) {
+		t.Errorf("another form: %+v, %v", again, err)
+	}
+}
+
+// rotatedKeys are fakeKeys one period later: they are the previous ones now.
+type rotatedKeys struct{ fakeKeys }
+
+func (rotatedKeys) StepMAC(_ context.Context, msg []byte) (crypto.MAC, error) {
+	sum := sha256.Sum256(append([]byte("next-key|"), msg...))
+	return crypto.MAC{KeyID: "k2", Sum: sum[:]}, nil
+}
+
+func (k rotatedKeys) StepLookupMACs(ctx context.Context, msg []byte) ([]crypto.MAC, error) {
+	now, err := k.StepMAC(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	before, err := k.fakeKeys.StepMAC(ctx, msg)
+	return []crypto.MAC{now, before}, err
 }
 
 // Two entries with one ID and something else on the form. The other one comes just
