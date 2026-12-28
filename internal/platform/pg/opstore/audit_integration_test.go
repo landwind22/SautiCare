@@ -311,11 +311,15 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 		})
 	}
 	const broken = "UPDATE op.outbox SET payload = $2 WHERE id = $1"
+	poison := func(sql string, args ...any) { // in one transaction with the record, as a faulty producer
+		t.Helper()
+		rewrite("WITH r AS (UPDATE op.incident_events SET seq = seq WHERE id = '"+o.EventID.String()+"') "+sql, args...)
+	}
 	for name, payload := range map[string]string{
 		"a row without its hash":      `{"event_id":"` + o.EventID.String() + `"}`,
 		"the hash of another entry's": others,
 	} {
-		rewrite(broken, row, payload)
+		poison(broken, row, payload)
 		if err := correct(row); pgCode(err) != "P0001" {
 			t.Errorf("%s: %v, want a refusal", name, err)
 		}
@@ -326,18 +330,23 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	}
 	// A faulty producer gave the row the hash of another record that has no entry.
 	rewrite(broken, row, `{}`)
-	rewrite("UPDATE op.outbox SET payload = (SELECT jsonb_build_object('payload_sha256', op.payload_sum(payload_salt, payload)) FROM op.incident_events WHERE idem_key = 'by-hand') WHERE id = $1", row)
+	poison("UPDATE op.outbox SET payload = (SELECT jsonb_build_object('payload_sha256', op.payload_sum(payload_salt, payload)) FROM op.incident_events WHERE idem_key = 'by-hand') WHERE id = $1", row)
 	if err := correct(row); pgCode(err) != "P0001" {
 		t.Errorf("the hash of another record without an entry: %v, want a refusal", err)
 	}
 	upper := strings.ToUpper(o.EventID.String()) // the relay accepts it so
 	rewrite(broken, second, strings.ReplaceAll(good, o.EventID.String(), upper))
-	rewrite(broken, row, `{"payload_sha256":"`+sum+`"}`)
+	poison(broken, row, `{"payload_sha256":"`+sum+`"}`)
 	if err := correct(row); pgCode(err) != "P0001" {
 		t.Errorf("a record that another entry names as %s: %v, want a refusal", upper, err)
 	}
 	rewrite(broken, second, others)
-	rewrite(broken, row, `{"payload_sha256":"`+sum+`","event_id":"`+other.EventID.String()+`","occurred_at":"never","more":"x"}`)
+	theirs := `{"payload_sha256":"` + sum + `","event_id":"` + other.EventID.String() + `","occurred_at":"never","more":"x"}`
+	rewrite(broken, row, theirs)
+	if err := correct(row); pgCode(err) != "P0001" {
+		t.Errorf("a row that was changed after its record: %v, want a refusal", err)
+	}
+	poison(broken, row, theirs)
 	if err := correct(uuid.NewV7().String()); err != nil {
 		t.Errorf("a database without the row, which the migration meets too: %v", err)
 	}
@@ -354,8 +363,8 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	if err := correct(row); err != nil {
 		t.Fatalf("the script: %v", err)
 	}
-	if err := correct(row); err != nil {
-		t.Errorf("the script again, before the relay has the row: %v", err)
+	if err := correct(row); pgCode(err) != "P0001" {
+		t.Errorf("the script again, before the relay has the row: %v, want a refusal", err)
 	}
 	var now string
 	if err := owner.QueryRow(ctx, "SELECT payload::text FROM op.outbox WHERE id = $1", row).Scan(&now); err != nil || now != good {
@@ -366,13 +375,14 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	}
 	// A good row, but its ID is of two hours ago.
 	var odd string
-	rewrite("UPDATE op.outbox SET id = uuidv7(interval '-2 hours') WHERE id = $1", second)
+	poison("UPDATE op.outbox SET id = uuidv7(interval '-2 hours') WHERE id = $1", row)
 	if err := owner.QueryRow(ctx, "SELECT min(id::text) FROM op.outbox").Scan(&odd); err != nil {
 		t.Fatal(err)
 	}
 	if err := correct(odd); pgCode(err) != "P0001" {
 		t.Errorf("a row whose ID is of another time: %v, want a refusal", err)
 	}
+	poison("UPDATE op.outbox SET id = $2 WHERE id = $1", odd, row)
 	batch, err := storeAs(t, c, "op_relay").Claim(ctx, audit.TopicAudit, 10)
 	if err != nil {
 		t.Fatal(err)
