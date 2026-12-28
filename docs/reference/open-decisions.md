@@ -2,7 +2,7 @@
 
 **Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
 
-These decisions need a person, not code. The numbers continue the lists of the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners): P for the Principal Investigator (PI), D for the Data Protection Officer (DPO), and O for the owner or operator. The audit and [issue 16](https://github.com/mpairwe7/SautiCare/issues/16) hold the earlier ones.
+These decisions need a person, not code. The numbers continue the lists of the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners): P for the Principal Investigator (PI), D for the Data Protection Officer (DPO), and O for the owner or operator. The audit and [issue 9](https://github.com/landwind22/SautiCare/issues/9) hold the earlier ones.
 
 | ID | Question | Proposed decider | Status | Needed before |
 |---|---|---|---|---|
@@ -16,7 +16,7 @@ These decisions need a person, not code. The numbers continue the lists of the [
 
 ## How to record an answer
 
-1. The decider writes the answer, with its date, on [issue 39](https://github.com/mpairwe7/SautiCare/issues/39). Name the role, not the person.
+1. The decider writes the answer, with its date, on [issue 10](https://github.com/landwind22/SautiCare/issues/10). Name the role, not the person.
 2. A pull request changes the status here to **Decided**, adds the date, and links the answer.
 3. The same pull request makes the change that the answer asks for, and updates ADR-0061 if the design changes.
 
@@ -82,7 +82,7 @@ For another idle time, the limits are the idle time plus 7 minutes after the los
 
 **Recommendation.** Use the guide [Test the console with coordinators and assistive technology](../how-to/test-the-console-with-people.md). Include coordinators from every shift, and at least one person who uses a screen reader every day. Fix every failure in a task that stops, closes or splits something before live use.
 
-**What would settle it.** The completed result tables, as comments on [issue 39](https://github.com/mpairwe7/SautiCare/issues/39).
+**What would settle it.** The completed result tables, as comments on [issue 10](https://github.com/landwind22/SautiCare/issues/10).
 
 ## P-12: Dispatch by hand when the operational store is down
 

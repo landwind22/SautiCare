@@ -64,6 +64,26 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 Migration 0056 reached `main` before 0055. The migrator accepts both orders, and `internal/platform/pg/schemas_integration_test.go::TestTheControlLogAfterMainsHistory` compares the two on empty stores: functions, triggers, constraints, indexes, columns, and privileges.
 
+## The repository moved on 28 December 2026
+
+The project now lives at [landwind22/SautiCare](https://github.com/landwind22/SautiCare). Before that it was at [mpairwe7/SautiCare](https://github.com/mpairwe7/SautiCare). The commits are the same in both, up to the merge of PR 64 (`1795341`).
+
+- **The numbers of pull requests and issues start again at 1.** A number without a link, in a page, a decision record or a commit up to PR 67, belongs to the first repository. Link every number of the new one.
+- **Pull requests and reviews did not move.** They stay in the first repository.
+- **The four open issues were copied, with their comments, and have new numbers.** Each one links to its original. Use the new ones: an answer in the first repository is easy to miss.
+
+  | Issue | First repository | Now |
+  |---|---|---|
+  | The audit drill and its accepted risks | [16](https://github.com/mpairwe7/SautiCare/issues/16) | [9](https://github.com/landwind22/SautiCare/issues/9) |
+  | Five decisions about the console | [39](https://github.com/mpairwe7/SautiCare/issues/39) | [10](https://github.com/landwind22/SautiCare/issues/10) |
+  | The warning about many reports from one number | [52](https://github.com/mpairwe7/SautiCare/issues/52) | [11](https://github.com/landwind22/SautiCare/issues/11) |
+  | The closing message that can play twice | [66](https://github.com/mpairwe7/SautiCare/issues/66) | [13](https://github.com/landwind22/SautiCare/issues/13) |
+
+- **`main` has the same protection rules.** They were copied on the day of the move.
+- **The first merge did not use the [merge gate](../how-to/merge-a-pull-request.md), by the owner's decision for that one time.** It was [pull request 1 of the new repository](https://github.com/landwind22/SautiCare/pull/1), which has the same commit as [PR 67](https://github.com/mpairwe7/SautiCare/pull/67). The push that put the project on `main` replaced a starter commit. The amendment gate then had no common commit to compare with, so CI on `main` could not pass, and the merge gate refused. All 11 checks had passed on the pull request, and CI passed on the merge commit (`8761122`).
+- **`mpairwe7` is still the code owner of every path.** That account can write to the new repository, so GitHub asks it to look at each change. Its review is not enforced, by the owner's decision O-1 in the [evaluation audit](../explanation/evaluation-audit-2026-11.md), so a merge does not wait for it.
+- **CodeRabbit had not reviewed anything there on the day of the move.** The merge gate merges without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)).
+
 ## Built and switched off
 
 Each switch is in `config/gated/`, and the committed value keeps it off. The [configuration reference](configuration.md) says what each one does.
@@ -83,10 +103,10 @@ Each switch is in `config/gated/`, and the committed value keeps it off. The [co
 - Decisions that need a person are in [open decisions](open-decisions.md) and in the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners).
 - What production still lacks is in the [record of PR 31 and PR 32](post-merge-pr31-pr32.md#remaining-production-gates). Nothing in this repository closes those gates.
 - Nothing deletes old records yet. The retention agent of milestone M6 must keep `op.control_changes` for longer than the rest of its store ([stores](stores.md#retention)).
-- Two gates before go-live have an issue each: [the audit drill and its accepted risks](https://github.com/mpairwe7/SautiCare/issues/16), and [five decisions about the console](https://github.com/mpairwe7/SautiCare/issues/39).
+- Two gates before go-live have an issue each: [the audit drill and its accepted risks](https://github.com/landwind22/SautiCare/issues/9), and [five decisions about the console](https://github.com/landwind22/SautiCare/issues/10).
 - **The console lacks five things that the runbooks need.** It cannot add a location to a case, so a caller who is called back must dial again before dispatch starts. It cannot record that a health centre acknowledged by phone. It does not show a responder's number. For a caller, it shows the newest number that the case was reported from, and not the call-back number that they gave on screen 8. It has no search over all cases: the board loads 200 at most, and a case beyond them opens only from another list that shows it, such as the location callbacks, which also stop at 200.
 - Two [findings of the edge cases](edge-case-verification.md#findings) are open: a call that is dropped before the ward may ring nobody (G-1), and a data request can go on without the identity check (G-2).
-- Two known faults are not fixed. With `red_to_coordinator` on, [a red caller whom nobody answers can hear the closing message twice](https://github.com/mpairwe7/SautiCare/issues/66). After a change of the lookup key, [the warning about many reports from one number counts too few](https://github.com/mpairwe7/SautiCare/issues/52).
+- Two known faults are not fixed. With `red_to_coordinator` on, [a red caller whom nobody answers can hear the closing message twice](https://github.com/landwind22/SautiCare/issues/13). After a change of the lookup key, [the warning about many reports from one number counts too few](https://github.com/landwind22/SautiCare/issues/11).
 
 ## How to keep this page true
 
