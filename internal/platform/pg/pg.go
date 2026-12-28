@@ -108,10 +108,13 @@ func Connect(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool
 	return connect(ctx, dsn, appName, maxConns, 5*time.Second)
 }
 
-// ConnectAudit is Connect for a check at night that reads a whole store in one
-// statement (sautictl verify-coverage). Such a check has to end on a large store too.
-func ConnectAudit(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
-	return connect(ctx, dsn, "sautictl", 2, 30*time.Minute)
+// WholeStore is the limit of a statement that reads a whole store: a check at night
+// has to end on a large store too (sautictl verify-coverage).
+const WholeStore = 30 * time.Minute
+
+// ConnectWholeStore is Connect with that limit.
+func ConnectWholeStore(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool.Pool, error) {
+	return connect(ctx, dsn, appName, maxConns, WholeStore)
 }
 
 func connect(ctx context.Context, dsn, appName string, maxConns int32, statement time.Duration) (*pgxpool.Pool, error) {

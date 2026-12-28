@@ -36,8 +36,14 @@ type Store struct {
 // New returns a Store over pool. Every call it makes has its own deadline —
 // the wait for a connection plus one statement (opTimeout) — even when the
 // caller's context has none (CodeRabbit PR #3).
-func New(pool *pgxpool.Pool) *Store {
-	db := pg.Bounded(pool, opTimeout)
+func New(pool *pgxpool.Pool) *Store { return bounded(pool, opTimeout) }
+
+// NewWholeStore is New for a check that reads the whole store in one statement
+// (pg.ConnectWholeStore).
+func NewWholeStore(pool *pgxpool.Pool) *Store { return bounded(pool, pg.WholeStore) }
+
+func bounded(pool *pgxpool.Pool, limit time.Duration) *Store {
+	db := pg.Bounded(pool, limit)
 	return &Store{pool: db, q: opdb.New(db)}
 }
 

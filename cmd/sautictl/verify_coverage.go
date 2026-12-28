@@ -37,17 +37,17 @@ func cmdVerifyCoverage(ctx context.Context, args []string, out io.Writer) error 
 	if *olderThan < 0 {
 		return errors.New("--older-than must not be negative")
 	}
-	op, err := pg.ConnectAudit(ctx, *dsn)
+	op, err := pg.ConnectWholeStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
 	defer op.Close()
-	ledger, err := pg.ConnectAudit(ctx, *auditDSN)
+	ledger, err := pg.Connect(ctx, *auditDSN, "sautictl", 2) // read in pages
 	if err != nil {
 		return err
 	}
 	defer ledger.Close()
-	records := opstore.New(op)
+	records := opstore.NewWholeStore(op)
 	_, now, err := records.AuditSpan(ctx)
 	if err != nil {
 		return err
