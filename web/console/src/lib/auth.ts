@@ -60,6 +60,10 @@ export function canControlDispatch(role: ConsoleRole | undefined): boolean {
   return role === "coordinator" || role === "medical_director";
 }
 
+export function canEnterCases(role: ConsoleRole | undefined): boolean {
+  return role === "coordinator" || role === "medical_director";
+}
+
 export function canManageFollowUps(role: ConsoleRole | undefined): boolean {
   return role === "coordinator" || role === "pi" || role === "medical_director";
 }

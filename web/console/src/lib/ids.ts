@@ -14,6 +14,11 @@ export function shortId(id: string): string {
   return id.slice(-8);
 }
 
+/** A reference in groups, as a caller hears it: "483 920 1756". */
+export function spokenReference(reference: string): string {
+  return reference.replace(/^(\d{3})(\d{3})(\d{4})$/, "$1 $2 $3");
+}
+
 function normalize(reference: string): string {
   return reference.replace(/[\s-]/g, "").toLowerCase();
 }

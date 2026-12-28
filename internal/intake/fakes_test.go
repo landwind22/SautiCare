@@ -151,6 +151,12 @@ func (m *memIncidents) Projection(_ context.Context, id uuid.UUID) (incident.Pro
 	return incident.Fold(m.events[id])
 }
 
+func (m *memIncidents) EnteredWithPhone(_ context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(macs, func(mac crypto.MAC) bool { return string(mac.Sum) == m.phones[id] }), nil
+}
+
 // FindResumable uses the fake clock: activity within window of m.now.
 func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, window time.Duration) (uuid.UUID, bool, error) {
 	m.mu.Lock()

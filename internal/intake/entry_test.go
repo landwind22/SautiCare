@@ -170,9 +170,16 @@ func TestAnEntryIsNotChangedByItsRepeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Danger, e.SpecificDanger = "no", "no"
-	if _, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record); !errors.Is(err, ErrEnteredDifferently) {
-		t.Fatalf("err = %v", err)
+	for what, change := range map[string]func(*Entry){
+		"answers":             func(e *Entry) { e.Danger, e.SpecificDanger = "no", "no" },
+		"number to call back": func(e *Entry) { e.Phone = phone(t, "0772999888") },
+	} {
+		other := e
+		change(&other)
+		rec := &recorder{inc: r.inc}
+		if _, err := r.svc.Enter(context.Background(), other, rec.record); !errors.Is(err, ErrEnteredDifferently) || len(rec.at) != 0 {
+			t.Errorf("another %s: %v, recorded %d times", what, err, len(rec.at))
+		}
 	}
 	if p, _ := r.inc.Projection(context.Background(), got.IncidentID); p.Danger != "yes" || p.Severity != incident.SevRed {
 		t.Errorf("the case is now %+v", p)
@@ -213,6 +220,40 @@ func TestAnEntryThatFailedIsCompletedByItsRepeat(t *testing.T) {
 	}
 	if failed < 20 {
 		t.Errorf("only %d writes failed: the sweep does not reach every write", failed)
+	}
+}
+
+// A coordinator knows of a red case only if they finished its entry. One that its
+// caller or the sweeper finishes rings the coordinator line, as any other does.
+func TestARedCaseThatNobodyFinishedEnteringRingsTheCoordinator(t *testing.T) {
+	for name, finish := range map[string]func(*rig, uuid.UUID){
+		"the sweeper": func(r *rig, id uuid.UUID) {
+			if ok, err := r.svc.CatchUp(context.Background(), id); err != nil || !ok {
+				t.Errorf("sweeper: %v, %v", ok, err)
+			}
+		},
+		"the caller": func(r *rig, id uuid.UUID) {
+			c := r.dial(t, "S1", "0772123456")
+			c.send("")
+			if c.incidentID() != id {
+				t.Error("the caller's report is another one: this test needs a case that is resumed")
+			}
+		},
+	} {
+		mem := newMemIncidents()
+		r := redRigWith(t, &faultyIncidents{memIncidents: mem, failType: incident.EvDispatchReady}, mem, 7, true)
+		_, err := r.svc.Enter(context.Background(), entry(t), (&recorder{inc: mem}).record)
+		if err == nil {
+			t.Fatal("the entry did not fail")
+		}
+		id := r.inc.allEvents()[0].IncidentID
+		if p, _ := r.inc.Projection(context.Background(), id); p.T[2] != nil || p.Severity != incident.SevRed || p.Escalated {
+			t.Fatalf("after the failure: %+v", p)
+		}
+		finish(r, id)
+		if p, _ := r.inc.Projection(context.Background(), id); p.T[2] == nil || !p.Escalated {
+			t.Errorf("%s finished it: T2 %v, escalated %v", name, p.T[2], p.Escalated)
+		}
 	}
 }
 

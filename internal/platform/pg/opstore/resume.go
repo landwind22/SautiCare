@@ -131,6 +131,16 @@ func (s *Store) IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, 
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
+// EnteredWithPhone implements intake.Reader.
+func (s *Store) EnteredWithPhone(ctx context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error) {
+	sums := make([][]byte, len(macs))
+	for i, m := range macs {
+		sums[i] = m.Sum
+	}
+	same, err := s.q.EnteredWithPhone(ctx, opdb.EnteredWithPhoneParams{IncidentID: pgID(id), Macs: sums})
+	return same, mapErr(err)
+}
+
 // SessionCount is how many sessions, on either channel, have worked on the
 // incident.
 func (s *Store) SessionCount(ctx context.Context, id uuid.UUID) (int, error) {

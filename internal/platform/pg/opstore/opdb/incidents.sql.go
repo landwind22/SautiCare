@@ -240,6 +240,25 @@ func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) 
 	return created, err
 }
 
+const enteredWithPhone = `-- name: EnteredWithPhone :one
+SELECT EXISTS (SELECT 1 FROM op.sessions s
+                WHERE s.incident_id = $1::uuid AND s.channel = 'console'
+                  AND s.phone_mac = ANY ($2::bytea[]))
+`
+
+type EnteredWithPhoneParams struct {
+	IncidentID pgtype.UUID
+	Macs       [][]byte
+}
+
+// Whether the case was entered on the console with this number (ADR-0073).
+func (q *Queries) EnteredWithPhone(ctx context.Context, arg EnteredWithPhoneParams) (bool, error) {
+	row := q.db.QueryRow(ctx, enteredWithPhone, arg.IncidentID, arg.Macs)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const escalationAcknowledged = `-- name: EscalationAcknowledged :many
 SELECT (c.acked_seq >= $1::bigint)::boolean AS acknowledged
   FROM op.coordinator_calls c WHERE c.incident_id = $2::uuid

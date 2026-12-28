@@ -90,6 +90,12 @@ WHERE s.phone_mac = ANY (sqlc.arg(macs)::bytea[])
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
   AND i.updated_at >= clock_timestamp() - sqlc.arg(window_seconds)::int * interval '1 second';
 
+-- name: EnteredWithPhone :one
+-- Whether the case was entered on the console with this number (ADR-0073).
+SELECT EXISTS (SELECT 1 FROM op.sessions s
+                WHERE s.incident_id = sqlc.arg(incident_id)::uuid AND s.channel = 'console'
+                  AND s.phone_mac = ANY (sqlc.arg(macs)::bytea[]));
+
 -- name: LastHeard :many
 -- Those of these incidents in which their caller did something within the window,
 -- the latest first. What Sauti records (an escalation) is no news from the

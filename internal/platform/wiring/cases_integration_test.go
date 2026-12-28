@@ -57,6 +57,14 @@ func TestACaseThat912PhonesIn(t *testing.T) {
 	})
 
 	// The event log and the outbox to the ledger both name the member of staff, once.
+	// With another number to call back it is another case, and is not taken for this one.
+	changed := e
+	if changed.Phone, err = pii.ParsePhone("0772999888"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := in.Service.Enter(r.ctx, changed, record); !errors.Is(err, intake.ErrEnteredDifferently) {
+		t.Errorf("the same request with another number: %+v, %v", again, err)
+	}
 	owner := r.c.Owner(t, pg.StoreOperational)
 	var events, audited int
 	if err := owner.QueryRow(r.ctx, `SELECT

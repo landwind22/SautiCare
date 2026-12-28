@@ -218,6 +218,24 @@ func TestBuildReportKPIsDisclosureControlAndDHIS2(t *testing.T) {
 	}
 }
 
+// ADR-0073: T1 of a case that 912 phoned in is when it was entered, so it says
+// nothing about how long a person waited from their call.
+func TestACaseThat912PhonedInStartsNoIntervalAtItsEntry(t *testing.T) {
+	fy, _ := ParseFY("FY2026/27")
+	t1 := time.Date(2026, 10, 15, 10, 0, 0, 0, time.UTC)
+	at := func(sec int) *time.Time { v := t1.Add(time.Duration(sec) * time.Second); return &v }
+	called := IncidentRecord{State: incident.StateClosed, Severity: incident.SevRed, Category: "trauma", T1: t1, T2: at(90), T5: at(600), T7: at(1800)}
+	phoned := called
+	phoned.T2, phoned.Flags = at(1), []string{incident.FlagPhonedIn}
+	rep, err := Build([]IncidentRecord{called, phoned}, nil, location.File{Version: "g1"}, Options{FY: fy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := rep.Intervals; i.CallToDispatch.Count != 1 || i.CallToDispatch.MedianSeconds != 90 || i.CallToFacility.Count != 1 || i.DispatchToScene.Count != 2 {
+		t.Errorf("intervals = %+v", i)
+	}
+}
+
 func TestUnavailableOutcomesOmittedFromMPDSRAndDHIS2(t *testing.T) {
 	fy, _ := ParseFY("FY2026/27")
 	base := time.Date(2026, 10, 15, 10, 0, 0, 0, time.UTC)

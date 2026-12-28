@@ -6,10 +6,13 @@ import { Badge } from "../ui/Badge";
 import { Elapsed } from "../ui/Elapsed";
 import { Notice } from "../ui/Notice";
 
-const DESK_BADGES: Partial<Record<DeskState, { tone: "red" | "yellow"; text: string }>> = {
+const DESK_BADGES: Partial<
+  Record<DeskState, { tone: "red" | "yellow" | "neutral"; text: string }>
+> = {
   unanswered: { tone: "red", text: "912 did not confirm" },
   no_number: { tone: "red", text: "912 was not rung" },
   waiting: { tone: "yellow", text: "912 has not confirmed yet" },
+  from_912: { tone: "neutral", text: "Phoned in by 912" },
 };
 
 /** Marks an incident on the board. Without a record about 912 there is nothing to mark. */
@@ -28,6 +31,9 @@ export function EmsBadges({ incident: { ems } }: { incident: IncidentSummary }) 
 export function DeskCalls({ incident: { ems } }: { incident: IncidentSummary }) {
   const state = deskState(ems);
   if (!ems || state === "not_rung") return null;
+  if (state === "from_912") {
+    return <p>912 phoned this case in, {formatEAT(ems.phonedInAt)}.</p>;
+  }
   if (state === "confirmed") {
     return <p>A person at the 912 desk confirmed, {formatEAT(ems.deskConfirmedAt)}.</p>;
   }

@@ -16,12 +16,15 @@ const FEED_LAG_MS = 5_000;
 /** 912 reads every few seconds, or takes what Sauti sends. */
 const RECEIPT_LAG_MS = 15_000;
 
-export type DeskState = "not_rung" | "waiting" | "confirmed" | "unanswered" | "no_number";
+export type DeskState =
+  "not_rung" | "waiting" | "confirmed" | "unanswered" | "no_number" | "from_912";
 
 type Stamp = Parameters<typeof tsToDate>[0];
 const ms = (ts: Stamp) => tsToDate(ts)?.getTime() ?? 0;
 
 export function deskState(ems: EMSRecord | undefined): DeskState {
+  // Sauti does not ring 912 about a case that came from there.
+  if (ems?.phonedInAt) return "from_912";
   if (ems?.deskConfirmedAt) return "confirmed";
   if (ems?.deskUnansweredAt) return ems.deskCalls > 0 ? "unanswered" : "no_number";
   if (!ems?.deskCalls) return "not_rung";
@@ -30,7 +33,7 @@ export function deskState(ems: EMSRecord | undefined): DeskState {
 
 /** Whether somebody still has to make sure that 912 knows of the incident. */
 export function deskUnconfirmed(state: DeskState): boolean {
-  return state !== "not_rung" && state !== "confirmed";
+  return state !== "not_rung" && state !== "confirmed" && state !== "from_912";
 }
 
 /**

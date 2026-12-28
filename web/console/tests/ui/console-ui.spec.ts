@@ -263,6 +263,120 @@ test("a lost 912 link never reads as an answer or as none", async ({ page, conte
   await expect(page.getByText("Sauti has shared no incident")).toHaveCount(0);
 });
 
+/** The form with every answer given, for a red case in the first ward. */
+async function takeDownCase(page: Page) {
+  await page.getByRole("button", { name: "Enter a case from 912" }).click();
+  const form = page.getByRole("dialog", { name: "A case from 912" });
+  const answer = (question: string, option: string) =>
+    form
+      .getByRole("radiogroup", { name: question })
+      .getByRole("radio", { name: option, exact: true })
+      .check();
+  await answer("TEST Any danger sign?", "Yes");
+  await answer("TEST What happened?", "Injury");
+  await answer("TEST Age of the person?", "18 to 59");
+  await answer("TEST Danger question, trauma?", "No");
+  await answer("TEST Which ward?", "Bwaise I");
+  await answer("TEST Nearest place?", "Other place");
+  await form.getByLabel("The place in words").fill("behind the well");
+  await form.getByLabel("Number to call back").fill("0700000000");
+  await answer("Language of that person", "Luganda");
+  return form;
+}
+
+test("a coordinator enters a case that 912 phones in", async ({ browser, baseURL }) => {
+  for (const [width, colorScheme] of [
+    [320, "dark"],
+    [1440, "light"],
+  ] as const) {
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      colorScheme,
+      viewport: { width, height: 700 },
+    });
+    const page = await context.newPage();
+    await signIn(context, baseURL);
+    await openView(page, "ems");
+    const check = async (what: string) => {
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect.soft(violations.map((v) => `${what}, ${width}px: ${v.id}`)).toEqual([]);
+      expect.soft(await overflowOf(page), `${what}, ${width}px`).toBeLessThanOrEqual(0);
+      const short = await page
+        .locator("dialog button:visible, dialog label:has(input:visible)")
+        .evaluateAll((els) =>
+          els.filter((el) => el.getBoundingClientRect().height < 43.5).map((el) => el.textContent),
+        );
+      expect.soft(short, `${what}, ${width}px: targets under 44px`).toEqual([]);
+    };
+
+    // An empty form names its first missing answer, by its question and its fault.
+    await page.getByRole("button", { name: "Enter a case from 912" }).click();
+    await page.getByRole("button", { name: "Enter the case" }).click();
+    const first = page.getByRole("radiogroup", { name: "TEST Any danger sign?" });
+    await expect(first).toHaveAttribute("aria-invalid", "true");
+    await expect(first).toHaveAccessibleDescription(/Error: ?Choose an answer/);
+    await expect(first.getByRole("radio").first()).toBeFocused();
+    await check("errors");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    const form = await takeDownCase(page);
+    await check("form");
+    const sent = page.waitForRequest(`${RPC}/EnterCase`);
+    await page.keyboard.press("Escape"); // answers are never dropped without a question
+    await page.getByRole("button", { name: "Go back" }).click();
+    await form.getByRole("button", { name: "Enter the case" }).click();
+    expect((await sent).postDataJSON()).toEqual({
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      language: "lg",
+      danger: "yes",
+      category: "trauma",
+      ageBand: "age_18_59",
+      specificDanger: "no",
+      ward: "w0",
+      landmark: "other",
+      landmarkText: "behind the well",
+      phone: "0700000000",
+    });
+    await expect(page.getByText("483 920 1756")).toBeFocused();
+    await check("entered");
+    await page.getByRole("button", { name: "Open incident", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: /^Incident/ })).toBeVisible();
+    await context.close();
+  }
+});
+
+test("a case that Sauti may have is sent again unchanged", async ({ page, context, baseURL }) => {
+  await signIn(context, baseURL);
+  await openView(page, "ems");
+  const sent: unknown[] = [];
+  await page.route(`${RPC}/EnterCase`, async (route) => {
+    sent.push(route.request().postDataJSON());
+    if (sent.length > 1) return route.continue();
+    return route.abort();
+  });
+  const form = await takeDownCase(page);
+  const send = form.getByRole("button", { name: "Enter the case" });
+  await send.click();
+  await expect(
+    form.getByRole("alert").filter({ hasText: "Sauti does not enter it twice." }),
+  ).toBeVisible();
+  await expect(form.getByLabel("Number to call back")).toBeDisabled();
+  await expect(send).toBeFocused();
+  await send.click();
+  await expect(page.getByText("483 920 1756")).toBeVisible();
+  expect(sent[1]).toEqual(sent[0]);
+});
+
+test("nobody enters a case where that is switched off", async ({ page, context, baseURL }) => {
+  await signIn(context, baseURL, "empty");
+  await openView(page, "ems");
+  await expect(
+    page.getByRole("heading", { name: "Calls that 912 has not confirmed" }),
+  ).toBeVisible();
+  await expect(page.getByText("When 912 phones a case in")).toHaveCount(0);
+});
+
 test("sections have addresses, titles and a focus target", async ({ page, context, baseURL }) => {
   await signIn(context, baseURL);
   await openView(page, "board");

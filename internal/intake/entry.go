@@ -36,7 +36,12 @@ type Entered struct {
 // EntryError names the answer that an entry lacks, or that is not on the form.
 type EntryError struct{ Field string }
 
+const fieldLandmarkText = "landmark_text"
+
 func (e *EntryError) Error() string {
+	if e.Field == fieldLandmarkText {
+		return "the place in words is missing, is longer than 20 letters, or has a sign that a text message cannot carry"
+	}
 	return "the answer to " + e.Field + " is missing or not on the form"
 }
 
@@ -99,7 +104,7 @@ func (m *Machine) keys(e Entry) (map[Kind]string, error) {
 	}
 	if e.Landmark == incident.LandmarkOther {
 		if typed, err := m.Answer(p, KindLandmarkText, e.LandmarkText, true); err != nil || typed.Invalid {
-			return nil, &EntryError{Field: "landmark_text"}
+			return nil, &EntryError{Field: fieldLandmarkText}
 		}
 		out[KindLandmarkText] = e.LandmarkText
 	}
@@ -109,7 +114,19 @@ func (m *Machine) keys(e Entry) (map[Kind]string, error) {
 	return out, nil
 }
 
-// contradicts reports whether the case has an answer that the entry does not give.
+// sameNumber reports whether the case was entered with this number.
+func (s *Service) sameNumber(ctx context.Context, id uuid.UUID, phone pii.Phone) (bool, error) {
+	macs, err := s.d.Keys.PhoneLookupMACs(ctx, phone)
+	if err != nil {
+		return false, err
+	}
+	return s.d.Reader.EnteredWithPhone(ctx, id, macs)
+}
+
+// contradicts reports whether the case has an answer that the entry does not
+// give. A place in words is not compared: it is sealed, and intake cannot read
+// it back. The console does not let a coordinator change an entry that Sauti may
+// have.
 func (e Entry) contradicts(p incident.Projection) bool {
 	for _, a := range [][2]string{{p.Language, e.Language}, {p.Danger, e.Danger}, {p.Category, e.Category}, {p.AgeBand, e.AgeBand},
 		{p.SpecificDanger, e.SpecificDanger}, {p.Ward, e.Ward}, {p.Landmark, e.Landmark}} {
@@ -133,7 +150,7 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if err != nil {
 		return Entered{}, err
 	}
-	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true}
+	sess := session{idem: "console:" + e.RequestID.String(), hasPhone: true, attended: true}
 	opened, err := s.d.Incidents.StartSession(ctx, incident.StartSession{Channel: incident.ChannelConsole,
 		ProviderSessionID: e.RequestID.String(), Phone: e.Phone, IdemKey: sess.idem + ":start"})
 	if err != nil {
@@ -143,8 +160,14 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 	if err != nil {
 		return Entered{}, err
 	}
-	if e.contradicts(p) {
-		return Entered{}, ErrEnteredDifferently
+	if !opened.Created {
+		same, err := s.sameNumber(ctx, p.ID, e.Phone)
+		if err != nil {
+			return Entered{}, err
+		}
+		if !same || e.contradicts(p) {
+			return Entered{}, ErrEnteredDifferently
+		}
 	}
 	if err := record(ctx, p.ID); err != nil {
 		return Entered{}, err
@@ -154,7 +177,7 @@ func (s *Service) Enter(ctx context.Context, e Entry, record func(context.Contex
 			return Entered{}, err
 		}
 	}
-	if p, err = s.catchUp(ctx, p.ID, sess.landmark); err != nil {
+	if p, err = s.catchUp(ctx, p.ID, sess); err != nil {
 		return Entered{}, err
 	}
 	pr, err := s.next(ctx, p, true)

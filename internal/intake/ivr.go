@@ -44,7 +44,7 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 	call.IncidentID = opened.IncidentID
 	// A resumed incident may lack what an earlier, failed request on either
 	// channel was to record (its classification, T2): record it first.
-	p, err := s.catchUp(ctx, call.IncidentID, "")
+	p, err := s.catchUp(ctx, call.IncidentID, session{})
 	if err != nil {
 		return IVRTurn{}, err
 	}

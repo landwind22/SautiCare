@@ -43,6 +43,7 @@ describe("calls to the 912 desk", () => {
       true,
     ],
     ["no number", record({ deskUnansweredAt: ago(MIN) }), "no_number", true],
+    ["phoned in by 912", record({ phonedInAt: ago(MIN) }), "from_912", false],
     [
       "confirmed after all",
       record({ deskCalls: 3, deskUnansweredAt: ago(MIN), deskConfirmedAt: ago(MIN) }),

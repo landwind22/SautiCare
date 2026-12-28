@@ -108,6 +108,9 @@ type Reader interface {
 	// SessionCount is how many sessions, on either channel, have worked on
 	// the incident.
 	SessionCount(ctx context.Context, id uuid.UUID) (int, error)
+	// EnteredWithPhone reports whether the case was entered on the console with
+	// a number that has one of these MACs.
+	EnteredWithPhone(ctx context.Context, id uuid.UUID, macs []crypto.MAC) (bool, error)
 	// IVRCallIncident finds the incident of a voice call from its call ID
 	// (the IVR session's provider ID).
 	IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error)
@@ -203,6 +206,9 @@ type session struct {
 	// trigger still locates a typed landmark: the text itself is sealed, and
 	// intake cannot read it back.
 	landmark string
+	// attended: a coordinator gives the answers on the console, and so knows of
+	// a red report without a call.
+	attended bool
 }
 
 func (s session) key(screen int, suffix string) string {
@@ -282,7 +288,7 @@ func (s *Service) HandleUSSD(ctx context.Context, r USSDRequest) (Screen, error)
 		incidentID = opened.IncidentID
 		// A resumed incident may lack what an earlier, failed request was
 		// to record (its classification, T2): record it before going on.
-		p, err := s.catchUp(ctx, incidentID, "")
+		p, err := s.catchUp(ctx, incidentID, session{})
 		if err != nil {
 			return Screen{}, err
 		}
@@ -368,7 +374,7 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 		case p.LastScreen >= 8:
 			// The report already says where to call back, and this call shows
 			// a number that may be forged: it changes nothing.
-			if p, err = s.catchUp(ctx, id, ""); err != nil {
+			if p, err = s.catchUp(ctx, id, session{}); err != nil {
 				return Prompt{}, err
 			}
 			return s.next(ctx, p, sess.hasPhone)
@@ -390,7 +396,7 @@ func (s *Service) answer(ctx context.Context, id uuid.UUID, sess *session, shown
 			return Prompt{}, err
 		}
 	}
-	if p, err = s.catchUp(ctx, id, sess.landmark); err != nil {
+	if p, err = s.catchUp(ctx, id, *sess); err != nil {
 		return Prompt{}, err
 	}
 	return s.next(ctx, p, sess.hasPhone)
@@ -557,13 +563,13 @@ func (s *Service) classification(p incident.Projection, specificDanger string) (
 // is repaired by the retried callback or by the caller's redial. Its keys
 // are incident-scoped, so concurrent sessions converge on one event.
 //
-// matched is the landmark the session's typed landmark matched (matchTyped),
-// if any. In a new session or a redial it is unknown (the text is sealed,
+// sess.landmark is the landmark the session's typed landmark matched
+// (matchTyped), if any. In a new session or a redial it is unknown (the text is sealed,
 // and intake cannot read it back): a free-text landmark then resolves at
 // ward level, flagged needs_location_callback. That is the fail-safe
 // direction: dispatch goes ahead on the ward's zones and a human confirms
 // the location.
-func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (incident.Projection, error) {
+func (s *Service) catchUp(ctx context.Context, id uuid.UUID, sess session) (incident.Projection, error) {
 	p, err := s.d.Reader.Projection(ctx, id)
 	if err != nil || p.State.Terminal() {
 		return p, err
@@ -581,10 +587,12 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 		}
 	}
 	if s.d.Machine.DispatchDue(p) {
-		if err := s.tellOfRed(ctx, p); err != nil {
-			return p, err
+		if !sess.attended {
+			if err := s.tellOfRed(ctx, p); err != nil {
+				return p, err
+			}
 		}
-		if err := s.dispatchReady(ctx, p, matched); err != nil {
+		if err := s.dispatchReady(ctx, p, sess.landmark); err != nil {
 			return p, err
 		}
 		return s.d.Reader.Projection(ctx, id)
@@ -597,8 +605,8 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 // and failed, the next request would find T2 and record nothing. Before it, a
 // call that is merged at T2 also takes it to the case that it joins.
 func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
-	if !s.d.RedToCoordinator || p.Severity != incident.SevRed || p.Channel == string(incident.ChannelConsole) {
-		return nil // a coordinator took down a console case, and knows of it
+	if !s.d.RedToCoordinator || p.Severity != incident.SevRed {
+		return nil
 	}
 	esc, err := newEvent(p.ID, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
 		incident.EscalationKey(incident.ReasonRedReport, ""), "")
@@ -613,7 +621,7 @@ func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
 // (its classification, T2), as a redial would, and reports whether dispatch
 // is under way (the abandonment sweeper; F-04).
 func (s *Service) CatchUp(ctx context.Context, id uuid.UUID) (bool, error) {
-	p, err := s.catchUp(ctx, id, "")
+	p, err := s.catchUp(ctx, id, session{})
 	return p.T[2] != nil, err
 }
 
