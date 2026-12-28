@@ -19,6 +19,7 @@ type fakeRecords struct {
 	queue      []OutboxRow // in the order of their IDs
 	gaps       map[time.Time]Gap
 	misdated   []Gap
+	changed    *OutboxRow  // what AuditEntriesKnown finds in place of the row in queue
 	asked      []time.Time // the ends of the spans, from began on
 	pages      int
 	err        error
@@ -64,6 +65,9 @@ func (r *fakeRecords) AuditEntriesKnown(_ context.Context, ids []uuid.UUID) ([]O
 	var out []OutboxRow
 	for _, row := range r.queue {
 		if slices.Contains(ids, row.ID) {
+			if r.changed != nil && row.ID == r.changed.ID {
+				row = *r.changed
+			}
 			out = append(out, row)
 		}
 	}
@@ -151,6 +155,11 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	odd(GapTimes, queued(t, now.Add(2*time.Hour), now), true, nil)
 	odd(GapTimes, queued(t, now.Add(24*time.Hour+time.Minute), now.Add(24*time.Hour-time.Minute)), true, nil)
 	odd(GapUnread, OutboxRow{ID: queued(t, at).ID, Payload: []byte(`{}`)}, true, nil)
+	held := queued(t, at)
+	odd(GapUnread, OutboxRow{ID: held.ID, Payload: []byte(`{}`)}, true, &held)
+	changed := queued(t, at) // after the first of the two looks at it
+	odd(GapUnread, changed, true, &changed)
+	r.changed = &OutboxRow{ID: changed.ID, Payload: []byte(`{}`)}
 	gone := queued(t, at)
 	odd(GapNotQueued, gone, false, &gone)
 	odd(GapUnread, OutboxRow{ID: queued(t, now).ID, Payload: []byte(`{}`)}, true, nil) // time does not mend it
@@ -182,8 +191,8 @@ func TestCoverageNamesEveryGap(t *testing.T) {
 	if first, last := r.asked[0], r.asked[len(r.asked)-1]; !first.Equal(r.began) || !last.Equal(before) {
 		t.Errorf("asked about %v to %v; want from the first record to 5 minutes ago", first, last)
 	}
-	if c.Queued != 1519 || c.Entries != 1513 || r.pages < 3 {
-		t.Errorf("%d queued on %d pages, %d entries; want 1519 and 1513", c.Queued, r.pages, c.Entries)
+	if c.Queued != 1521 || c.Entries != 1515 || r.pages < 3 {
+		t.Errorf("%d queued on %d pages, %d entries; want 1521 and 1515", c.Queued, r.pages, c.Entries)
 	}
 	var records []string
 	for _, g := range found {

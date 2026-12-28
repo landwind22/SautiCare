@@ -148,6 +148,8 @@ func (c *Coverage) queued(ctx context.Context, r Records, l Entries, began, befo
 			c.Queued++
 			gap := Gap{ID: row.ID, EventType: req.EventType, IncidentID: req.IncidentID}
 			switch {
+			case err != nil && held[row.ID]:
+				continue // known reads the row again and names it
 			case err != nil:
 				gap = Gap{Problem: GapUnread, ID: row.ID}
 			case !held[row.ID] && !young:
@@ -184,8 +186,10 @@ func (c *Coverage) known(ctx context.Context, r Records, l Entries) error {
 			gap := Gap{ID: e.EntryID, EventType: e.EventType, IncidentID: e.IncidentID}
 			if row, ok := rows[e.EntryID]; !ok {
 				gap.Problem = GapNotQueued
-			} else if req, err := ParseOutboxPayload(row); err != nil || sameEntry(req, e) {
-				continue // queued names one that cannot be read
+			} else if req, err := ParseOutboxPayload(row); err != nil {
+				gap.Problem = GapUnread
+			} else if sameEntry(req, e) {
+				continue
 			} else {
 				gap.Problem = GapLedger
 			}

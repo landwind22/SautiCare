@@ -76,9 +76,10 @@ Platform lead.
 ## Verification
 
 1. `SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. This also shows whether the script's `COMMIT` succeeded, if the session broke.
-2. As `op_readonly`, note both times that this gives: `SELECT clock_timestamp(), max(recorded_at) FROM op.incident_events WHERE recorded_at <= clock_timestamp() + interval '24 hours';`. No event that was moved is later than the second one, except an event that the next check names as `a record of a time that cannot be`.
+2. As `op_readonly`, note both times that this gives: `SELECT clock_timestamp(), max(recorded_at) FROM op.incident_events;`. No event that was moved is later than the second one.
 3. Wait until the relay has delivered every entry from before the first time: `SELECT count(*) FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL AND created_at <= '<the first time>';` returns 0.
-4. Run `sautictl verify-coverage --all`. It leaves out the youngest records: the time after `records before` in its output must be later than the second time from step 2. If it is not, wait and run it again. It must report `coverage OK`, or only the documented gaps from Mitigation step 1. It must name each `record of a time that cannot be` from that step again. If one is missing, its time may be less than 24 hours ahead by now: run the check again when `records before` is later than that time. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
+4. Run `sautictl verify-coverage --all`. It leaves out the youngest records: the time after `records before` in its output must be later than the second time from step 2. If it is not, wait and run it again. It must report `coverage OK`, or only the documented gaps from Mitigation step 1. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
+5. If the second time is too far ahead to wait for, do not close this work: no check has compared the events of a time that has not come. Follow the same runbook for them, and let the platform lead decide.
 
 ## References
 
