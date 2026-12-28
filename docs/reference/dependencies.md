@@ -14,7 +14,7 @@ Every dependency needs a note here before it merges, covering why it is needed, 
 | `cel.dev/cel-go` | v0.33.5 (2026-12-16) | Apache-2.0 | conditions of the signed triage decision table (ADR-0019); the expression language Kubernetes uses for admission policy | Google-maintained, monthly releases; module path moved from `github.com/google/cel-go` | hand-written Go `switch` behind the same `triage.Engine` interface (loses clinician-editable rules) |
 | `github.com/coder/websocket` | v1.8.17 (2026-12-18) | ISC | the ARI event stream: Go's standard library has no WebSocket client (ADR-0023) | maintained by Coder; no dependencies | `golang.org/x/net/websocket` (deprecated) behind the same `ari.Client` |
 | `connectrpc.com/connect/v2` | v2.2.0 | Apache-2.0 | Connect RPC v2 server, streaming and error protocol for `cmd/console-api` (ADR-0049) | Buf-maintained, active v2 line | standard `net/http` JSON/SSE handlers behind the same domain ports |
-| `google.golang.org/protobuf` | v1.36.11 | BSD-3-Clause | protobuf runtime (promoted from indirect by Connect RPC v2) | Google-maintained | — |
+| `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause | protobuf runtime (promoted from indirect by Connect RPC v2) | Google-maintained | — |
 | indirect (cel-go): `cel.dev/expr`, `github.com/antlr4-go/antlr/v4`, `google.golang.org/genproto/googleapis/{api,rpc}`, `golang.org/x/exp`, `go.yaml.in/yaml/v3` | pinned in `go.sum` | Apache-2.0 / BSD-3-Clause / MIT | CEL parser, checker and value types | — | — |
 
 The standard library covers UUIDs (`uuid`, Go 1.27), ML-DSA (`crypto/mldsa`), HKDF, AES-GCM, HTTP, logging and metrics.
@@ -49,7 +49,7 @@ The standard library covers UUIDs (`uuid`, Go 1.27), ML-DSA (`crypto/mldsa`), HK
 | `@bufbuild/protobuf` | 2.17.0 | Apache-2.0 AND BSD-3-Clause | Protobuf-ES v2 runtime |
 | `@connectrpc/connect` / `@connectrpc/connect-web` | 2.4.2 | Apache-2.0 | Connect RPC v2 browser client & server streaming |
 | `@tanstack/react-query` | 5.108.9 | MIT | Server-state caching (excludes `RevealCallerPhone`) |
-| `maplibre-gl` / `pmtiles` | 6.23.0 / 4.5.0 | BSD-3-Clause | Self-hosted vector maps with SVG grid fallback |
+| `maplibre-gl` / `pmtiles` | 6.23.1 / 4.5.0 | BSD-3-Clause | Self-hosted vector maps with SVG grid fallback |
 | `lucide-react` | 1.94.0 | ISC | Operational UI icons |
 | `typescript` (dev) | 7.1.2 | Apache-2.0 | Native Go TypeScript compiler (`erasableSyntaxOnly`) |
 | `vite` / `@vitejs/plugin-react` (dev) | 8.4.5 / 6.3.1 | MIT | Rolldown bundler & React transform |
