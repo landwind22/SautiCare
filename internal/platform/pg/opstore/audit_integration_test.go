@@ -477,6 +477,21 @@ func TestTheCheckKnowsEveryTypeThatSautiWrites(t *testing.T) {
 	}
 }
 
+// The search for a poison row's record looks in every log that the check compares.
+func TestTheSearchForARecordKnowsEveryLog(t *testing.T) {
+	c := pgtest.Cluster(t)
+	var compared, searched []string
+	if err := c.Owner(t, pg.StoreOperational).QueryRow(pgtest.Context(t), `SELECT
+			(SELECT array_agg(DISTINCT m[1]) FROM regexp_matches(pg_get_viewdef('op.audit_records'::regclass), 'FROM (?:op\.)?(\w+)', 'g') m),
+			(SELECT array_agg(DISTINCT m[1]) FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, 'FROM op\.(\w+) WHERE xmin = o\.xmin', 'g') m
+			  WHERE p.oid = 'op.written_with(uuid)'::regprocedure)`).Scan(&compared, &searched); err != nil {
+		t.Fatal(err)
+	}
+	if len(compared) != 5 || !slices.Equal(compared, searched) {
+		t.Errorf("the check compares %v, and the search looks in %v", compared, searched)
+	}
+}
+
 // F-47: the outbox refuses a correction. The runbook's script makes the entry of a
 // poison row again from its record, and protects the outbox again.
 func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {

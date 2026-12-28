@@ -204,4 +204,17 @@ CREATE OR REPLACE VIEW op.audit_records AS
            jsonb_strip_nulls(jsonb_build_object('reason', reason, 'failures', failures, 'window', window_size))
       FROM op.dispatch_control_log;
 
+CREATE OR REPLACE FUNCTION op.written_with(p_row uuid) RETURNS TABLE (tx xid, id uuid, at timestamptz, type text, inc uuid)
+LANGUAGE sql STABLE
+SET search_path = op, pg_temp
+AS $$
+    SELECT o.xmin, r.id, r.at, r.type, r.inc FROM op.outbox o CROSS JOIN LATERAL (
+        SELECT id FROM op.incident_events WHERE xmin = o.xmin
+        UNION ALL SELECT id FROM op.control_changes WHERE xmin = o.xmin
+        UNION ALL SELECT event_id FROM op.console_audit_events WHERE xmin = o.xmin
+        UNION ALL SELECT id FROM op.reveal_log WHERE xmin = o.xmin
+        UNION ALL SELECT id FROM op.dispatch_control_log WHERE xmin = o.xmin) w JOIN op.audit_records r ON r.id = w.id
+     WHERE o.id = p_row
+$$;
+
 REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;
