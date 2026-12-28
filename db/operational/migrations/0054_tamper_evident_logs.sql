@@ -170,7 +170,7 @@ CREATE FUNCTION op.audit_misdated() RETURNS TABLE (event_id uuid, event_type tex
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
-    SELECT r.id, r.type, r.inc FROM op.audit_records r WHERE r.at < op.audit_start() OR r.at > clock_timestamp() + interval '1 day' ORDER BY r.at, r.id
+    SELECT r.id, r.type, r.inc FROM op.audit_records r WHERE r.at < op.audit_start() OR r.at > clock_timestamp() + interval '24 hours' ORDER BY r.at, r.id
 $$;
 
 --    How many records there are, whatever the outbox says.

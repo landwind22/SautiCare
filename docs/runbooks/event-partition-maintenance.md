@@ -65,7 +65,7 @@
    SELECT op.ensure_event_partitions(3);
    COMMIT;
    ```
-2. This moves rows without changing them, so their IDs, timestamps and hashes are preserved. Record it as a maintenance deviation, listing the partitions the script created.
+2. This moves rows without changing them, so their IDs, timestamps and hashes are preserved. Their transaction number is not. If the relay is halted at a row, correct that row first ([outbox-poison-row.md](outbox-poison-row.md)): the number shows which record the row belongs to. Record it as a maintenance deviation, listing the partitions the script created.
 
 ## Escalation
 

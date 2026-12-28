@@ -44,7 +44,7 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
       SELECT id, at, type, inc AS incident_id FROM op.written_with('<outbox_id>');
       ```
 
-      If it gives one, that is the record. If it gives several, nothing in the outbox says which of them this row is for, because the same fault can have mixed up the other rows too. You then need evidence from outside the outbox, such as the programs' logs. If there is none, or if the search gives no record, stop as in step 4. The store may have been loaded from a dump, somebody may have changed the row or the record since, or the row's ID is of another time.
+      If it gives one, that is the record. If it gives several, nothing in the outbox says which of them this row is for, because the same fault can have mixed up the other rows too. You then need evidence from outside the outbox, such as the programs' logs. If there is none, or if the search gives no record, stop as in step 4. The store may have been loaded from a dump, the event may have been moved out of the default partition ([event-partition-maintenance.md](event-partition-maintenance.md)), somebody may have changed the row or the record since, or the row's ID is of another time.
 
       Then compare the record with the row as you kept it. The script takes the record's type, incident, person, logic version and time as they are now, and the hash does not cover them. Each of these fields that can still be read in the row must agree. For one that cannot, find other evidence, such as the incident's other events, and write it down too. If a field does not agree, or nothing confirms it, stop as in step 4.
 
