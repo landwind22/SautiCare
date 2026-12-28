@@ -500,7 +500,11 @@ func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
 		if !slices.Equal(a.stopped, a.pbs[:2]) { // it may still have been playing
 			t.Fatalf("stopped %v of %v", a.stopped, a.pbs)
 		}
-		// Asterisk's word that the menu began was lost each time.
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if len(st.declined) != 0 || st.accepted != 0 {
+			t.Fatalf("a key from before the menu began: declined %v, accepted %d", st.declined, st.accepted)
+		}
+		begin(t, c, a, ch)
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
 		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
 			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
@@ -598,8 +602,8 @@ func TestAMenuThatPlaysOnDoesNotHoldTheLine(t *testing.T) {
 		a.stop = func(context.Context) error { return errors.New("ari: no answer") }
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
 		after(2*(c.c.PromptMax+c.c.NoInput) + time.Second)
-		if n := len(a.plays); n != 3 || !strings.HasSuffix(a.plays[2][0], "alert-no-input-closing") {
-			t.Errorf("heard %v; want the alert twice, then the closing words", a.plays)
+		if n := len(a.plays); n != 2 || !strings.HasSuffix(a.plays[1][0], "alert-no-input-closing") {
+			t.Errorf("heard %v; want the alert, then the closing words", a.plays)
 		}
 		after(c.c.PromptMax + c.c.NoInput)
 		if len(a.hungUp) == 0 {
