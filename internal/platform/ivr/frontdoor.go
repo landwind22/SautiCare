@@ -59,10 +59,10 @@ const doorOpTimeout = 3 * time.Second
 // began or ended.
 const offerMax = 46 * time.Second
 
-// alertOfferMax is longer than an offer keeps a caller from the questions: the
+// offeredMax is longer than an offer keeps a caller from the questions: the
 // lookup, offerMax, and three operations (the prompt is stopped, is the caller
 // still there, and the start of the questions).
-const alertOfferMax = time.Minute
+const offeredMax = time.Minute
 
 // OffersFunc finds what waits for a caller's number, and the incident it is
 // about, if any. An error means that there may be more than was found.
@@ -85,60 +85,84 @@ type DoorStore interface {
 //
 // A caller who rings back because nobody has accepted their report is asked
 // the questions like anyone else, so the line does not say that they reported.
-// Their report rings the coordinator line, as it does for a caller on the
-// bridge. That is worked out beside the call, so the wait does not say it
-// either. resume is how long a caller can go on with an unfinished report, and
-// failed counts the reports that could not ring.
+// Each report of theirs that waits rings the coordinator line, also if they have a
+// helper for another one: Sauti cannot know which one they ring about. That is
+// worked out beside the call, so the wait does not say it either, and a look that is
+// slow or fails does not cost them the coordinator. resume is how long a caller can
+// go on with an unfinished report, and failed counts the reports that could not ring.
 func Offers(store DoorStore, keys BridgeKeys, resume time.Duration, beside *sync.WaitGroup, failed *metrics.Counter, log *slog.Logger) OffersFunc {
 	return func(ctx context.Context, from string) (Offer, uuid.UUID, error) {
 		r, err := recognise(ctx, store, keys, from)
+		// The reports as they are before the questions, which can finish one at once.
+		// The look for an alert comes later: if it is slow, it hides no report.
+		open, openErr := r.openReports(ctx, store)
+		offer, about := OfferNothing, uuid.UUID{}
 		if targets := slices.Concat(r.asResp, r.asCaller); err == nil && len(targets) > 0 {
-			return OfferConnection, targets[0].IncidentID, nil
-		}
-		offer := OfferNothing
-		if r.self != (uuid.UUID{}) { // known also if the look for a report of theirs failed
+			offer, about = OfferConnection, targets[0].IncidentID
+		} else if r.self != (uuid.UUID{}) {
 			waits, alertErr := store.AlertWaits(ctx, r.self)
 			if waits && alertErr == nil {
 				offer = OfferAlert
 			}
 			err = errors.Join(err, alertErr)
 		}
-		if r.open.Unaccepted {
-			// The questions ask the store again whether the report can go on. One
-			// that runs out before they do counts as waiting: the coordinator rings
-			// once too often, never not at all.
-			margin := doorOpTimeout
-			if offer == OfferAlert {
-				margin = alertOfferMax
-			}
-			open, window := r.open, resume-margin
-			if window <= 0 { // any report may run out meanwhile
-				open.Finished, window = true, resume
-			}
-			beside.Go(func() {
-				if err := escalateWaiting(context.WithoutCancel(ctx), store, open, window); err != nil {
-					count(failed)
-					log.Error("ivr repeat call not escalated", "incident", r.open.IncidentID, "err", err)
-				}
-			})
+		// The questions ask the store again whether a report can go on. One that
+		// runs out before they do counts as waiting: the coordinator rings once too
+		// often, never not at all.
+		margin := doorOpTimeout
+		if offer != OfferNothing {
+			margin = offeredMax
 		}
-		return offer, uuid.UUID{}, err
+		beside.Go(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doorOpTimeout)
+			defer cancel()
+			lost := func(err error, args ...any) {
+				count(failed)
+				log.Error("ivr repeat call not escalated", append(args, "err", err)...)
+			}
+			if openErr != nil { // look again: this call may have finished one by then, and it rings
+				if err := persist(ctx, func() (err error) { open, err = r.openReports(ctx, store); return err }); err != nil {
+					lost(err)
+					return
+				}
+			}
+			var each sync.WaitGroup
+			defer each.Wait()
+			for _, report := range open {
+				if !report.Unaccepted {
+					continue
+				}
+				window := resume - margin
+				if window <= 0 { // any report may run out meanwhile
+					report.Finished, window = true, resume
+				}
+				each.Go(func() {
+					if err := persist(ctx, func() error { return escalateWaiting(ctx, store, report, window) }); err != nil {
+						lost(err, "incident", report.IncidentID)
+					}
+				})
+			}
+		})
+		return offer, about, err
 	}
 }
 
 // escalateWaiting rings the coordinator line about a report that waits: one that
 // was finished before this call, or one that its caller cannot go on with. If
 // they go on with it meanwhile, that is their latest word in it, and it has not
-// waited. It tries again until doorOpTimeout is over, and looks again each time.
+// waited.
 func escalateWaiting(ctx context.Context, store DoorStore, r dispatch.OpenReport, window time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, doorOpTimeout)
-	defer cancel()
-	try := func() error {
-		if waits, err := store.ReportWaits(ctx, r, window); err != nil || !waits {
-			return err
-		}
-		return store.Escalate(ctx, r.IncidentID, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+	if waits, err := store.ReportWaits(ctx, r, window); err != nil || !waits {
+		return err
 	}
+	return store.Escalate(ctx, r.IncidentID, incident.ReasonBridgeUnanswered, quietScope, quietWindow)
+}
+
+// retryAfter is the pause between two tries at work beside a call.
+const retryAfter = 300 * time.Millisecond
+
+// persist tries until it succeeds or ctx ends, and returns the last error.
+func persist(ctx context.Context, try func() error) error {
 	for {
 		err := try()
 		if err == nil {
@@ -147,7 +171,7 @@ func escalateWaiting(ctx context.Context, store DoorStore, r dispatch.OpenReport
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(doorOpTimeout / 10):
+		case <-time.After(retryAfter):
 		}
 	}
 }

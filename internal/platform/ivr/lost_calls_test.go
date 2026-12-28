@@ -836,9 +836,9 @@ type slowStore struct {
 	hold chan struct{}
 }
 
-func (s slowStore) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
+func (s slowStore) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
 	<-s.hold
-	return s.bridgeStore.OpenIncidentForCaller(ctx, macs)
+	return s.bridgeStore.OpenReportsForCaller(ctx, macs)
 }
 
 // ADR-0068: a bridge call whose lookup hangs holds back only bridge calls. A

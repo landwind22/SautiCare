@@ -29,8 +29,8 @@ If every intake-gw is down, USSD intake is down as well ([intake-gateway-errors.
 ## Diagnosis
 1. First, list the escalations on Sauti's servers, as `op_readonly`, and hand every line to the coordinator on duty (Mitigation step 1): `sautictl escalations --dsn "$SAUTI_DSN"`.
 2. Check the processes on both sites: `systemctl status sauti-intake-gw@*`.
-3. Check readiness on each host: `curl -s --max-time 5 127.0.0.1:9100/readyz`. No answer within 5 seconds can mean that the process is frozen. `operational_db: fail` means the database is unreachable.
-4. Find the leader. On each host, run `curl -s --max-time 5 127.0.0.1:9100/metrics | grep -E '^sauti_escalation'`: one host shows `sauti_escalation_gauges_leader 1`. Then, as `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND objid = 7347003;`
+3. Check the readiness of each instance: `curl -sS --max-time 5 127.0.0.1:9100/readyz`. 9100 is the default: ask each instance on the address that its `SAUTI_ADMIN_ADDR` sets, here and in all steps below. "Connection refused" means that nothing listens there: compare the address with the setting before you do anything. No answer within 5 seconds can mean that the process is frozen. `operational_db: fail` means the database is unreachable.
+4. Find the leader. For each instance, run `curl -sS --max-time 5 127.0.0.1:9100/metrics | grep -E '^sauti_escalation'`: one shows `sauti_escalation_gauges_leader 1`. Then, as `op_readonly`: `SELECT pid, granted FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 7347003 AND objsubid = 1;`
 5. Read the latest errors: `journalctl -u sauti-intake-gw@* --since -15min | grep -E 'escalation gauges not updated|abandonment sweep failed|dispatch watchdog failed|stopped'`.
 6. If an instance is up and shows `sauti_escalation_gauges_leader 1`, Prometheus cannot scrape it. Check `up{job="intake-gw"}` in Prometheus.
 
@@ -38,7 +38,7 @@ If every intake-gw is down, USSD intake is down as well ([intake-gateway-errors.
 1. **Tell the coordinator on duty by voice** that unacknowledged escalations will not page. Until this alert clears, the coordinator runs `sautictl escalations` every minute and acts on each line as [no-eligible-responders.md](no-eligible-responders.md) says.
 2. If `/readyz` reports `operational_db: fail`, restore the database first (database runbooks). intake-gw cannot read or lead without it.
 3. Restart intake-gw one instance at a time with `systemctl restart sauti-intake-gw@<n>`. Wait for `/readyz` to return `ok` before you restart the next. The first instance to take lock 7347003 leads; the other stands by.
-4. If an instance holds the lock but its leader gauge stays at 0, or its `/metrics` does not answer, restart that instance. The lock passes to the other.
+4. If an instance holds the lock but its leader gauge stays at 0, or if it accepts the connection on its own address and `/metrics` does not answer, restart that instance. "Operation timed out" does not say which of the two failed: `curl -v --max-time 5` shows a line such as `Connected to 127.0.0.1` only if the instance accepted the connection. The lock passes to the other.
 5. Never edit escalation or event rows by hand.
 
 ## Escalation

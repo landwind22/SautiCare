@@ -340,6 +340,71 @@ func TestANewTermFindsTheBridgeCallsLeftBehind(t *testing.T) {
 	})
 }
 
+// callerlessStore knows a caller with an open report and no helper. It takes a
+// while to record an escalation.
+type callerlessStore struct {
+	ivr.BridgeStore
+	recorded atomic.Int32
+}
+
+func (*callerlessStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, bool, error) {
+	return uuid.UUID{}, false, nil
+}
+func (*callerlessStore) BridgeTargetsForCaller(context.Context, []crypto.MAC) ([]dispatch.BridgeTarget, error) {
+	return nil, nil
+}
+func (*callerlessStore) OpenReportsForCaller(context.Context, []crypto.MAC) ([]dispatch.OpenReport, error) {
+	return []dispatch.OpenReport{{IncidentID: uuid.NewV7(), Unaccepted: true}, {IncidentID: uuid.NewV7()}}, nil
+}
+func (s *callerlessStore) Escalate(ctx context.Context, _ uuid.UUID, _, _ string, _ time.Duration) error {
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		s.recorded.Add(1)
+	}
+	return ctx.Err()
+}
+
+type oneKey struct{ ivr.BridgeKeys }
+
+func (oneKey) PhoneLookupMACs(context.Context, pii.Phone) ([]crypto.MAC, error) {
+	return []crypto.MAC{{KeyID: "k", Sum: []byte{1}}}, nil
+}
+
+// answeringARI takes every request.
+type answeringARI struct{ deafARI }
+
+func (*answeringARI) Answer(context.Context, string) error                 { return nil }
+func (*answeringARI) Play(context.Context, string, string, []string) error { return nil }
+
+// A term that ends, as at a stop, waits for the coordinator to be told of a caller
+// whom the bridge could connect to nobody.
+func TestATermWaitsForTheQuietEscalations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &callerlessStore{}
+		b, err := ivr.NewBridge(ivr.BridgeConfig{ARI: &answeringARI{}, Store: store, Keys: oneKey{}, Opener: nopOpener{},
+			Dial: "PJSIP/{number}@trunk", CallerID: "+256000000099", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		term := outboundTerm(func(c context.Context, handle func(ari.Event)) error {
+			handle(ari.Event{Type: ivr.EventStasisStart, ChannelID: "in-1", Args: []string{"bridge"}, CallerNumber: "+256772123456"})
+			<-c.Done()
+			return c.Err()
+		}, &outboundStatus{connected: func() bool { return true }}, ivr.Outbound{Bridge: b})
+		lctx, end := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- term(lctx) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		end()
+		<-done
+		if n := store.recorded.Load(); n != 2 {
+			t.Errorf("the term ended after %d of 2 escalations", n)
+		}
+	})
+}
+
 // The loops of a term may take seconds to stop after it has ended, and the next
 // leader serves the calls meanwhile: no old timer acts on them.
 func TestATermThatEndsSlowlyLeavesTheBridgeCallsAlone(t *testing.T) {
@@ -449,8 +514,8 @@ func (noStore) BridgeTargetsForCaller(context.Context, []crypto.MAC) ([]dispatch
 	return nil, nil
 }
 
-func (noStore) OpenIncidentForCaller(context.Context, []crypto.MAC) (dispatch.OpenReport, error) {
-	return dispatch.OpenReport{IncidentID: uuid.NewV7(), Unaccepted: true}, nil
+func (noStore) OpenReportsForCaller(context.Context, []crypto.MAC) ([]dispatch.OpenReport, error) {
+	return []dispatch.OpenReport{{IncidentID: uuid.NewV7(), Unaccepted: true}}, nil
 }
 
 func (noStore) ReportWaits(context.Context, dispatch.OpenReport, time.Duration) (bool, error) {

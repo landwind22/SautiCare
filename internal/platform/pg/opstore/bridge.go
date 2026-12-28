@@ -58,19 +58,23 @@ func bridgeTarget(inc pgtype.UUID, ref, role string, resp pgtype.UUID) dispatch.
 		ResponderID: uuid.UUID(resp.Bytes)}
 }
 
-// OpenIncidentForCaller finds an open incident reported from a number (its
-// lookup MACs), assigned or not. One that waits for a helper comes first. None is
-// the zero OpenReport.
-func (s *Store) OpenIncidentForCaller(ctx context.Context, macs []crypto.MAC) (dispatch.OpenReport, error) {
+// OpenReportsForCaller finds the open incidents reported from a number (its
+// lookup MACs), assigned or not: first those that nobody has accepted, then by
+// the caller's latest session (at most 20).
+func (s *Store) OpenReportsForCaller(ctx context.Context, macs []crypto.MAC) ([]dispatch.OpenReport, error) {
 	sums := make([][]byte, len(macs))
 	for i, m := range macs {
 		sums[i] = m.Sum
 	}
-	rows, err := s.q.OpenIncidentForCaller(ctx, sums)
-	if err != nil || len(rows) == 0 {
-		return dispatch.OpenReport{}, mapErr(err)
+	rows, err := s.q.OpenReportsForCaller(ctx, sums)
+	if err != nil {
+		return nil, mapErr(err)
 	}
-	return dispatch.OpenReport{IncidentID: rows[0].ID.Bytes, Unaccepted: rows[0].Unaccepted, Finished: rows[0].Finished}, nil
+	out := make([]dispatch.OpenReport, len(rows))
+	for i, r := range rows {
+		out[i] = dispatch.OpenReport{IncidentID: r.ID.Bytes, Unaccepted: r.Unaccepted, Finished: r.Finished}
+	}
+	return out, nil
 }
 
 // Escalate records an incident.escalated event for reason through the

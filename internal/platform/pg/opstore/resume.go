@@ -81,7 +81,7 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
-// ReportWaits reports whether a report that OpenIncidentForCaller found still
+// ReportWaits reports whether a report that OpenReportsForCaller found still
 // waits for somebody: nobody has accepted it, and its caller cannot go on with
 // it, having done nothing in it within window (FindResumable; op_ivr).
 func (s *Store) ReportWaits(ctx context.Context, r dispatch.OpenReport, window time.Duration) (bool, error) {
