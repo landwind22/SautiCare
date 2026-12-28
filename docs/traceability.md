@@ -411,3 +411,10 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 | A store with an event in the DEFAULT partition can still take the protection of its logs | `internal/platform/pg/schemas_integration_test.go::TestAStrayEventDoesNotStopTheUpgrade` |
 | The check shows IDs and Sauti's own event types only, also about a row that somebody wrote by hand | `internal/audit/reconcile_test.go::TestAGapShowsOnlySautisOwnTypes`; `internal/platform/pg/opstore/audit_integration_test.go::TestTheCheckKnowsEveryTypeThatSautiWrites`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage` |
 | An owner who deletes an event and its entry before the relay delivers it leaves a trace on another machine | none: it needs pgAudit on the real host (P0, R-16) |
+
+## Who did what is in the ledger (ADR-0072)
+
+| Capability / invariant | Proof |
+|---|---|
+| Each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
+| A new table needs a decision on how its changes reach the ledger | `internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot` |

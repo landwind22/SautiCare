@@ -226,15 +226,16 @@ func made(id uuid.UUID) time.Time {
 // eventTypes are the types that Sauti writes. A test looks for each one that the
 // database's functions name, and every integration test for those that it wrote.
 var eventTypes = []string{
-	"alert.declined", "alert.issued", "alert.no_response", "alert.stood_down",
-	"breach.authority_reconciled", "breach.recorded", "breach.updated", "caller.notified", "consent.updated",
+	"alert.declined", "alert.issued", "alert.no_response", "alert.stood_down", "bridge.call_ended", "bridge.call_started",
+	"breach.authority_reconciled", "breach.recorded", "breach.updated", "caller.notified", "config.published", "config.withdrawn",
+	"consent.updated", "coordinator.acknowledged", "coordinator.call_started", "coordinator.changed",
 	"dispatch.resumed", "dispatch.stopping_rule_breached", "dispatch.suspended", "dsr.created", "dsr.updated",
 	"escalation.acknowledged", "followup.attempted",
 	"incident.classified", "incident.closed", "incident.dispatch_ready", "incident.escalated", "incident.flagged",
 	"incident.forward_acknowledged", "incident.forward_timed_out", "incident.forwarded", "incident.merge_absorbed", "incident.merged",
 	"incident.severity_raised", "incident.split", "incident.unmerged", "privacy.phone_revealed",
-	"responder.accepted", "responder.arrived", "responder.at_facility", "responder.availability_updated", "responder.departed",
-	"responder.gates_updated", "responder.qualifications_updated", "screen.answered", "session.resumed", "session.started",
+	"responder.accepted", "responder.arrived", "responder.at_facility", "responder.availability_updated", "responder.changed", "responder.departed",
+	"responder.duty_set", "responder.gates_updated", "responder.qualifications_updated", "responder.registered", "responder.removed", "screen.answered", "session.resumed", "session.started",
 }
 
 // KnownType reports whether Sauti writes events of this type.

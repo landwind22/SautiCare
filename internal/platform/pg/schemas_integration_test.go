@@ -59,7 +59,7 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
 			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language",
-			"0054_tamper_evident_logs", "0056_cases_that_912_phones_in"},
+			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},
@@ -559,6 +559,54 @@ func TestStackMigratesAfterMainsHistory(t *testing.T) {
 		t.Fatalf("the stack after main's history: %v", err)
 	}
 	checkUSSDStepInserts(t, owner, pgtest.Connect(t, dsn("op_intake")))
+}
+
+// 0056 was on main before 0055. A store that has it gets 0055 afterwards, and must
+// end up the same as a fresh one.
+func TestTheControlLogAfterMainsHistory(t *testing.T) {
+	ctx := pgtest.Context(t)
+	full := operationalUpTo(t, "9999")
+	onMain := operationalUpTo(t, "9999")
+	delete(onMain, "migrations/0055_control_changes.sql")
+	fresh, _ := emptyOperational(t)
+	if _, err := migrate.Run(ctx, fresh, string(pg.StoreOperational), full); err != nil {
+		t.Fatal(err)
+	}
+	late, _ := emptyOperational(t)
+	if _, err := migrate.Run(ctx, late, string(pg.StoreOperational), onMain); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := migrate.Run(ctx, late, string(pg.StoreOperational), full); err != nil || len(got) != 1 {
+		t.Fatalf("after main's history: applied %v, %v", got, err)
+	}
+	catalogue := func(owner *pgx.Conn) []string {
+		rows, err := owner.Query(ctx, `
+			SELECT pg_get_functiondef(oid) || coalesce(proacl::text, '') FROM pg_proc WHERE pronamespace = 'op'::regnamespace
+			UNION ALL SELECT tgrelid::regclass || ' ' || tgenabled::text || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+			UNION ALL SELECT conrelid::regclass || ' ' || conname || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'op'::regnamespace
+			UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'op'
+			UNION ALL SELECT c.oid::regclass || coalesce(c.relacl::text, '') || coalesce(pg_get_viewdef(CASE WHEN c.relkind = 'v' THEN c.oid END), '')
+				FROM pg_class c WHERE c.relnamespace = 'op'::regnamespace
+			UNION ALL SELECT a.attrelid::regclass || '.' || a.attname || format_type(a.atttypid, a.atttypmod) || a.attnotnull || coalesce(a.attacl::text, '')
+				FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'op'::regnamespace AND a.attnum > 0
+			ORDER BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(all) < 1000 {
+			t.Fatalf("%d lines of the catalogue, %v", len(all), err)
+		}
+		return all
+	}
+	want, got := catalogue(fresh), catalogue(late)
+	i := 0
+	for i < min(len(want), len(got)) && want[i] == got[i] {
+		i++
+	}
+	if i < max(len(want), len(got)) {
+		t.Fatalf("the stores differ at line %d of %d and %d:\nfresh %.400q\nlate  %.400q", i, len(want), len(got), want[i:min(i+1, len(want))], got[i:min(i+1, len(got))])
+	}
 }
 
 // A coordinator line rings about two escalations while the store is migrated to

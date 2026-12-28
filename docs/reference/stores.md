@@ -9,6 +9,7 @@ There are five PostgreSQL 18 databases (`sauti_<store>`). Each has an owner role
 | Store | Holds | Retention (RMRP §3) | Destroyed by |
 |---|---|---|---|
 | operational | caller number (ciphertext), location, free text, responder and payment details, events | 12 months after the window closes | key-period destruction (M6) |
+| operational, `op.control_changes` only | who changed a responder's row or duty time, and when a coordinator's line was rung: IDs and codes ([ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)) | 5 years after study completion, as the audit ledger | not built yet (M6) |
 | analytic | study ID and the 10 MEDS fields, parish and landmark, logic version, consent status | 5 years after study completion | analytic key |
 | linkage | study ID ↔ incident ID only | 12 months after the primary paper | HSM key, two approvals |
 | audit | event type, incident ID, staff ID, logic version, hashes | 5 years after study completion | audit key |
@@ -33,7 +34,7 @@ There are five PostgreSQL 18 databases (`sauti_<store>`). Each has an owner role
 | `lk_reader` | linkage | — | EXECUTE `resolve_incident` (four reasons; accessor must be a staff UUID; every call logged, a denied one with reason `disallowed` and no free text) |
 | `md_writer` / `md_reader` | media | INSERT on data columns only (not `created_at`, `transcript_checked_at`) / SELECT `recordings`, `chunks` | — |
 
-No runtime role holds UPDATE or DELETE on events, audit entries or consent rows. Append-only triggers raise `SA403` even for owners on `op.incident_events`, `op.outbox` (except that the relay marks a row as delivered, once), `audit.entries`, `audit.checkpoints`, `analytic.suppression_ledger` and `linkage.access_log`.
+No runtime role holds UPDATE or DELETE on events, audit entries or consent rows. Append-only triggers raise `SA403` even for owners on `op.incident_events`, `op.control_changes`, `op.outbox` (except that the relay marks a row as delivered, once), `audit.entries`, `audit.checkpoints`, `analytic.suppression_ledger` and `linkage.access_log`.
 
 ## Database-enforced invariants
 
@@ -59,6 +60,7 @@ No runtime role holds UPDATE or DELETE on events, audit entries or consent rows.
   - A loaded gazetteer version is frozen even for the owner: no UPDATE, DELETE or TRUNCATE, and no INSERT once the version is published in `op.config_versions` (migration 0007; stages and facilities, migration 0028).
   - An `incident.flagged` event's `flag` is a JSON string (`CHECK incident_events_flag_is_string`, migration 0027). The rule is the table's, so it holds whatever version of the write path runs and on every partition, and every stored history folds.
   - Field status order is enforced in `op.record_field_status` (migration 0048): a VHT records arrival only; departed requires arrived; at_facility requires departed. `op.record_field_exception`, `op.record_pending_tool2` and `op.flag_implausible_arrival` write existing event types. No new table is added (DPO register).
+  - Triggers write a row in `op.control_changes` and an entry for the ledger, whoever makes the change (migration 0055, [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)): for each change of a row in `responders` and `config_versions`, each change of a responder's duty time, the start and the end of a bridge call, and each ring and acknowledgement of a coordinator's line. They do not write when a bridge call was answered, or that a responder was reminded. No role that a program uses can read the table.
   - Lifecycle table.
   - Idempotency and per-incident sequence uniqueness in `op.event_keys`.
   - Monthly partitions with a monitored DEFAULT partition.

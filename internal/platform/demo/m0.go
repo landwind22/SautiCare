@@ -61,7 +61,8 @@ type Report struct {
 	Reference          string
 	T1                 time.Time
 	Events             int
-	LedgerEntries      int64
+	LedgerEntries      int64 // all of them
+	EventEntries       int64 // those about the incident
 	PIIInLedger        bool
 	CheckpointSeq      int64
 	WitnessWritten     bool
@@ -347,12 +348,18 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	r.say("✓ step 3: outbox-relay delivered %d rows to the audit ledger", relayed)
 
 	// Step 4: ledger contents.
-	err = reader.Range(ctx, 1, func(audit.Entry) error { rep.LedgerEntries++; return nil })
+	err = reader.Range(ctx, 1, func(e audit.Entry) error {
+		rep.LedgerEntries++
+		if e.IncidentID != nil {
+			rep.EventEntries++
+		}
+		return nil
+	})
 	if err != nil {
 		return rep, err
 	}
-	if rep.LedgerEntries != int64(rep.Events) {
-		return rep, fmt.Errorf("step 4: ledger has %d entries for %d events", rep.LedgerEntries, rep.Events)
+	if rep.EventEntries != int64(rep.Events) {
+		return rep, fmt.Errorf("step 4: ledger has %d entries for %d events", rep.EventEntries, rep.Events)
 	}
 	records := opstore.New(roPool)
 	_, now, err := records.AuditSpan(ctx)
@@ -384,7 +391,8 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	if rep.PIIInLedger {
 		return rep, errors.New("step 4: a phone number reached the audit ledger")
 	}
-	r.say("✓ step 4: verify-coverage OK: %d ledger entries, one per event; no caller or responder number in any entry", rep.LedgerEntries)
+	r.say("✓ step 4: verify-coverage OK: %d ledger entries, one per event and %d for changes to the gazetteer and the responders; no caller or responder number in any entry",
+		rep.LedgerEntries, rep.LedgerEntries-rep.EventEntries)
 
 	// Step 5: checkpoint.
 	witnessDir := filepath.Join(work, "witness")

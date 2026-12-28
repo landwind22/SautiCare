@@ -333,8 +333,8 @@ func (c *TestCluster) Owner(tb testing.TB, s pg.Store) *pgx.Conn {
 	return connect(tb, c.DSN(s, s.Owner()))
 }
 
-// Rewrite changes the event log or the outbox as only their owner can: with the
-// triggers that protect them switched off. The records that it leaves without their entry, and only those,
+// Rewrite changes a log or the outbox as only their owner can: with the triggers
+// that protect them switched off. The records that it leaves without their entry, and only those,
 // are left out of the check at the end of the test. It fails if it changes nothing.
 func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgconn.CommandTag, error) {
 	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
@@ -344,7 +344,7 @@ func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgc
 		if err := agree(ctx, tx); err != nil {
 			return fmt.Errorf("before the change: %w", err)
 		}
-		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only; ALTER TABLE op.outbox DISABLE TRIGGER USER"); err != nil {
+		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only; ALTER TABLE op.outbox DISABLE TRIGGER USER; ALTER TABLE op.control_changes DISABLE TRIGGER USER"); err != nil {
 			return err
 		}
 		var err error
@@ -354,7 +354,7 @@ func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgc
 		if tag.RowsAffected() == 0 {
 			return errors.New("changed nothing")
 		}
-		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; ALTER TABLE op.outbox ENABLE TRIGGER USER; INSERT INTO op.pgtest_meant SELECT DISTINCT event_id FROM ("+oddities+") o")
+		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; ALTER TABLE op.outbox ENABLE TRIGGER USER; ALTER TABLE op.control_changes ENABLE TRIGGER USER; INSERT INTO op.pgtest_meant SELECT DISTINCT event_id FROM ("+oddities+") o")
 		return err
 	})
 	return tag, err
