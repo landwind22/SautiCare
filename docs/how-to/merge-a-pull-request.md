@@ -8,6 +8,7 @@ Merge every pull request into `main` through the merge gate. The gate is the mer
 
 - `gh` is signed in with write access to the repository.
 - The PR's CI has finished.
+- CodeRabbit has reviewed the last commit. In this repository it starts no review by itself, because the repository is public and has fewer than 10 stars. Post `@coderabbitai review` on the PR, and again after each push. Without a review, the gate can merge after 30 minutes (owner decision O-2).
 - You have answered every CodeRabbit comment *in its thread*. Never resolve a thread by hand to get past the gate.
 - Do not post `@coderabbitai resolve` and do not submit a review as the owner. The gate posts the resolve command itself, and only once every thread verdict is clean.
 
@@ -83,5 +84,5 @@ python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --defer <COMMENT_ID>
 ## Adding a CI job
 
 1. Add the job to `.github/workflows/ci.yml` and its name to `tools/mergegate/required_checks.txt` in the same pull request. `test_required_checks_match_the_ci_jobs` fails if the two disagree.
-2. The ruleset is a GitHub setting, not a file, so the pull request cannot change it. Once the job has passed on the pull request, ask an administrator to add it to ruleset 27260742 as a required check. Do this before the merge: the gate refuses while the ruleset does not require every name in `required_checks.txt`.
+2. The ruleset is a GitHub setting, not a file, so the pull request cannot change it. Once the job has passed on the pull request, ask an administrator to add it to the ruleset "main protection" as a required check. Do this before the merge: the gate refuses while the ruleset does not require every name in `required_checks.txt`.
 3. Run the gate. Other open pull requests then need the job too, and they get it when they update from `main`, as the ruleset's up-to-date rule already requires.
