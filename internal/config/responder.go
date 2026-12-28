@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -76,6 +77,13 @@ func (r Responder) Validate() error {
 	for role := range r.DeclineReasons {
 		if role != "vht" && role != "transporter" {
 			bad("decline_reasons: unknown role %s", role)
+		}
+	}
+	for _, x := range r.DeclineReasons["vht"] {
+		for _, y := range r.DeclineReasons["transporter"] {
+			if x.Code == y.Code && !maps.Equal(x.Label, y.Label) { // one recording says both
+				bad("decline_reasons: %s has another label for each role", x.Code)
+			}
 		}
 	}
 	for name := range r.Menu {

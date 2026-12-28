@@ -26,6 +26,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -104,8 +105,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	catalogue, unread := readCatalogue(env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"))
 	if senv == "production" {
-		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"),
+		if unread != nil {
+			return unread
+		}
+		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, catalogue,
 			env.Default("SAUTI_SOUNDS_DIR", "/var/lib/asterisk/sounds")); err != nil {
 			return err
 		}
@@ -152,6 +157,12 @@ func run(log *slog.Logger) error {
 		TriageDoc: doc, TriageSig: sig, Expectations: exp, Production: senv == "production"})
 	if err != nil {
 		return err
+	}
+	if err := cmp.Or(unread, checkCatalogue(catalogue, ivr.Recordings(built.Machine.AllPrompts(), cfg))); err != nil {
+		if senv == "production" {
+			return err
+		}
+		log.Warn("a call would be silent where a recording is missing", "err", err)
 	}
 	client, err := ari.New(ari.Config{
 		BaseURL: env.Default("SAUTI_ARI_URL", "http://127.0.0.1:8088"), User: env.Default("SAUTI_ARI_USER", "sauti"),

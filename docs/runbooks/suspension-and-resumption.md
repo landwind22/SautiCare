@@ -40,7 +40,7 @@ A caller whose call ended while the suspension was being committed may have hear
 
    It asks you to type `suspend`. If dispatch is already suspended, it says so and records nothing: note your own decision in the study's record.
 
-   In production this is refused while `messages.dispatch_suspended` carries `PENDING-MD-PI` or `PENDING-TRANSLATION`.
+   In production this is refused while `messages.dispatch_suspended` carries `PENDING-MD-PI` or `PENDING-TRANSLATION`. `sautictl` also refuses a configuration that has a fault. It then names the fault and records nothing. Run it again with `--config` and the configuration that the running services use, and the `sautictl` of their release.
 5. To resume, after review with the Medical Director and PI:
 
    ```sh

@@ -150,9 +150,11 @@ func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit stri
 	if st.replays = 0; !m.fixed {
 		st.until = time.Now().Add(m.limit)
 	}
-	cut(op, m.ari, &st.current)
+	_ = cut(op, m.ari, &st.current)
+	st.current = "" // say does not wait a second time for Asterisk to stop it
 	if digit == "1" {
-		err := st.acknowledge(op)
+		// A deadline of its own: Asterisk must not take the time of the answer.
+		_, err := bounded(ctx, m.opTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, st.acknowledge(c) })
 		if err == nil {
 			st.done = true
 			m.say(ctx, ch, st, []string{st.closing})
@@ -211,7 +213,7 @@ func (m *menuCalls) silent(ctx context.Context, ch string, st *menuCall, gen int
 func (m *menuCalls) say(ctx context.Context, ch string, st *menuCall, sounds []string) {
 	op, cancel := context.WithTimeout(ctx, m.opTimeout)
 	defer cancel()
-	cut(op, m.ari, &st.current)
+	_ = cut(op, m.ari, &st.current)
 	st.plays++
 	pb := fmt.Sprintf("%s-%s%d", ch, m.tag, st.plays)
 	st.refused = time.Time{} // the call goes on: a later hang-up has all its tries
