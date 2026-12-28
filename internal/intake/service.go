@@ -597,8 +597,8 @@ func (s *Service) catchUp(ctx context.Context, id uuid.UUID, matched string) (in
 // and failed, the next request would find T2 and record nothing. Before it, a
 // call that is merged at T2 also takes it to the case that it joins.
 func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
-	if !s.d.RedToCoordinator || p.Severity != incident.SevRed {
-		return nil
+	if !s.d.RedToCoordinator || p.Severity != incident.SevRed || p.Channel == string(incident.ChannelConsole) {
+		return nil // a coordinator took down a console case, and knows of it
 	}
 	esc, err := newEvent(p.ID, incident.EvEscalated, incident.ActorSystem, map[string]string{"reason": incident.ReasonRedReport},
 		incident.EscalationKey(incident.ReasonRedReport, ""), "")

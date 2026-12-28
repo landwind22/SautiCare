@@ -53,6 +53,9 @@ const (
 	ChannelUSSDAT  Channel = "ussd_at"
 	ChannelUSSDUCC Channel = "ussd_ucc"
 	ChannelIVR     Channel = "ivr"
+	// ChannelConsole is a case that a coordinator entered (ADR-0073). Nobody
+	// resumes one there: a caller who goes on does so by USSD or voice.
+	ChannelConsole Channel = "console"
 )
 
 // Projection is the current state of one incident, derived from its events.

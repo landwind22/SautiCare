@@ -1,0 +1,32 @@
+-- A coordinator enters a case that 912 phones in (ADR-0073). Used only with the
+-- gated flag ems_phoned_cases on, which waits for the DPO. No table and no
+-- column: a new value of channel, and a flag on the incident.
+
+-- 1. Both lists only grow, so every stored row still satisfies them. A report
+--    entered on the console is never resumed: op.check_session_resumed is as it was.
+ALTER TABLE op.incidents DROP CONSTRAINT incidents_channel_check,
+    ADD CONSTRAINT incidents_channel_check CHECK (channel IN ('ussd_at', 'ussd_ucc', 'ivr', 'console'));
+ALTER TABLE op.sessions DROP CONSTRAINT sessions_channel_check,
+    ADD CONSTRAINT sessions_channel_check CHECK (channel IN ('ussd_at', 'ussd_ucc', 'ivr', 'console'));
+
+-- 2. Who entered it. The answers are the caller's, and intake records them; that
+--    a coordinator took them down from 912 is a staff event, which only the
+--    console may write. Recorded before the first answer, once.
+CREATE FUNCTION op.record_phoned_in(p_incident uuid, p_staff uuid) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+BEGIN
+    IF p_staff IS NULL THEN
+        PERFORM op.reject('entering a case requires staff identity');
+    END IF;
+    PERFORM 1 FROM op.incidents i WHERE i.id = p_incident AND i.channel = 'console';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'incident % was not entered on the console', p_incident USING ERRCODE = 'SA404';
+    END IF;
+    PERFORM op.append_incident_event(p_incident, NULL, 'incident.flagged', jsonb_build_object('flag', 'ems_phoned_in'),
+                                     'staff', p_staff, 'console:phoned_in', NULL);
+END
+$$;
+REVOKE ALL ON FUNCTION op.record_phoned_in(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION op.record_phoned_in(uuid, uuid) TO op_console;

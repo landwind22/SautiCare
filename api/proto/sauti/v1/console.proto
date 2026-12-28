@@ -25,6 +25,8 @@ service ConsoleService {
   rpc AcknowledgeEscalation(AcknowledgeEscalationRequest) returns (AcknowledgeEscalationResponse);
   rpc RevealCallerPhone(RevealCallerPhoneRequest) returns (RevealCallerPhoneResponse);
   rpc CloseIncident(CloseIncidentRequest) returns (CloseIncidentResponse);
+  rpc GetCaseForm(GetCaseFormRequest) returns (GetCaseFormResponse);
+  rpc EnterCase(EnterCaseRequest) returns (EnterCaseResponse);
 
   rpc ListResponders(ListRespondersRequest) returns (ListRespondersResponse);
   rpc GetResponderHistory(GetResponderHistoryRequest) returns (GetResponderHistoryResponse);
@@ -172,6 +174,8 @@ message EMSRecord {
   // Sauti has stopped ringing without saying so: the next call is long overdue.
   // The database judges it, so a wrong clock on a device changes nothing.
   bool desk_calls_stopped = 6;
+  // 912 gave Sauti this case by telephone (ADR-0073). Sauti does not ring it back.
+  google.protobuf.Timestamp phoned_in_at = 7;
 }
 
 message EscalationItem {
@@ -262,6 +266,73 @@ message IncidentDetail {
   repeated AlertView alerts = 3;
   repeated AssignmentView assignments = 4;
   repeated ForwardView forwards = 5;
+}
+
+message GetCaseFormRequest {}
+
+message CaseOption {
+  // The code that EnterCaseRequest takes.
+  string value = 1;
+  string label = 2;
+}
+
+// CaseQuestion is one question of Tool 1, in the words of the catalogue.
+message CaseQuestion {
+  string text = 1;
+  repeated CaseOption options = 2;
+}
+
+message CaseDangerQuestion {
+  string category = 1;
+  string age_band = 2;
+  CaseQuestion question = 3;
+}
+
+message CasePlaces {
+  string ward = 1;
+  CaseQuestion question = 2;
+}
+
+// GetCaseFormResponse is what a coordinator asks when 912 phones a case in
+// (ADR-0073). With ems_phoned_cases off, only enabled is set, and it is false.
+message GetCaseFormResponse {
+  bool enabled = 1;
+  repeated CaseOption languages = 2;
+  CaseQuestion danger = 3;
+  CaseQuestion category = 4;
+  CaseQuestion age_band = 5;
+  // One for each category and age band.
+  repeated CaseDangerQuestion specific_dangers = 6;
+  CaseQuestion ward = 7;
+  // The places of each ward. The last option of each is a place not on the list.
+  repeated CasePlaces places = 8;
+}
+
+message EnterCaseRequest {
+  // A new UUID for each case. Sent again, it gives the same case.
+  string request_id = 1;
+  string language = 2;
+  string danger = 3;
+  string category = 4;
+  string age_band = 5;
+  string specific_danger = 6;
+  string ward = 7;
+  string landmark = 8;
+  // The place in words, only with the landmark "other". It is sealed.
+  string landmark_text = 9;
+  // The number to call back. It is sealed, and no reply contains it.
+  string phone = 10;
+}
+
+message EnterCaseResponse {
+  // The case to talk about with 912: the one that this report joined, if it
+  // joined one that was already open.
+  string incident_id = 1;
+  string reference = 2;
+  bool joined = 3;
+  string severity = 4;
+  // No responder is alerted while dispatch is suspended.
+  bool dispatch_suspended = 5;
 }
 
 message GetEMSLinkRequest {}

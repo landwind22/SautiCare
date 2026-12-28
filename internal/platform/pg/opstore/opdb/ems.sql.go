@@ -49,7 +49,7 @@ LEFT JOIN op.incident_events e
 WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - $1::interval
   AND i.state NOT IN ('closed', 'merged')
-  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']
+  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered', 'ems_phoned_in']
 GROUP BY i.id, i.version, i.t2
 HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - $2::interval, true)
 ORDER BY i.t2
@@ -69,7 +69,7 @@ type DueDeskCallsRow struct {
 }
 
 // Open red incidents that no person at the 912 desk has confirmed, whose last
-// call is long enough ago.
+// call is long enough ago. 912 is not rung about a case that it phoned in.
 func (q *Queries) DueDeskCalls(ctx context.Context, arg DueDeskCallsParams) ([]DueDeskCallsRow, error) {
 	rows, err := q.db.Query(ctx, dueDeskCalls, arg.MaxAge, arg.Retry, arg.MaxRows)
 	if err != nil {

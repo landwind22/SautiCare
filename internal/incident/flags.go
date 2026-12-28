@@ -6,6 +6,8 @@ const (
 	FlagDeskCalled     = "ems_desk_called"     // Sauti rang the 912 desk
 	FlagDeskSeen       = "ems_desk_seen"       // a person at the desk confirmed
 	FlagDeskUnanswered = "ems_desk_unanswered" // nobody confirmed, or there is no number
+	// 912 gave Sauti the case by telephone, and a coordinator entered it (ADR-0073).
+	FlagPhonedIn = "ems_phoned_in"
 	// The responder on scene asks for an ambulance, or takes that back. 912 decides.
 	FlagAmbulanceNeeded    = "ems_ambulance_needed"
 	FlagAmbulanceNotNeeded = "ems_ambulance_not_needed"

@@ -1,0 +1,283 @@
+package intake
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"uuid"
+
+	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/pii"
+)
+
+func phone(t *testing.T, s string) pii.Phone {
+	t.Helper()
+	p, err := pii.ParsePhone(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func entry(t *testing.T) Entry {
+	return Entry{RequestID: uuid.NewV7(), Language: "en", Danger: "yes", Category: "trauma", AgeBand: "age_18_59", SpecificDanger: "yes",
+		Ward: "w01", Landmark: "w01_market", Phone: phone(t, "0772123456")}
+}
+
+// recorder stands in for the console's record of who entered the case.
+type recorder struct {
+	inc *memIncidents
+	at  []int64 // how far the case was each time
+	err error
+}
+
+func (r *recorder) record(_ context.Context, id uuid.UUID) error {
+	p, _ := r.inc.Projection(context.Background(), id)
+	r.at = append(r.at, p.Version)
+	return r.err
+}
+
+// ADR-0073: a case that 912 phones in goes through Tool 1 like a caller's, is
+// dispatched by the same rules, and rings no coordinator: one took it down.
+func TestACaseThat912PhonesInIsDispatchedLikeACallers(t *testing.T) {
+	for _, trigger := range []int{7, 8} {
+		r := redRig(t, trigger, true)
+		rec := &recorder{inc: r.inc}
+		e := entry(t)
+		got, err := r.svc.Enter(context.Background(), e, rec.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := r.inc.Projection(context.Background(), got.IncidentID)
+		if got.Severity != incident.SevRed || got.Joined || got.Suspended || got.Reference != p.Reference || got.Reference == "" {
+			t.Errorf("entered = %+v", got)
+		}
+		if p.Channel != "console" || p.T[2] == nil || p.LastScreen != 8 || p.Landmark != "w01_market" || p.LocationQuality != incident.QualityLandmark || p.Escalated {
+			t.Errorf("trigger %d: the case is %+v", trigger, p)
+		}
+		if !slices.Equal(rec.at, []int64{1}) {
+			t.Errorf("who entered it was recorded at %v, not once and before the first answer", rec.at)
+		}
+		if r.inc.phones[p.ID] != phoneKey(e.Phone) {
+			t.Error("the number to call back is not the session's, so no coordinator can reveal it")
+		}
+		before := len(r.inc.allEvents())
+		again, err := r.svc.Enter(context.Background(), e, rec.record)
+		if err != nil || again != got || len(r.inc.allEvents()) != before {
+			t.Errorf("sent again: %+v, %v, %d events", again, err, len(r.inc.allEvents())-before)
+		}
+	}
+}
+
+// A place that is not on the list is matched as a caller's typed place is, and
+// otherwise the case is sent to the ward and somebody asks for the place.
+func TestAPlaceIn912sWordsIsMatched(t *testing.T) {
+	r := newRig(t, nil, fakeMatcher{location.Normalise("the well"): {LandmarkID: "w01_well", Similarity: 0.9, Found: true}})
+	for text, want := range map[string]string{"the well": incident.QualityFuzzy, "behind the shop": incident.QualityWard} {
+		e := entry(t)
+		e.Category, e.Landmark, e.LandmarkText = "obstetric", incident.LandmarkOther, text
+		got, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := r.inc.Projection(context.Background(), got.IncidentID)
+		if p.LocationQuality != want || slices.Contains(p.Flags, FlagNeedsLocationCallback) != (want == incident.QualityWard) {
+			t.Errorf("%q: %s, flags %v", text, p.LocationQuality, p.Flags)
+		}
+	}
+	if len(r.inc.idents) != 2 {
+		t.Errorf("%d sealed places, want 2", len(r.inc.idents))
+	}
+}
+
+// 912 may phone in a case that its caller has given Sauti already. The report is
+// not taken over by its number, and at dispatch it joins the case that is open,
+// whose reference is the one to read out.
+func TestACaseAlreadyOpenIsJoinedAndNotTakenOver(t *testing.T) {
+	r := redRig(t, 7, false)
+	c := r.dial(t, "S1", "0772123456")
+	c.send("")
+	for _, in := range []string{"1", "1", "1"} {
+		c.send(in) // unfinished: the category is given, no more
+	}
+	first, err := r.svc.Enter(context.Background(), entry(t), (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.IncidentID == c.incidentID() || first.Joined {
+		t.Fatalf("the caller's unfinished report was taken over: %+v", first)
+	}
+	second := entry(t)
+	second.Phone = phone(t, "0772999888")
+	got, err := r.svc.Enter(context.Background(), second, (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Joined || got.IncidentID != first.IncidentID || got.Reference != first.Reference {
+		t.Errorf("entered = %+v, want the case %+v", got, first)
+	}
+}
+
+func TestAnEntryWhileDispatchIsSuspendedSaysSo(t *testing.T) {
+	r := newRig(t, nil, nil)
+	r.suspension.on.Store(true)
+	got, err := r.svc.Enter(context.Background(), entry(t), (&recorder{inc: r.inc}).record)
+	if err != nil || !got.Suspended {
+		t.Fatalf("entered = %+v, %v", got, err)
+	}
+	if p, _ := r.inc.Projection(context.Background(), got.IncidentID); !p.Escalated {
+		t.Error("no coordinator is told that nobody was alerted")
+	}
+}
+
+// Nothing is opened for a form that lacks an answer, and an answer that is not on
+// the form is refused. "Somewhere else" is not: Sauti cannot send anybody there.
+func TestAnIncompleteEntryOpensNoCase(t *testing.T) {
+	for field, spoil := range map[string]func(*Entry){
+		"language":        func(e *Entry) { e.Language = "" },
+		"danger":          func(e *Entry) { e.Danger = "maybe" },
+		"category":        func(e *Entry) { e.Category = "" },
+		"age_band":        func(e *Entry) { e.AgeBand = "" },
+		"specific_danger": func(e *Entry) { e.SpecificDanger = "unknown" },
+		"ward":            func(e *Entry) { e.Ward = location.WardElsewhere },
+		"landmark":        func(e *Entry) { e.Landmark = "w02_market" },
+		"landmark_text": func(e *Entry) {
+			e.Landmark, e.LandmarkText = incident.LandmarkOther, "a place in more than twenty letters"
+		},
+		"phone": func(e *Entry) { e.Phone = pii.Phone{} },
+	} {
+		r := newRig(t, nil, nil)
+		e := entry(t)
+		spoil(&e)
+		_, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record)
+		var lacks *EntryError
+		if !errors.As(err, &lacks) || lacks.Field != field {
+			t.Errorf("%s: %v", field, err)
+		}
+		if n := len(r.inc.allEvents()); n != 0 {
+			t.Errorf("%s: %d events for a refused entry", field, n)
+		}
+	}
+}
+
+// The same request with other answers is refused: the first ones stand.
+func TestAnEntryIsNotChangedByItsRepeat(t *testing.T) {
+	r := newRig(t, nil, nil)
+	e := entry(t)
+	got, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Danger, e.SpecificDanger = "no", "no"
+	if _, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record); !errors.Is(err, ErrEnteredDifferently) {
+		t.Fatalf("err = %v", err)
+	}
+	if p, _ := r.inc.Projection(context.Background(), got.IncidentID); p.Danger != "yes" || p.Severity != incident.SevRed {
+		t.Errorf("the case is now %+v", p)
+	}
+}
+
+// Whichever write fails, and whether or not it took effect, sending the entry
+// again ends in the case that an undisturbed entry gives.
+func TestAnEntryThatFailedIsCompletedByItsRepeat(t *testing.T) {
+	want := func() []incident.EventType {
+		r := newRig(t, nil, nil)
+		e := entry(t)
+		e.Landmark, e.LandmarkText = incident.LandmarkOther, "the well"
+		if _, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record); err != nil {
+			t.Fatal(err)
+		}
+		return kinds(r.inc.allEvents())
+	}()
+	failed := 0
+	for _, after := range []bool{false, true} {
+		for at := 1; at <= 20; at++ {
+			mem := newMemIncidents()
+			f := &faultyIncidents{memIncidents: mem, failAt: at, after: after}
+			r := newRigWith(t, f, mem, nil, nil, 7)
+			e := entry(t)
+			e.Landmark, e.LandmarkText = incident.LandmarkOther, "the well"
+			_, err := r.svc.Enter(context.Background(), e, (&recorder{inc: mem}).record)
+			if err != nil {
+				failed++
+				if _, err = r.svc.Enter(context.Background(), e, (&recorder{inc: mem}).record); err != nil {
+					t.Fatalf("write %d (after %v): the repeat failed: %v", at, after, err)
+				}
+			}
+			if got := kinds(mem.allEvents()); !slices.Equal(got, want) || len(mem.sessions) != 1 || len(mem.idents) != 1 {
+				t.Errorf("write %d (after %v): %v, want %v", at, after, got, want)
+			}
+		}
+	}
+	if failed < 20 {
+		t.Errorf("only %d writes failed: the sweep does not reach every write", failed)
+	}
+}
+
+// Without a record of who entered it, the case gets no answer.
+func TestACaseIsNotAnsweredBeforeItsAuthorIsRecorded(t *testing.T) {
+	r := newRig(t, nil, nil)
+	rec := &recorder{inc: r.inc, err: errInjected}
+	e := entry(t)
+	if _, err := r.svc.Enter(context.Background(), e, rec.record); !errors.Is(err, errInjected) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(r.inc.allEvents()); n != 1 {
+		t.Errorf("%d events, want only the start", n)
+	}
+	rec.err = nil
+	if got, err := r.svc.Enter(context.Background(), e, rec.record); err != nil || got.Severity != incident.SevRed {
+		t.Errorf("the repeat: %+v, %v", got, err)
+	}
+}
+
+// The form offers every answer that Enter takes, and no other.
+func TestEveryAnswerOnTheFormIsTaken(t *testing.T) {
+	r := newRig(t, nil, nil)
+	f := r.svc.EntryForm()
+	if len(f.SpecificDanger) != len(f.Category.Options)*len(f.AgeBand.Options) || len(f.Landmark) != len(f.Ward.Options) {
+		t.Fatalf("%d danger questions, %d lists of places", len(f.SpecificDanger), len(f.Landmark))
+	}
+	try := func(e Entry) {
+		t.Helper()
+		if _, err := r.svc.Enter(context.Background(), e, (&recorder{inc: r.inc}).record); err != nil {
+			t.Errorf("%+v: %v", e, err)
+		}
+	}
+	for _, q := range f.SpecificDanger {
+		if q.Prompt.Text == "" {
+			t.Errorf("%s, %s: no question", q.Category, q.AgeBand)
+		}
+		for _, o := range q.Prompt.Options {
+			e := entry(t)
+			e.Category, e.AgeBand, e.SpecificDanger = q.Category, q.AgeBand, o.Value
+			try(e)
+		}
+	}
+	for _, places := range f.Landmark {
+		for _, o := range places.Options {
+			e := entry(t)
+			if e.Ward, e.Landmark = places.Key, o.Value; o.Value == incident.LandmarkOther {
+				e.LandmarkText = "the well"
+			}
+			try(e)
+		}
+	}
+	for _, o := range f.Danger.Options {
+		for _, l := range f.Language.Options {
+			e := entry(t)
+			e.Danger, e.Language = o.Value, l.Value
+			try(e)
+		}
+	}
+}
+
+func kinds(evs []incident.Event) []incident.EventType {
+	out := make([]incident.EventType, len(evs))
+	for i, e := range evs {
+		out[i] = e.Type
+	}
+	return out
+}

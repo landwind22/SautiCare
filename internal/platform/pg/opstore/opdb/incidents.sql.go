@@ -921,7 +921,7 @@ const mostReportsFromOneNumber = `-- name: MostReportsFromOneNumber :one
 SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
     SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
       JOIN op.incidents i ON i.id = s.incident_id
-     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL
+     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL AND s.channel <> 'console'
        AND i.created_at >= now() - $1::interval
      GROUP BY s.phone_mac) n
 `
@@ -930,7 +930,8 @@ SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
 // count only: intake-gw exports it, so that a person hears of a number that
 // keeps reporting. It is never blocked (nobody is turned away). now(), not
 // clock_timestamp(): only a stable time can use the index. A report opened
-// earlier and taken up again does not count.
+// earlier and taken up again does not count, nor does a case that a coordinator
+// entered: nobody rang Sauti from that number.
 func (q *Queries) MostReportsFromOneNumber(ctx context.Context, within pgtype.Interval) (int32, error) {
 	row := q.db.QueryRow(ctx, mostReportsFromOneNumber, within)
 	var reports int32

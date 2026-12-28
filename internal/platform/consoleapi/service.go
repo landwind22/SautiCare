@@ -59,6 +59,7 @@ type Store interface {
 	ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UUID, reason string, staffID uuid.UUID) (opstore.ConsoleRevealedPhone, error)
 	ConsoleAcknowledgeEscalation(ctx context.Context, incidentID uuid.UUID, seq int64, staffID uuid.UUID) error
 	ConsoleCloseIncident(ctx context.Context, incidentID uuid.UUID, reason string, staffID uuid.UUID) (string, error)
+	ConsoleRecordPhonedIn(ctx context.Context, incidentID, staffID uuid.UUID) error
 	ConsoleListResponders(ctx context.Context) ([]responder.Responder, error)
 	ConsoleGetResponderByID(ctx context.Context, id uuid.UUID) (responder.Responder, error)
 	ConsoleSetResponderGates(ctx context.Context, id uuid.UUID, g responder.Gates, staffID uuid.UUID) error
@@ -1236,7 +1237,8 @@ func toIncidentPB(in opstore.ConsoleIncident) *v1.IncidentSummary {
 	}
 	if e := in.EMS; e != nil {
 		out.Ems = &v1.EMSRecord{DeskCalls: toInt32(e.DeskCalls), DeskLastCallAt: tsOptPB(e.DeskLastCallAt), DeskConfirmedAt: tsOptPB(e.DeskConfirmedAt),
-			DeskUnansweredAt: tsOptPB(e.DeskUnansweredAt), AmbulanceAskedAt: tsOptPB(e.AmbulanceAskedAt), DeskCallsStopped: e.DeskCallsStopped}
+			DeskUnansweredAt: tsOptPB(e.DeskUnansweredAt), AmbulanceAskedAt: tsOptPB(e.AmbulanceAskedAt), DeskCallsStopped: e.DeskCallsStopped,
+			PhonedInAt: tsOptPB(e.PhonedInAt)}
 	}
 	if in.ZoneCol != nil && in.ZoneRow != nil {
 		out.HasZone = true
