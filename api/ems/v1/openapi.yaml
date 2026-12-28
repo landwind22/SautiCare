@@ -72,7 +72,7 @@ info:
     `pseudonym` points to a person's record without naming the person. `operational` and `link` say nothing about a person.
   contact:
     name: Sauti engineering
-    url: https://github.com/mpairwe7/SautiCare/issues
+    url: https://github.com/landwind22/SautiCare/issues
 x-owner: Sauti engineering (repository owner)
 servers:
   - url: https://127.0.0.1:7870/ems/v1

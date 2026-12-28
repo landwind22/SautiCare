@@ -64,6 +64,17 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 Migration 0056 reached `main` before 0055. The migrator accepts both orders, and `internal/platform/pg/schemas_integration_test.go::TestTheControlLogAfterMainsHistory` compares the two on empty stores: functions, triggers, constraints, indexes, columns, and privileges.
 
+## The repository moved on 28 December 2026
+
+The project now lives at [landwind22/SautiCare](https://github.com/landwind22/SautiCare). Before that it was at [mpairwe7/SautiCare](https://github.com/mpairwe7/SautiCare). The commits are the same in both, up to the merge of PR 64 (`1795341`).
+
+- **Pull request numbers start again at 1.** A number without a link, in a page, a decision record or a commit up to PR 67, belongs to the first repository. Link every number of the new one.
+- **Pull requests, reviews and issues did not move.** Issues 16, 39, 52 and 66 are still open in the first repository.
+- **`main` has the same protection rules.** They were copied on the day of the move.
+- **The first merge did not use the [merge gate](../how-to/merge-a-pull-request.md), by the owner's decision for that one time.** It was [pull request 1 of the new repository](https://github.com/landwind22/SautiCare/pull/1), which has the same commit as [PR 67](https://github.com/mpairwe7/SautiCare/pull/67). The push that put the project on `main` replaced a starter commit. The amendment gate then had no common commit to compare with, so CI on `main` could not pass, and the merge gate refused. All 11 checks had passed on the pull request, and CI passed on the merge commit (`8761122`).
+- **Nobody is a code owner yet.** `mpairwe7` has no access to the new repository, so GitHub ignores every line of `.github/CODEOWNERS` there.
+- **CodeRabbit had not reviewed anything there on the day of the move.** The merge gate merges without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)).
+
 ## Built and switched off
 
 Each switch is in `config/gated/`, and the committed value keeps it off. The [configuration reference](configuration.md) says what each one does.

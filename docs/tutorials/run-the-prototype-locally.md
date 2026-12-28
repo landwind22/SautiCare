@@ -48,7 +48,7 @@ On macOS, Homebrew's `postgresql@18` should provide the programs, but this has n
 ## 2. Get the code
 
 ```bash
-git clone https://github.com/mpairwe7/SautiCare.git
+git clone https://github.com/landwind22/SautiCare.git
 cd SautiCare
 ```
 

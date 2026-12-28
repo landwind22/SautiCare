@@ -14,7 +14,7 @@ Merge every pull request into `main` through the merge gate. The gate is the mer
 ## 1. Dry run
 
 ```bash
-python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --dry-run
+python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --dry-run
 ```
 
 The dry run reads everything and writes nothing. It prints one line per gate that passed, then either `would merge #<PR> at <sha>` or `mergegate: REFUSED: <reason>`.
@@ -45,7 +45,7 @@ The dry run reads everything and writes nothing. It prints one line per gate tha
 3. defer the thread explicitly:
 
 ```bash
-python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --dry-run --defer <COMMENT_ID>=<ISSUE>
+python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --dry-run --defer <COMMENT_ID>=<ISSUE>
 ```
 
 `COMMENT_ID` is the number in the thread's `discussion_r…` link. The gate accepts a deferral only to an open issue, and only when CodeRabbit's own last word in the thread says that no further change is needed in this PR, for example `I do not see another code or plan change needed in this PR`, and no sentence of that reply objects to the merge: none opens with "However" or "But", and none asks for a change before the merge or in this PR. The merge commit records it.
@@ -54,7 +54,7 @@ python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --dry-run --defer <COM
 - If it raises nothing new, or you have already fixed what it asked, accept the thread:
 
   ```bash
-  python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --dry-run --accept <COMMENT_ID>
+  python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --dry-run --accept <COMMENT_ID>
   ```
 
   The gate accepts it only if CodeRabbit has the last word and that reply ends with its own resolution line. The merge commit records the acceptance with the reply's link, its time and CodeRabbit's words. If CodeRabbit adds or edits a reply in that thread while the gate runs, the acceptance no longer applies and the gate refuses: read the new reply, then run the gate again.
@@ -65,13 +65,13 @@ python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --dry-run --defer <COM
 Run the gate without `--dry-run`. Nobody approves the PR first (owner decision O-1):
 
 ```bash
-python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR>
+python3 -m tools.mergegate --repo landwind22/SautiCare <PR>
 ```
 
 If you deferred or accepted a thread in the dry run, give every `--defer` and `--accept` argument again. The dry run recorded nothing, so without them the gate refuses those threads:
 
 ```bash
-python3 -m tools.mergegate --repo mpairwe7/SautiCare <PR> --defer <COMMENT_ID>=<ISSUE> --accept <COMMENT_ID>
+python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --defer <COMMENT_ID>=<ISSUE> --accept <COMMENT_ID>
 ```
 
 | Exit code | Meaning |
