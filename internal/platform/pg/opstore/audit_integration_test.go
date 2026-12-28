@@ -174,6 +174,9 @@ func TestControlChangesAreLogged(t *testing.T) {
 	}
 	_, err = owner.Exec(ctx, `INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('Jane.Doe', 'Jane.Doe', 'Jane.Doe'); DELETE FROM op.config_versions WHERE kind = 'Jane.Doe'`)
 	do("config", err)
+	_, err = owner.Exec(ctx, `UPDATE op.responders SET ward = 'jane.doe';
+		INSERT INTO op.bridge_calls (id, incident_id, initiated_by, ended_at, result) SELECT uuidv7(), incident_id, 'transporter', now(), 'failed' FROM op.coordinator_calls`)
+	do("a hand in the ward and a bridge call", err)
 	_, err = owner.Exec(ctx, `UPDATE op.coordinator_calls SET calls = calls;
 		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
 		UPDATE op.coordinator_calls SET last_call_at = NULL;
@@ -195,7 +198,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 	got := changes(t, r.c, 0)
 	want := []string{
 		`config.published {"by": "op_owner", "fingerprint": "sha256:*"}`,
-		`responder.registered {"by": "op_console", "now": {*"kit_ok": true*}, "changed": [*"name_ct"*"phone_ct"*]}`,
+		`responder.registered {"by": "op_console", "now": {*"ward": "*", *"kit_ok": true*}, "changed": [*"name_ct"*"phone_ct"*]}`,
 		`responder.duty_set {"by": "op_intake", "change": "insert", "source": "ussd"}`,
 		`responder.changed {"by": "op_console", "now": {"kit_ok": false, "insured_until": "2030-01-02T03:04:05+00:00"}, "changed": ["insured_until", "kit_ok"]}`,
 		`responder.duty_set {"by": "op_console", "change": "update", "source": "ussd"}`,
@@ -209,6 +212,9 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`coordinator.acknowledged {"by": "op_ivr", "seq": *, "again": true} about an incident`,
 		`config.published {"by": "op_owner", "fingerprint": "(no sha256)"}`,
 		`config.withdrawn {"by": "op_owner", "fingerprint": "(no sha256)"}`,
+		`responder.changed {"by": "op_owner", "now": {}, "changed": ["ward"]}`,
+		`bridge.call_started {"by": "op_owner", "party": "transporter"} about an incident`,
+		`bridge.call_ended {"by": "op_owner", "party": "transporter", "result": "failed"} about an incident`,
 		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": true} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
@@ -221,7 +227,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 		}
 	}
 	for what, sql := range map[string]string{
-		"rows that show a name or number": `SELECT payload::text FROM op.control_changes WHERE payload::text ~ '"(name_ct|phone_ct|[a-z_]*phone_mac)":|Jane'`,
+		"rows that show a name or number": `SELECT payload::text FROM op.control_changes WHERE payload::text ~* '"(name_ct|phone_ct|[a-z_]*phone_mac)":|jane'`,
 		// Programs can read the outbox, and not the log.
 		"entries that show which responder": `SELECT o.payload::text FROM op.outbox o JOIN op.control_changes c ON c.id = (o.payload->>'event_id')::uuid
 			WHERE strpos(o.payload::text, c.payload->>'responder') > 0`,

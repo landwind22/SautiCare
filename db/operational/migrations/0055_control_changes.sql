@@ -54,7 +54,8 @@ $$;
 
 --    The register of responders. It shows the columns that the Data Protection
 --    Officer approved. Any other, such as the name, the number, the skills or one
---    that is added later, is named when it changes, and never shown.
+--    that is added later, is named when it changes, and never shown. A ward is shown
+--    if a gazetteer has it: a table's owner could write a name there.
 CREATE FUNCTION op.log_responder() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
@@ -68,7 +69,8 @@ DECLARE
 BEGIN
     SELECT jsonb_agg(k ORDER BY k),
            jsonb_object_agg(k, v_new -> k) FILTER (WHERE k IN ('role', 'ward', 'status', 'certified_at', 'certified_until',
-               'insured_until', 'kit_ok', 'research_consent'))
+               'insured_until', 'kit_ok', 'research_consent')
+               AND (k <> 'ward' OR EXISTS (SELECT 1 FROM op.wards w WHERE w.id = v_new ->> k)))
       INTO v_changed, v_now
       FROM jsonb_object_keys(v_old || v_new) k
      WHERE k NOT IN ('id', 'created_at', 'updated_at') AND v_old -> k IS DISTINCT FROM v_new -> k;
@@ -112,7 +114,8 @@ AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
         PERFORM op.log_change('bridge.call_started', NEW.incident_id, jsonb_build_object('call', NEW.id, 'party', NEW.initiated_by));
-    ELSE
+    END IF;
+    IF NEW.ended_at IS NOT NULL THEN -- also a call that somebody at a terminal adds when it is over
         PERFORM op.log_change('bridge.call_ended', NEW.incident_id, jsonb_build_object('call', NEW.id, 'party', NEW.initiated_by, 'result', NEW.result));
     END IF;
     RETURN NULL;
