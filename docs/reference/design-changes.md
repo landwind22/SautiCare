@@ -72,7 +72,7 @@ The project now lives at [landwind22/SautiCare](https://github.com/landwind22/Sa
 - **Pull requests, reviews and issues did not move.** Issues 16, 39, 52 and 66 are still open in the first repository.
 - **`main` has the same protection rules.** They were copied on the day of the move.
 - **The first merge did not use the [merge gate](../how-to/merge-a-pull-request.md), by the owner's decision for that one time.** It was [pull request 1 of the new repository](https://github.com/landwind22/SautiCare/pull/1), which has the same commit as [PR 67](https://github.com/mpairwe7/SautiCare/pull/67). The push that put the project on `main` replaced a starter commit. The amendment gate then had no common commit to compare with, so CI on `main` could not pass, and the merge gate refused. All 11 checks had passed on the pull request, and CI passed on the merge commit (`8761122`).
-- **Nobody is a code owner yet.** `mpairwe7` has no access to the new repository, so GitHub ignores every line of `.github/CODEOWNERS` there.
+- **Nobody is a code owner yet.** `mpairwe7` has no access to the new repository, so GitHub ignores every line of `.github/CODEOWNERS` there and tells nobody about a change. Their review is not enforced, by the owner's decision O-1 in the [evaluation audit](../explanation/evaluation-audit-2026-11.md), so a merge does not wait for it.
 - **CodeRabbit had not reviewed anything there on the day of the move.** The merge gate merges without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)).
 
 ## Built and switched off
