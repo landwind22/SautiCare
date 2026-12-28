@@ -85,7 +85,7 @@ type alertCall struct {
 	attempt  uuid.UUID
 	alert    dispatch.AnsweredAlert
 	reasons  bool // the reason list is being heard
-	changing bool // the other menu was asked for and has not begun: a key is still meant for the one before
+	changing bool // another menu was asked for and has not begun: a key is still meant for the one before
 	plays    int
 	done     bool
 	current  string    // the prompt being heard: a key cuts it
@@ -249,7 +249,8 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		if e.Found {
 			a.c.Log.Warn("alert call found with nobody serving it; it begins again", "alert", alert.AlertID)
 		}
-		st := &alertCall{attempt: attempt, alert: alert, plays: firstPlay(e)}
+		// The last leader's menu may still play, and its 1 could be a reason to decline.
+		st := &alertCall{attempt: attempt, alert: alert, plays: firstPlay(e), changing: e.Found}
 		a.mu.Lock()
 		a.calls[e.ChannelID] = st
 		a.mu.Unlock()

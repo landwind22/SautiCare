@@ -112,10 +112,40 @@ func TestAnAnsweredCallIsServedByTheNextLeader(t *testing.T) {
 		if p := r.ari.played(); len(p) != 2 || !slices.Equal(p[1], r.first) || r.ari.pbs[0] == r.ari.pbs[1] {
 			t.Fatalf("played %v as %v, want the message once more under a name of its own", p, r.ari.pbs)
 		}
+		next.Handle(t.Context(), Event{Type: EventPlaybackStarted, ChannelID: r.ch, PlaybackID: r.ari.pbs[1]})
 		next.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: r.ch, Digit: "1"})
 		r.ari.finish(t, next, r.ch)
 		if r.recorded() != 1 || r.ari.hangups(r.ch) != 1 {
 			t.Fatalf("recorded %d, hung up %d", r.recorded(), r.ari.hangups(r.ch))
+		}
+	})
+}
+
+// Asterisk goes on with the reasons for a decline that the last leader began, and
+// says the alert after them. A key for a reason must not accept the alert.
+func TestAReasonOfTheLastLeadersMenuAcceptsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		begin(t, c, a, ch)
+		c.forget()
+		a.channels = []ari.Channel{{ID: ch, App: "sauti-alerts", Args: a.args[0], Up: true}}
+		next, err := NewAlertCalls(c.c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := adopt(t.Context(), Outbound{ARI: a, App: "sauti-alerts", Alerts: next, Log: slog.New(slog.DiscardHandler)}); err != nil {
+			t.Fatal(err)
+		}
+		next.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"}) // "carrying a passenger"
+		if st.accepted != 0 || len(st.declined) != 0 {
+			t.Fatalf("accepted %d, declined %v", st.accepted, st.declined)
+		}
+		begin(t, next, a, ch)
+		next.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted != 1 {
+			t.Fatal("the alert that has begun takes no key")
 		}
 	})
 }
