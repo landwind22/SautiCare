@@ -322,7 +322,8 @@ func TestASilentCallerIsPutThrough(t *testing.T) {
 // A caller who is being put through holds the coordinator's line, so that
 // Sauti's own call about the same case does not make it busy for them. An
 // emergency waits for that two minutes at most, whoever holds the line and
-// whichever process leads.
+// whichever process leads. Then the line is rung as if no caller held it: with one
+// call only, a newer and graver case could take the place of the one that waits.
 func TestTheLineIsLeftToACallerWhoIsPutThrough(t *testing.T) {
 	caller := ari.Channel{ID: "caller", Context: FallbackContext}
 	for name, tc := range map[string]struct {
@@ -336,7 +337,9 @@ func TestTheLineIsLeftToACallerWhoIsPutThrough(t *testing.T) {
 		"while they are put through":     {channels: []ari.Channel{caller}, waits: callerHolds - time.Second},
 		"after two minutes":              {channels: []ari.Channel{caller}, waits: callerHolds, want: 1},
 		"with a second line":             {channels: []ari.Channel{caller}, lines: 2, want: 1},
+		"a second line, and two minutes": {channels: []ari.Channel{caller}, lines: 2, waits: callerHolds, want: 2},
 		"two callers and two lines":      {channels: []ari.Channel{caller, caller}, lines: 2},
+		"the same after two minutes":     {channels: []ari.Channel{caller, caller}, lines: 2, waits: callerHolds, want: 2},
 		"they are gone":                  {want: 1},
 		"other calls":                    {channels: []ari.Channel{{ID: "back", Context: FallbackContext, App: "sauti-ivr"}, {ID: "c", Context: "from-trunk"}}, want: 1},
 		"when Asterisk does not say":     {channels: []ari.Channel{caller}, failList: 1, want: 1},

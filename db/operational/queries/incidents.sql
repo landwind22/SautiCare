@@ -263,21 +263,35 @@ WHERE state NOT IN ('closed', 'merged') AND (last_screen < 8 OR t2 IS NULL)
 ORDER BY updated_at
 LIMIT 500;
 
+-- name: ToldOfRed :one
+-- Whether the coordinator line has rung as red_report (ADR-0073) about the case of
+-- this report: about the case itself, or about a report that has joined it. A
+-- merge takes an acknowledged ring no further, so it stays with its report.
+SELECT EXISTS (SELECT FROM op.incidents m JOIN op.incidents i ON i.id = coalesce(m.merged_into, m.id)
+                 JOIN op.incident_events e
+                   ON e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                WHERE m.id = sqlc.arg(incident_id)::uuid AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report');
+
 -- name: UntoldRed :many
 -- Open cases with a red report of the last day whose place is known, and about
--- which the coordinator line has never been rung as red_report (ADR-0073). The
+-- which the coordinator line has never been rung as red_report (ToldOfRed). The
 -- report may be one that has joined the case. What counts is how each report was
 -- classified itself: joining raises the severity of the case. One that a
--- coordinator entered counts only if it was left unfinished.
+-- coordinator entered counts only if it was left unfinished: no answer came from
+-- the form for a while. What Sauti records about the case is no such answer.
 SELECT i.id FROM op.incidents i
 WHERE i.state NOT IN ('closed', 'merged')
   AND NOT EXISTS (SELECT FROM op.incident_events e
-                   WHERE e.incident_id = i.id AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+                   WHERE e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                     AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
   AND EXISTS (SELECT FROM op.incidents r
                WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
                  AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
                  AND (r.channel <> 'console'
-                      OR r.last_screen < 8 AND r.created_at < clock_timestamp() - sqlc.arg(idle_seconds)::int * interval '1 second')
+                      OR r.last_screen < 8
+                         AND NOT EXISTS (SELECT FROM op.incident_events h
+                                          WHERE h.incident_id = r.id AND h.actor_kind = 'caller'
+                                            AND h.recorded_at >= clock_timestamp() - sqlc.arg(idle_seconds)::int * interval '1 second'))
                  AND EXISTS (SELECT FROM op.incident_events c
                               WHERE c.incident_id = r.id AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red'))
 ORDER BY i.created_at

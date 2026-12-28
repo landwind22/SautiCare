@@ -520,8 +520,8 @@ type CoordinatorCallsConfig struct {
 // through hold the line: three rings of 30 s, and the messages between them. It
 // is measured on the emergency that waits longest, by the store's clock. So
 // neither a long conversation, nor one caller after another, nor a change of
-// leader holds it back for longer: the line is then rung, and after a few rings
-// the backup line too.
+// leader holds it back for longer: the line is then rung as if no caller held it,
+// and after a few rings the backup line too.
 const callerHolds = 2 * time.Minute
 
 // CallersPutThrough reads from Asterisk which calls are in the fallback dialplan.
@@ -566,8 +566,9 @@ type CoordinatorCalls struct {
 }
 
 // leftByCallers is how many of the free calls of the line are left once each
-// caller who is put through has one. If Asterisk or the store does not answer,
-// or an emergency has waited long enough, the line is rung.
+// caller who is put through has one. All are if Asterisk or the store does not
+// answer, or if an emergency has waited long enough. Fewer would not do: the
+// gravest case is rung about first, and not the one that has waited.
 func (k *CoordinatorCalls) leftByCallers(ctx context.Context, free int) int {
 	if k.c.Callers == nil {
 		return free
@@ -577,20 +578,20 @@ func (k *CoordinatorCalls) leftByCallers(ctx context.Context, free int) int {
 		k.c.Log.Error("Asterisk did not say which callers are put through; ringing the coordinator line", "err", err)
 		return free
 	}
-	if free > len(ids) {
-		return free - len(ids)
+	if len(ids) == 0 {
+		return free
 	}
 	waited, err := bounded(ctx, k.c.OpTimeout, func(c context.Context) (time.Duration, error) {
 		return k.c.Store.CoordinatorCallWaits(c, k.c.Retry)
 	})
 	if err != nil {
 		k.c.Log.Error("the store did not say how long the coordinator line has not been rung; ringing it", "err", err)
-		return 1
+		return free
 	}
 	if waited >= callerHolds {
-		return 1
+		return free
 	}
-	return 0
+	return max(free-len(ids), 0)
 }
 
 // lineUnknownFor is how long a line that may be in use is not rung. After that

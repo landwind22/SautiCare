@@ -87,6 +87,12 @@ func (s *Store) ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error) {
 	return red, mapErr(err)
 }
 
+// ToldOfRed implements intake.Reader.
+func (s *Store) ToldOfRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	told, err := s.q.ToldOfRed(ctx, pgID(id))
+	return told, mapErr(err)
+}
+
 // ReportWaits reports whether a report that OpenReportsForCaller found still
 // waits for somebody: nobody has accepted it, and its caller cannot go on with
 // it, having done nothing in it within window (FindResumable; op_ivr).

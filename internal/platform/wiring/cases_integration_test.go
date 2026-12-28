@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/pii"
@@ -243,9 +244,24 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 	if ids := untold(); len(ids) != 0 {
 		t.Errorf("listed while a coordinator is entering it: %v", ids)
 	}
+	// They are also still at it if they began long ago and sent the form again.
+	// What Sauti records about the case itself is no sign of them.
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := r.c.Owner(t, pg.StoreOperational).Exec(r.ctx, sql, alone); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.age(t, alone, 3*time.Minute)
+	exec(`UPDATE op.incidents SET updated_at = clock_timestamp() WHERE id = $1`)
+	exec(`UPDATE op.incident_events SET actor_kind = 'caller' WHERE incident_id = $1 AND type = 'screen.answered'`)
+	exec(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND type = 'incident.dispatch_ready'`)
 	if ids := untold(); !slices.Equal(ids, []uuid.UUID{alone}) {
 		t.Errorf("an entry that was left unfinished: listed %v, want %s", ids, alone)
+	}
+	exec(`UPDATE op.incident_events SET recorded_at = clock_timestamp() WHERE incident_id = $1 AND payload ->> 'field' = 'landmark'`)
+	if ids := untold(); len(ids) != 0 {
+		t.Errorf("listed while a coordinator is entering it again: %v", ids)
 	}
 	r.age(t, alone, 24*time.Hour)
 	if ids := untold(); len(ids) != 0 {
@@ -261,6 +277,56 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 	r.answered(t, incident.SevYellow)
 	if ids := untold(); len(ids) != 0 {
 		t.Errorf("a yellow report is listed: %v", ids)
+	}
+}
+
+// A coordinator was rung about a red report and has acknowledged it, and then the
+// report joins a case that nobody rang about. The line has rung for that case: the
+// caller's next step does not ring it again, and nor does the sweeper.
+func TestAnAcknowledgedRedReportRingsNoSecondTime(t *testing.T) {
+	r := newEngineRig(t, nil)
+	o := options(t, r.c, false)
+	o.Config.Flags.RedToCoordinator, o.Config.Intake.DispatchTriggerScreen = true, 8
+	in, err := wiring.BuildIntake(r.ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := r.answered(t, incident.SevYellow)
+	// The number is withheld, so the caller is asked for one once the place is known.
+	turn, err := in.Service.StartIVR(r.ctx, "ch-acked", pii.Phone{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := func(a string) {
+		t.Helper()
+		if turn, err = in.Service.AnswerIVR(r.ctx, turn.Call, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, a := range []string{"1", "1", "2", "3", "1", "1", "1"} {
+		answer(a)
+	}
+	calls, err := r.ivr.ClaimCoordinatorCalls(r.ctx, 2*time.Minute, 5)
+	if err != nil || len(calls) != 1 || calls[0].IncidentID != turn.Call.IncidentID || !slices.Contains(calls[0].Reasons, incident.ReasonRedReport) {
+		t.Fatalf("the line rings about %+v, %v, want the red report", calls, err)
+	}
+	if err := r.ivr.AcknowledgeCoordinatorCall(r.ctx, calls[0].IncidentID, calls[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	answer("0772999888")
+	if p, err := r.intake.Projection(r.ctx, turn.Call.IncidentID); err != nil || p.MergedInto == nil || *p.MergedInto != open {
+		t.Fatalf("the report did not join the case: %+v, %v", p, err)
+	}
+	if ids, err := r.intake.ListUntoldRed(r.ctx, 2*time.Minute); err != nil || len(ids) != 0 {
+		t.Errorf("listed %v, %v: the coordinator knows of it", ids, err)
+	}
+	if _, err := in.Service.CatchUp(r.ctx, turn.Call.IncidentID); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := r.ivr.ClaimCoordinatorCalls(r.ctx, time.Microsecond, 5); err != nil || slices.ContainsFunc(calls, func(c dispatch.CoordinatorCall) bool {
+		return slices.Contains(c.Reasons, incident.ReasonRedReport)
+	}) {
+		t.Errorf("the line rings a second time: %+v, %v", calls, err)
 	}
 }
 

@@ -186,6 +186,18 @@ func (m *memIncidents) ClassifiedRed(_ context.Context, id uuid.UUID) (bool, err
 	}), nil
 }
 
+func (m *memIncidents) ToldOfRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	caseOf := func(id uuid.UUID) uuid.UUID {
+		if p, err := m.Projection(ctx, id); err == nil && p.MergedInto != nil {
+			return *p.MergedInto
+		}
+		return id
+	}
+	return slices.ContainsFunc(m.allEvents(), func(e incident.Event) bool {
+		return e.Type == incident.EvEscalated && strings.Contains(string(e.Payload), `"`+incident.ReasonRedReport+`"`) && caseOf(e.IncidentID) == caseOf(id)
+	}), nil
+}
+
 func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
