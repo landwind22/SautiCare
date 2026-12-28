@@ -111,7 +111,7 @@ The test server never adds an escalation by itself. To hear a new one announced,
 | the yellow bar says when the console will sign out | about 25 minutes |
 | the console signs out and the board is gone | at most about 37 minutes |
 
-Add the times to [issue 39](https://github.com/mpairwe7/SautiCare/issues/39), under [D-6](../reference/open-decisions.md#d-6-how-long-an-unattended-board-stays-in-view).
+Add the times to [issue 10](https://github.com/landwind22/SautiCare/issues/10), under [D-6](../reference/open-decisions.md#d-6-how-long-an-unattended-board-stays-in-view).
 
 ## 6. Check the map tiles
 
@@ -132,7 +132,7 @@ Then check that:
 
 ## 7. Record the results
 
-Add one comment for each session to [issue 39](https://github.com/mpairwe7/SautiCare/issues/39). Copy this table:
+Add one comment for each session to [issue 10](https://github.com/landwind22/SautiCare/issues/10). Copy this table:
 
 ```markdown
 Session: 1 · Role: coordinator · Commit: <git rev-parse --short HEAD>
