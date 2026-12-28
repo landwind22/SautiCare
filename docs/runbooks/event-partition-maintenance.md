@@ -31,7 +31,7 @@
 
 ## Mitigation
 
-1. If the outbox-relay is halted at a row, correct that row first ([outbox-poison-row.md](outbox-poison-row.md)). Its correction needs the transaction number of the event, and this script gives each event that it moves a new one.
+1. Run `sautictl verify-coverage`. If it reports an entry that cannot be read, or if the outbox-relay is halted at a row, correct that row first ([outbox-poison-row.md](outbox-poison-row.md)). Its correction needs the transaction number of the event, and this script gives each event that it moves a new one.
 2. As the store owner, run this script during low traffic. It is one transaction; save it to a file and run it with `psql -v ON_ERROR_STOP=1 -f <file>`, so any error stops it and the transaction rolls back.
    - The DEFAULT partition is detached first, because PostgreSQL refuses to create a partition for a range that rows in the DEFAULT partition already hold.
    - Once detached, a row whose month has no partition has nowhere to go. The script therefore creates a partition for **every month that holds stray rows** (Diagnosis step 2), including past months and months beyond the three-month window of `op.ensure_event_partitions`. It uses the same name pattern and UTC month bounds as that function.
