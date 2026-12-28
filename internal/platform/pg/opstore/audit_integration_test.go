@@ -26,7 +26,8 @@ import (
 
 // inLedger says how the changes of each table reach the ledger, or why they do
 // not. "itself" is a table whose rows each have an entry (op.audit_gaps), and
-// "logged" one with a trigger that writes to op.control_changes.
+// "logged" one with a trigger that writes to op.control_changes. A name without
+// a schema is in op.
 var inLedger = map[string]string{
 	"incident_events":      "itself",
 	"control_changes":      "itself",
@@ -53,7 +54,6 @@ var inLedger = map[string]string{
 	"incident_transitions": "part of the schema: only a migration changes it",
 	"key_periods":          "nothing writes it yet (M6)",
 	"outbox":               "holds the entries",
-	"schema_migrations":    "holds the checksum of each migration",
 	"alert_attempts":       "a message to one alert, not a decision",
 	"notice_attempts":      "a message, not a decision",
 	"forward_attempts":     "a message, not a decision",
@@ -74,16 +74,18 @@ var inLedger = map[string]string{
 	"stages":               "frozen with its gazetteer version",
 	"facilities":           "frozen with its gazetteer version",
 	"dispatch_hubs":        "frozen with its gazetteer version",
+
+	"public.schema_migrations": "holds the checksum of each migration",
 }
 
 // F-45: a table added later fails this test until somebody decides whether the
 // ledger must tell who changed it.
 func TestEveryTableReachesTheLedgerOrSaysWhyNot(t *testing.T) {
 	c := pgtest.Cluster(t)
-	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT c.relname,
+	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT CASE n.nspname WHEN 'op' THEN '' ELSE n.nspname || '.' END || c.relname,
 		EXISTS (SELECT 1 FROM pg_trigger g JOIN pg_proc p ON p.oid = g.tgfoid WHERE g.tgrelid = c.oid AND p.proname LIKE 'log\_%'),
 		EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = c.oid AND g.tgname LIKE '%truncate%' AND g.tgtype & 32 <> 0)
-		FROM pg_class c WHERE c.relnamespace IN ('op'::regnamespace, 'public'::regnamespace) AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('op', 'public') AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +116,7 @@ func TestEveryTableReachesTheLedgerOrSaysWhyNot(t *testing.T) {
 // payload" with the IDs left out.
 func changes(t *testing.T, c *pgtest.TestCluster, n int) []string {
 	t.Helper()
-	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT type || ' ' || (payload - ARRAY['responder', 'call', 'from', 'until', 'fingerprint'])::text ||
+	rows, err := c.Owner(t, pg.StoreOperational).Query(pgtest.Context(t), `SELECT type || ' ' || (payload - ARRAY['responder', 'call', 'from', 'until'])::text ||
 		CASE WHEN incident_id IS NULL THEN '' ELSE ' about an incident' END FROM op.control_changes ORDER BY recorded_at, id OFFSET $1`, n)
 	if err != nil {
 		t.Fatal(err)
@@ -170,8 +172,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 	for range 2 { // each one is somebody's act
 		do("acknowledge", r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, calls[0].Seq))
 	}
-	_, err = owner.Exec(ctx, `INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00'); DELETE FROM op.config_versions WHERE kind = 'test';
-		INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'Jane Doe', 'sha256:00')`)
+	_, err = owner.Exec(ctx, `INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('Jane.Doe', 'Jane.Doe', 'Jane.Doe'); DELETE FROM op.config_versions WHERE kind = 'Jane.Doe'`)
 	do("config", err)
 	_, err = owner.Exec(ctx, `UPDATE op.coordinator_calls SET calls = calls;
 		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
@@ -193,7 +194,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 
 	got := changes(t, r.c, 0)
 	want := []string{
-		`config.published {"by": "op_owner", "kind": "gazetteer", "version": "*"}`,
+		`config.published {"by": "op_owner", "fingerprint": "sha256:*"}`,
 		`responder.registered {"by": "op_console", "now": {*"kit_ok": true*}, "changed": [*"name_ct"*"phone_ct"*]}`,
 		`responder.duty_set {"by": "op_intake", "change": "insert", "source": "ussd"}`,
 		`responder.changed {"by": "op_console", "now": {"kit_ok": false, "insured_until": "2030-01-02T03:04:05+00:00"}, "changed": ["insured_until", "kit_ok"]}`,
@@ -206,11 +207,10 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`coordinator.call_started {"by": "op_ivr", "seq": *} about an incident`,
 		`coordinator.acknowledged {"by": "op_ivr", "seq": *, "again": false} about an incident`,
 		`coordinator.acknowledged {"by": "op_ivr", "seq": *, "again": true} about an incident`,
-		`config.published {"by": "op_owner", "kind": "test", "version": "v1"}`,
-		`config.withdrawn {"by": "op_owner", "kind": "test", "version": "v1"}`,
-		`config.published {"by": "op_owner", "kind": "test", "version": "(no code)"}`,
+		`config.published {"by": "op_owner", "fingerprint": "(no sha256)"}`,
+		`config.withdrawn {"by": "op_owner", "fingerprint": "(no sha256)"}`,
 		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
-		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": false} about an incident`,
+		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": true} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
 		`bridge.call_started {"by": "op_ivr", "party": "caller"} about an incident`,
@@ -220,28 +220,24 @@ func TestControlChangesAreLogged(t *testing.T) {
 			t.Fatalf("change %d:\n got %q\nwant %q", i, got[min(i, len(got)):], want[min(i, len(want)):])
 		}
 	}
-	for _, g := range got {
-		if strings.Contains(g, `"name_ct":`) || strings.Contains(g, `"phone_ct":`) || strings.Contains(g, "phone_mac\":") || strings.Contains(g, "Jane") {
-			t.Errorf("shows a name or number: %s", g)
+	for what, sql := range map[string]string{
+		"rows that show a name or number": `SELECT payload::text FROM op.control_changes WHERE payload::text ~ '"(name_ct|phone_ct|[a-z_]*phone_mac)":|Jane'`,
+		// Programs can read the outbox, and not the log.
+		"entries that show which responder": `SELECT o.payload::text FROM op.outbox o JOIN op.control_changes c ON c.id = (o.payload->>'event_id')::uuid
+			WHERE strpos(o.payload::text, c.payload->>'responder') > 0`,
+		// It is kept for years longer than the records it tells about (ADR-0072), so it
+		// must not hold one of them back.
+		"foreign keys to records that go before it": "SELECT conname::text FROM pg_constraint WHERE conrelid = 'op.control_changes'::regclass AND contype = 'f'",
+		"roles that can read the history of each responder": `SELECT rolname::text FROM pg_roles WHERE NOT rolsuper AND rolname <> 'op_owner' AND rolname !~ '^pg_'
+			AND has_any_column_privilege(oid, 'op.control_changes', 'SELECT')`,
+	} {
+		rows, err := owner.Query(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// It is kept for years longer than the records it tells about (ADR-0072), so it must
-	// not hold one of them back.
-	var refers []string
-	if err := owner.QueryRow(ctx, "SELECT array_agg(conname) FROM pg_constraint WHERE conrelid = 'op.control_changes'::regclass AND contype = 'f'").Scan(&refers); err != nil {
-		t.Fatal(err)
-	}
-	if len(refers) > 0 {
-		t.Errorf("the log refers to records that are deleted before it: %v", refers)
-	}
-	var readers []string
-	if err := owner.QueryRow(ctx, `SELECT array_agg(rolname) FROM pg_roles WHERE NOT rolsuper AND rolname <> 'op_owner' AND rolname !~ '^pg_'
-		AND has_table_privilege(oid, 'op.control_changes', 'SELECT')`).Scan(&readers); err != nil {
-		t.Fatal(err)
-	}
-	if len(readers) > 0 {
-		t.Errorf("%v can read the history of each responder", readers)
+		if bad, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(bad) > 0 {
+			t.Errorf("%s: %q, %v", what, bad, err)
+		}
 	}
 }
 

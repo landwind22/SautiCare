@@ -49,11 +49,6 @@ BEGIN
 END
 $$;
 
---    A text that no rule of its table keeps to a code can hold anything, also a name.
-CREATE FUNCTION op.code_only(p text) RETURNS text
-LANGUAGE sql IMMUTABLE
-AS $$ SELECT CASE WHEN p ~ '^[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}$' THEN p ELSE '(no code)' END $$;
-
 -- 2. The changes are logged by the tables, not by the functions that write
 --    them: a new function, or an owner at a terminal, cannot leave one out.
 
@@ -87,19 +82,21 @@ $$;
 CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON op.responders
     FOR EACH ROW EXECUTE FUNCTION op.log_responder();
 
---    The configuration in force: a gazetteer that was loaded.
+--    The configuration in force: a gazetteer that was loaded. Its kind and version
+--    can be any text, also a name. So the row shows only the checksum of the file.
+CREATE FUNCTION op.log_config_fingerprint(p text) RETURNS jsonb
+LANGUAGE sql IMMUTABLE
+AS $$ SELECT jsonb_build_object('fingerprint', CASE WHEN p ~ '^sha256:[0-9a-f]{64}$' THEN p ELSE '(no sha256)' END) $$;
 CREATE FUNCTION op.log_config() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
 AS $$
 BEGIN
     IF TG_OP <> 'INSERT' THEN
-        PERFORM op.log_change('config.withdrawn', NULL, jsonb_build_object('kind', op.code_only(OLD.kind),
-            'version', op.code_only(OLD.version), 'fingerprint', op.code_only(OLD.fingerprint)));
+        PERFORM op.log_change('config.withdrawn', NULL, op.log_config_fingerprint(OLD.fingerprint));
     END IF;
     IF TG_OP <> 'DELETE' THEN
-        PERFORM op.log_change('config.published', NULL, jsonb_build_object('kind', op.code_only(NEW.kind),
-            'version', op.code_only(NEW.version), 'fingerprint', op.code_only(NEW.fingerprint)));
+        PERFORM op.log_change('config.published', NULL, op.log_config_fingerprint(NEW.fingerprint));
     END IF;
     RETURN NULL;
 END
@@ -128,9 +125,9 @@ CREATE TRIGGER log_end AFTER UPDATE ON op.bridge_calls
 
 --    A coordinator's line: each time Sauti set out to ring it, about which
 --    escalations (up to "seq"), and each acknowledgement. The row keeps only the
---    latest escalation that was acknowledged. So "again" says that one was
---    acknowledged once more: that one, or an earlier one. It is not known here
---    whether the phone rang.
+--    latest escalation that was acknowledged. So "again" says that this went no
+--    further than the acknowledgement before it: that escalation once more, or an
+--    earlier one. It is not known here whether the phone rang.
 CREATE FUNCTION op.log_coordinator_call() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
@@ -144,7 +141,7 @@ BEGIN
     END IF;
     IF v_acked THEN
         PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq,
-            'again', NEW.acked_seq = coalesce(OLD.acked_seq, 0)));
+            'again', NEW.acked_seq <= coalesce(OLD.acked_seq, 0)));
     END IF;
     IF NOT v_rung AND NOT v_acked THEN -- no function of Sauti does this: somebody at a terminal
         PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
@@ -231,4 +228,4 @@ AS $$
      WHERE o.id = p_row
 $$;
 
-REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.code_only(text), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;
+REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.log_config_fingerprint(text), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;
