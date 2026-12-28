@@ -1,5 +1,5 @@
 # Governance gate dependencies, hash-pinned (pip install --require-hashes).
-# PyYAML 6.0.3 (MIT): wheels for CPython 3.11-3.13 on manylinux x86_64, and the sdist.
+# PyYAML 6.0.5 (MIT): every file that PyPI has for this release, as Dependabot writes them.
 PyYAML==6.0.5 \
     --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
     --hash=sha256:01bc28a0460b74fb5125d953cb8fcbccb5ecf56e8d8774d9f0f9e9e366181fb5 \
