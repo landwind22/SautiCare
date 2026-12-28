@@ -497,6 +497,9 @@ func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
 		if len(a.plays) != 3 || !slices.Equal(a.plays[2], a.plays[1]) {
 			t.Fatalf("heard %v", a.plays)
 		}
+		if !slices.Equal(a.stopped, a.pbs[:2]) { // it may still have been playing
+			t.Fatalf("stopped %v of %v", a.stopped, a.pbs)
+		}
 		// Asterisk's word that the menu began was lost each time.
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
 		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
@@ -642,6 +645,7 @@ func TestAnInvalidKeyDoesNotCutTheAlertPrompt(t *testing.T) {
 	if !slices.Equal(a.stopped, a.pbs[:1]) || len(a.plays) != 2 {
 		t.Fatalf("2 did not cut the alert for the reasons: stopped %v plays %v", a.stopped, a.plays)
 	}
+	begin(t, c, a, ch)
 	for _, k := range []string{"9", "0", "#"} {
 		c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
 	}
