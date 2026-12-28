@@ -57,8 +57,8 @@ func TestTwoHundredCallersAtOnce(t *testing.T) {
 // inTime plays a scene and reports how many cases are open after it. An answer waits for
 // its commits. If an empty commit beside the callers takes half of their budget, the disk
 // is busy with something else, and late answers say nothing about Sauti. Then, and only
-// then, the scene is played again, at most twice. A report that is lost, not dispatched or
-// joined to another emergency always fails the test.
+// then, the scene is played again, at most twice. A report that is lost, not dispatched,
+// joined to another emergency or not joined to its own always fails the test.
 func inTime(t *testing.T, pace time.Duration, scene func(i int) (category, ward int, place []string)) (open int) {
 	t.Helper()
 	for run := 1; ; run++ {
@@ -137,11 +137,15 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 	}
 
 	ctx := context.Background()
-	ids, err := r.ro.ListIncidentIDs(ctx)
+	cfg, err := config.Load(os.DirFS("../../config"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(os.DirFS("../../config"))
+	joinable := func(p, q incident.Projection) bool {
+		return p.Category == q.Category && p.LocationQuality != incident.QualityWard && q.LocationQuality != incident.QualityWard &&
+			max(p.Zone.Col-q.Zone.Col, q.Zone.Col-p.Zone.Col, p.Zone.Row-q.Zone.Row, q.Zone.Row-p.Zone.Row) <= cfg.Intake.DedupMaxZoneDistance
+	}
+	ids, err := r.ro.ListIncidentIDs(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +158,11 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 		dispatched[id] = p.LastScreen == 8 && p.T[2] != nil && (p.State == incident.StateDispatching || p.State == incident.StateMerged)
 		if p.State == incident.StateDispatching {
 			open++
+			for _, q := range reports { // dispatched and joined in one transaction, however late
+				if q.State == incident.StateDispatching && joinable(p, q) {
+					t.Errorf("reports %s and %s are both open, and may be one emergency", p.ID, q.ID)
+				}
+			}
 		}
 		reports[id] = p
 	}
@@ -179,8 +188,7 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 			continue
 		}
 		into := reports[*p.MergedInto]
-		if into.MergedInto != nil || into.Category != p.Category || p.LocationQuality == incident.QualityWard || into.LocationQuality == incident.QualityWard ||
-			max(p.Zone.Col-into.Zone.Col, into.Zone.Col-p.Zone.Col, p.Zone.Row-into.Zone.Row, into.Zone.Row-p.Zone.Row) > cfg.Intake.DedupMaxZoneDistance {
+		if into.MergedInto != nil || !joinable(p, into) {
 			t.Errorf("report %s (%s, %s, zone %v) joined %s (%s, %s, zone %v), which may be another emergency",
 				id, p.Category, p.LocationQuality, *p.Zone, into.ID, into.Category, into.LocationQuality, *into.Zone)
 		}
