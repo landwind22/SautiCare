@@ -369,7 +369,7 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 		defer cancel()
 		if err := cut(op, a.c.ARI, &st.current); err != nil { // its end was never reported: it may still play
 			a.c.Log.Warn("alert call prompt not stopped", "alert", st.alert.AlertID, "err", err)
-			st.current = "" // to hear the menu twice at once is better than not again
+			st.current = "" // Asterisk plays the menu after it
 		}
 		if a.menu(ch, st, st.reasons) {
 			st.changing = false // no key from before the silence still waits
