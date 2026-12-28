@@ -42,37 +42,7 @@ func requiredSounds(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set := map[string]bool{}
-	for _, pr := range m.AllPrompts() {
-		for _, s := range Sounds(pr) {
-			set[s] = true
-		}
-	}
-	for _, s := range Fallback() {
-		set[s] = true
-	}
-	for _, s := range AlertSounds(b.Tool1, b.Responder) {
-		set[s] = true
-	}
-	for _, s := range OutboundSounds(b.Responder) {
-		set[s] = true
-	}
-	for _, s := range BridgeSounds(b.Responder.Languages) {
-		set[s] = true
-	}
-	for _, s := range offerSound {
-		set[s] = true
-	}
-	for d := '0'; d <= '9'; d++ {
-		set["sauti/digits/"+string(d)] = true
-	}
-	delete(set, GroupPause) // Asterisk's own, not one of Sauti's recordings
-	out := make([]string, 0, len(set))
-	for s := range set {
-		out = append(out, s)
-	}
-	slices.Sort(out)
-	return out
+	return Recordings(m.AllPrompts(), b)
 }
 
 // Every prompt the IVR can play is in the recording catalogue, and the

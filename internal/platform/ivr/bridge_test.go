@@ -508,6 +508,21 @@ func press(b *Bridge, ch, keys string) {
 	}
 }
 
+// A store that takes no escalation does not hold up the end of a term: Sauti
+// gives up in time, and says so.
+func TestAQuietEscalationGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _, logs := bridgeRig(t, &bridgeStore{open: map[string]uuid.UUID{callerNum: uuid.NewV7()}, failRaises: 1000}, 30*time.Second)
+		began := time.Now()
+		dialIn(b, "in-1", callerNum)
+		b.Wait()
+		if took := time.Since(began); took > b.c.OpTimeout+retryAfter || !strings.Contains(logs.String(), "bridge escalation not recorded") {
+			t.Errorf("gave up after %v, want %v:\n%s", took, b.c.OpTimeout, logs)
+		}
+		b.Forget()
+	})
+}
+
 // noNumbers fails if a phone number reached the logs, in any common form.
 func noNumbers(t *testing.T, logs *bytes.Buffer) {
 	t.Helper()

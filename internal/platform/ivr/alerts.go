@@ -27,7 +27,7 @@ import (
 // call: it claims the voice attempt (once per alert, never while dispatch is
 // suspended), dials the responder's number into its own Stasis application,
 // and on answer speaks the alert — press 1 to accept, 2 to decline (then
-// the reason once decision 6 allows it), 3 to repeat. Answers go through the
+// the reason once decision 6 allows it), 3 or * to repeat. Answers go through the
 // same dispatch functions as the USSD menu, so the first acceptance per role
 // wins across channels. The call records nothing.
 
@@ -85,6 +85,7 @@ type alertCall struct {
 	attempt  uuid.UUID
 	alert    dispatch.AnsweredAlert
 	reasons  bool // the reason list is being heard
+	changing bool // another menu was asked for and has not begun: a key is still meant for the one before
 	plays    int
 	done     bool
 	current  string    // the prompt being heard: a key cuts it
@@ -248,7 +249,8 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		if e.Found {
 			a.c.Log.Warn("alert call found with nobody serving it; it begins again", "alert", alert.AlertID)
 		}
-		st := &alertCall{attempt: attempt, alert: alert, plays: firstPlay(e)}
+		// The last leader's menu may still play, and its 1 could be a reason to decline.
+		st := &alertCall{attempt: attempt, alert: alert, plays: firstPlay(e), changing: e.Found}
 		a.mu.Lock()
 		a.calls[e.ChannelID] = st
 		a.mu.Unlock()
@@ -268,17 +270,23 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		a.mu.Unlock()
 		// A key the menu being heard does not offer is ignored: cutting its
 		// prompt would leave the responder in silence.
-		if st == nil || st.done || !a.offers(st, e.Digit) {
+		if st == nil || st.done || st.changing || !a.offers(st, e.Digit) {
 			return
 		}
 		a.disarm(st)
-		cut(op, a.c.ARI, &st.current)
-		a.key(op, e.ChannelID, st, e.Digit)
+		if err := cut(op, a.c.ARI, &st.current); err != nil {
+			a.c.Log.Warn("alert call prompt not stopped", "alert", st.alert.AlertID, "err", err)
+		}
+		// A deadline of its own: Asterisk must not take the time of the answer.
+		answer, done := context.WithTimeout(ctx, a.c.OpTimeout)
+		defer done()
+		a.key(answer, e.ChannelID, st, e.Digit)
 	case EventPlaybackStarted, EventPlaybackContinuing:
 		a.mu.Lock()
 		st := a.calls[e.ChannelID]
 		a.mu.Unlock()
 		if st != nil && st.current == e.PlaybackID {
+			st.changing = false
 			a.arm(e.ChannelID, st, a.c.PromptMax+a.c.NoInput) // per recording, from its start
 		}
 	case EventPlaybackFinished:
@@ -290,7 +298,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		}
 		current := st.current == e.PlaybackID
 		if current {
-			st.current = ""
+			st.current, st.changing = "", false
 		}
 		switch {
 		case (st.hangupOn != "" && st.hangupOn == e.PlaybackID) || (current && failed(e)):
@@ -358,32 +366,42 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	}
 	if st.replays == 0 {
 		st.replays++
-		if st.reasons {
-			a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
-		} else {
-			a.play(ch, st, a.alertSounds(st.alert))
+		op, cancel := context.WithTimeout(lead, a.c.OpTimeout)
+		defer cancel()
+		if err := cut(op, a.c.ARI, &st.current); err != nil { // its end was never reported: it may still play
+			a.c.Log.Warn("alert call prompt not stopped", "alert", st.alert.AlertID, "err", err)
 		}
+		a.menu(ch, st, st.reasons)
 		return
 	}
 	a.c.Log.Warn("alert call closed after no input", "alert", st.alert.AlertID)
 	a.finish(ch, st, a.sound("alert-no-input-closing"))
 }
 
+// reasons is the closed list of the responder's role.
+func (a *AlertCalls) reasons(st *alertCall) []config.DeclineReason {
+	return a.c.Copy.DeclineReasons[string(st.alert.Role)]
+}
+
 // offers reports whether the menu being heard takes digit: a reason's number
-// in the reasons list, else 1, 2 or 3.
+// in the reasons list, else 1, 2 or 3. * goes back to the alert, or says it again
+// (ADR-0029 rule 1).
 func (a *AlertCalls) offers(st *alertCall, digit string) bool {
+	if digit == "*" {
+		return true
+	}
 	if st.reasons {
 		k, err := strconv.Atoi(digit)
-		return err == nil && k >= 1 && k <= len(a.c.Copy.DeclineReasons[string(st.alert.Role)])
+		return err == nil && k >= 1 && k <= len(a.reasons(st))
 	}
 	return digit == "1" || digit == "2" || digit == "3"
 }
 
 // key acts on a digit the menu offers (offers).
 func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit string) {
-	if st.reasons {
+	if st.reasons && digit != "*" {
 		k, _ := strconv.Atoi(digit)
-		a.decline(ctx, ch, st, a.c.Copy.DeclineReasons[string(st.alert.Role)][k-1].Code)
+		a.decline(ctx, ch, st, a.reasons(st)[k-1].Code)
 		return
 	}
 	switch digit {
@@ -400,10 +418,9 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 			a.decline(ctx, ch, st, "")
 			return
 		}
-		st.reasons = true
-		a.play(ch, st, []string{a.sound("decline-reasons-" + string(st.alert.Role))})
-	case "3":
-		a.play(ch, st, a.alertSounds(st.alert))
+		a.menu(ch, st, true)
+	case "3", "*":
+		a.menuAgain(ch, st)
 	}
 }
 
@@ -439,8 +456,21 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 // cut the menu and stopped its wait, so without it the answered line would
 // stay open. Its end re-arms the no-input time, and the call closes as an
 // unanswered one does.
-func (a *AlertCalls) menuAgain(ch string, st *alertCall) {
-	st.reasons = false
+func (a *AlertCalls) menuAgain(ch string, st *alertCall) { a.menu(ch, st, false) }
+
+// menu plays the alert, or the reasons for a decline. If Asterisk did not stop the
+// menu before (cut), that one plays on, and its keys keep their meaning.
+func (a *AlertCalls) menu(ch string, st *alertCall, reasons bool) {
+	if st.current != "" {
+		a.arm(ch, st, a.c.PromptMax+a.c.NoInput)
+		return
+	}
+	st.changing = st.changing || st.reasons != reasons
+	st.reasons = reasons
+	if reasons {
+		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
+		return
+	}
 	a.play(ch, st, a.alertSounds(st.alert))
 }
 
@@ -550,6 +580,17 @@ func (a *AlertCalls) alertSounds(al dispatch.AnsweredAlert) []string {
 	return append(out, a.sound("alert-options"))
 }
 
+// reasonSounds asks why, and says each reason after its key, in the order of the
+// configured list. In one recording of the whole list, a key could mean another
+// reason than the one that was heard (F-27).
+func reasonSounds(lang string, reasons []config.DeclineReason) []string {
+	out := []string{base(lang) + "decline-why"}
+	for i, r := range reasons {
+		out = append(out, base(lang)+"press-"+strconv.Itoa(i+1), base(lang)+"decline-reason-"+r.Code)
+	}
+	return out
+}
+
 // AlertSounds lists every recording an alert call can play, for the prompt
 // catalogue.
 func AlertSounds(tool1 config.Tool1, copy config.Responder) []string {
@@ -564,8 +605,8 @@ func AlertSounds(tool1 config.Tool1, copy config.Responder) []string {
 		for _, o := range tool1.Category.Options {
 			out = append(out, b+"alert-category-"+o.Value)
 		}
-		for role := range copy.DeclineReasons {
-			out = append(out, b+"decline-reasons-"+role)
+		for _, reasons := range copy.DeclineReasons {
+			out = append(out, reasonSounds(lang, reasons)...)
 		}
 	}
 	return out

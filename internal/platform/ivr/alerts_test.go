@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,9 +44,10 @@ type alertARI struct {
 	aborted     int   // slow plays that returned because their context ended
 	existsErr   error // ChannelExists fails
 	channels    []ari.Channel
-	failList    int           // how many requests for the live channels fail first
-	took        time.Duration // how long Asterisk takes to answer Answer and Play
-	losePlay    bool          // Asterisk plays, but its answer is lost
+	failList    int                         // how many requests for the live channels fail first
+	took        time.Duration               // how long Asterisk takes to answer Answer and Play
+	losePlay    bool                        // Asterisk plays, but its answer is lost
+	stop        func(context.Context) error // StopPlayback's answer
 }
 
 func (a *alertARI) ListChannels(context.Context) ([]ari.Channel, error) {
@@ -71,11 +73,15 @@ func (a *alertARI) request(ctx context.Context) error {
 	}
 }
 
-func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
+func (a *alertARI) StopPlayback(ctx context.Context, pb string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.stopped = append(a.stopped, pb)
-	return nil
+	stop := a.stop
+	a.mu.Unlock()
+	if stop == nil {
+		return nil
+	}
+	return stop(ctx)
 }
 
 func (a *alertARI) Originate(ctx context.Context, endpoint, _ string, args []string, _ time.Duration) (string, error) {
@@ -273,6 +279,9 @@ func (s *alertStore) AcceptAlert(ctx context.Context, _, _ uuid.UUID) (dispatch.
 		return dispatch.AcceptOutcome{}, ctx.Err()
 	}
 	time.Sleep(s.took)
+	if ctx.Err() != nil {
+		return dispatch.AcceptOutcome{}, ctx.Err()
+	}
 	s.accepted++
 	return dispatch.AcceptOutcome{Result: s.accept}, nil
 }
@@ -425,13 +434,196 @@ func TestAlertCallDecline(t *testing.T) {
 	c, a, st = alertRig(t, true)
 	ch = answer(t, c, a, st)
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
-	if last := a.plays[len(a.plays)-1]; !strings.HasPrefix(last[0], "sauti/en/decline-reasons-transporter") {
-		t.Fatalf("reasons prompt %v", last)
-	}
+	begin(t, c, a, ch)
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
 	if st.declined[st.alert.AlertID] != "bike_or_fuel" {
 		t.Fatalf("declined %v", st.declined)
 	}
+}
+
+// F-27: a key records the reason that was heard with it, in whatever order the
+// configured list has them.
+func TestVoiceDeclineReasonsFollowTheConfiguredList(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		for k := 1; k <= 6; k++ {
+			c, a, st := alertRig(t, true)
+			reasons := slices.Clone(c.c.Copy.DeclineReasons["transporter"])
+			if reversed {
+				slices.Reverse(reasons)
+			}
+			c.c.Copy.DeclineReasons = map[string][]config.DeclineReason{"transporter": reasons}
+			ch := answer(t, c, a, st)
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+			begin(t, c, a, ch)
+			heard := a.plays[len(a.plays)-1]
+			at := slices.Index(heard, fmt.Sprintf("sauti/en/press-%d", k))
+			if len(heard) != 1+2*len(reasons) || heard[0] != "sauti/en/decline-why" || at < 0 {
+				t.Fatalf("the reasons are said as %v", heard)
+			}
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: strconv.Itoa(k)})
+			if got := st.declined[st.alert.AlertID]; heard[at+1] != "sauti/en/decline-reason-"+got || got != reasons[k-1].Code {
+				t.Errorf("reversed %v, key %d: recorded %q after %q", reversed, k, got, heard[at+1])
+			}
+		}
+	}
+}
+
+// A menu that Asterisk refused was not heard, so no key can mean one of its reasons.
+func TestRefusedReasonsTakeNoKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.failPlay = true
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		after(c.c.NoInput + time.Second)
+		if a.requests != 3 { // the alert, and the reasons twice
+			t.Fatalf("%d requests to Asterisk, want 3", a.requests)
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if len(st.declined) != 0 || st.accepted != 0 {
+			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
+		}
+	})
+}
+
+// Silence at the reasons says the reasons again, not the alert: a key then still
+// means a reason.
+func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+		after(c.c.PromptMax + c.c.NoInput + time.Second)
+		if len(a.plays) != 3 || !slices.Equal(a.plays[2], a.plays[1]) {
+			t.Fatalf("heard %v", a.plays)
+		}
+		if !slices.Equal(a.stopped, a.pbs[:2]) { // it may still have been playing
+			t.Fatalf("stopped %v of %v", a.stopped, a.pbs)
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if len(st.declined) != 0 || st.accepted != 0 {
+			t.Fatalf("a key from before the menu began: declined %v, accepted %d", st.declined, st.accepted)
+		}
+		begin(t, c, a, ch)
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
+			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
+		}
+	})
+}
+
+// ADR-0029 rule 1: * goes back from the reasons to the alert, and nothing is
+// recorded. In the alert it says it again.
+func TestStarInTheReasonsListReturnsToTheAlert(t *testing.T) {
+	c, a, st := alertRig(t, true)
+	ch := answer(t, c, a, st)
+	for _, k := range []string{"2", "*", "*"} {
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		begin(t, c, a, ch)
+	}
+	if len(a.plays) != 4 || !slices.Equal(a.plays[2], a.plays[0]) || !slices.Equal(a.plays[3], a.plays[0]) || len(st.declined) != 0 {
+		t.Fatalf("heard %v, declined %v", a.plays, st.declined)
+	}
+	c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+	if st.accepted != 1 {
+		t.Fatal("1 does not accept after the way back")
+	}
+}
+
+// A menu that Asterisk does not stop plays on, and its keys keep their meaning: a
+// 1 that follows * is a reason, not an acceptance. The key works when it is pressed
+// again. A menu that had already ended is no failure.
+func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
+	refused := func(context.Context) error { return errors.New("ari: no answer") }
+	c, a, st := alertRig(t, true)
+	ch := answer(t, c, a, st)
+	press := func(k string, stop func(context.Context) error) {
+		a.stop = stop
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		begin(t, c, a, ch)
+	}
+	press("2", refused)
+	press("3", refused)
+	press("*", refused)
+	st.failSave = errors.New("store down")
+	press("1", refused)
+	st.failSave = nil
+	if len(a.plays) != 1 || len(a.stopped) != 4 || len(slices.Compact(slices.Clone(a.stopped))) != 1 {
+		t.Fatalf("another menu follows an alert that still plays: %v, stopped %v", a.plays, a.stopped)
+	}
+	press("2", nil)
+	press("*", refused)
+	press("*", func(context.Context) error { return ari.ErrNotInStasis })
+	press("2", nil)
+	press("*", refused)
+	press("1", refused)
+	want := c.c.Copy.DeclineReasons[string(st.alert.Role)][0].Code
+	if len(a.plays) != 5 || st.accepted != 0 || st.declined[st.alert.AlertID] != want {
+		t.Errorf("heard %v, accepted %d, declined %q; want %q", a.plays, st.accepted, st.declined, want)
+	}
+}
+
+// begin is Asterisk's word that the last prompt has begun.
+func begin(t *testing.T, c *AlertCalls, a *alertARI, ch string) {
+	t.Helper()
+	c.Handle(t.Context(), Event{Type: EventPlaybackStarted, ChannelID: ch, PlaybackID: a.pbs[len(a.pbs)-1]})
+}
+
+// A key that was pressed before the other menu began was meant for the one before. It
+// waited while Asterisk stopped the prompt, and counts for neither.
+func TestAKeyBeforeTheOtherMenuBeginsDoesNotCount(t *testing.T) {
+	for _, way := range [][]string{{"2"}, {"2", "*"}} {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		for i, k := range way {
+			if i > 0 {
+				begin(t, c, a, ch)
+			}
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted != 0 || len(st.declined) != 0 || len(a.plays) != 1+len(way) {
+			t.Fatalf("%v: accepted %d, declined %v, heard %v", way, st.accepted, st.declined, a.plays)
+		}
+		// Its beginning can be lost with the event stream: its end says the same.
+		c.Handle(t.Context(), Event{Type: []string{EventPlaybackStarted, EventPlaybackFinished}[len(way)-1], ChannelID: ch, PlaybackID: a.pbs[len(a.pbs)-1]})
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted+len(st.declined) != 1 {
+			t.Errorf("%v: a key counts for nothing once the menu has begun", way)
+		}
+	}
+}
+
+// The end of a menu that plays on is never reported, and the call ends all the same.
+func TestAMenuThatPlaysOnDoesNotHoldTheLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.stop = func(context.Context) error { return errors.New("ari: no answer") }
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
+		after(2*(c.c.PromptMax+c.c.NoInput) + time.Second)
+		if n := len(a.plays); n != 2 || !strings.HasSuffix(a.plays[1][0], "alert-no-input-closing") {
+			t.Errorf("heard %v; want the alert, then the closing words", a.plays)
+		}
+		after(c.c.PromptMax + c.c.NoInput)
+		if len(a.hungUp) == 0 {
+			t.Error("the line stays open")
+		}
+	})
+}
+
+// Asterisk takes the whole time of a request to stop the prompt, and the answer is
+// still recorded.
+func TestASlowStopDoesNotTakeTheAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.stop = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted != 1 {
+			t.Error("the acceptance is lost")
+		}
+	})
 }
 
 func repoForAlerts(t *testing.T) (config.Bundle, error) {
@@ -457,7 +649,8 @@ func TestAnInvalidKeyDoesNotCutTheAlertPrompt(t *testing.T) {
 	if !slices.Equal(a.stopped, a.pbs[:1]) || len(a.plays) != 2 {
 		t.Fatalf("2 did not cut the alert for the reasons: stopped %v plays %v", a.stopped, a.plays)
 	}
-	for _, k := range []string{"9", "0", "*"} {
+	begin(t, c, a, ch)
+	for _, k := range []string{"9", "0", "#"} {
 		c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
 	}
 	if len(a.stopped) != 1 || len(st.declined) != 0 {
