@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sautihealth.com/sauti/internal/platform/ari"
@@ -26,9 +27,11 @@ type OutgoingLines struct {
 	list func(context.Context) ([]ari.Channel, error)
 	log  *slog.Logger
 
-	mu     sync.Mutex
-	placed int       // calls being placed, which Asterisk may not list yet
-	waited time.Time // when a call last had to wait; zero once one got a line
+	mu     sync.Mutex // held while Asterisk is asked
+	placed int        // calls being placed, which Asterisk may not list yet
+	// waited is when a call last had to wait, in Unix nanoseconds; 0 once one got
+	// a line. The metrics read it, and must not wait for Asterisk.
+	waited atomic.Int64
 }
 
 // stillWaiting is how long a call that had to wait counts as waiting: it asks
@@ -64,13 +67,13 @@ func (l *OutgoingLines) take(ctx context.Context) (done func(), ok bool) {
 		}
 	}
 	if err == nil && open >= l.max {
-		if !l.fullLocked() {
+		if !l.Full() {
 			l.log.Warn("every line for outgoing calls is in use; calls wait", "lines", l.max)
 		}
-		l.waited = time.Now()
+		l.waited.Store(time.Now().UnixNano())
 		return nil, false
 	}
-	l.waited = time.Time{}
+	l.waited.Store(0)
 	l.placed++
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
@@ -84,11 +87,6 @@ func (l *OutgoingLines) Full() bool {
 	if l == nil {
 		return false
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.fullLocked()
-}
-
-func (l *OutgoingLines) fullLocked() bool {
-	return !l.waited.IsZero() && time.Since(l.waited) < stillWaiting
+	at := l.waited.Load()
+	return at != 0 && time.Since(time.Unix(0, at)) < stillWaiting
 }

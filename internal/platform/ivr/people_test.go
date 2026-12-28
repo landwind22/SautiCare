@@ -299,6 +299,28 @@ func TestACallThatNoLongerWaitsIsNotCountedAsWaiting(t *testing.T) {
 	})
 }
 
+// The metrics page is read while Asterisk is slow to say which calls are open:
+// that is when its other signals matter most.
+func TestTheMetricsDoNotWaitForAsterisk(t *testing.T) {
+	var l *OutgoingLines
+	l, err := NewOutgoingLines(1, func(context.Context) ([]ari.Channel, error) {
+		read := make(chan bool, 1)
+		go func() { read <- l.Full() }()
+		select {
+		case <-read:
+		case <-time.After(2 * time.Second):
+			t.Error("the metrics waited for Asterisk")
+		}
+		return nil, nil
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.take(t.Context()); !ok {
+		t.Error("the call had to wait for a free line")
+	}
+}
+
 // With every line in use, an alert, a forwarding call and a desk call are not
 // claimed, so that each is placed once a line is free. The coordinator line is
 // rung all the same.

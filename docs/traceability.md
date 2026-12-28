@@ -316,7 +316,7 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 | The form is refused while it is off, and in production | `internal/platform/consoleapi/cases_test.go::TestCasesAreNotTakenWhileSwitchedOff`; `cmd/console-api/main_test.go::TestRunRefusesToEnterCasesInProduction` |
 | The form says why it was refused, works with a keyboard, and has no fault that axe finds | `internal/platform/consoleapi/cases_test.go::TestACaseThatCannotBeEnteredSaysWhy`; `web/console/tests/ui/console-ui.spec.ts`; no test with people yet ([P-11](reference/open-decisions.md#p-11-tests-with-people-and-real-devices)) |
 | The reports do not count the time at which such a case was entered as the time of the call | `internal/reporting/report_test.go::TestACaseThat912PhonedInStartsNoIntervalAtItsEntry` |
-| Sauti's own calls leave lines for callers, a call that waits is not lost, and a coordinator's call never waits | `internal/platform/ivr/people_test.go::TestOutgoingLinesAreCounted`, `::TestCallsWaitForALineAndNoneIsLost`, `::TestACallThatNoLongerWaitsIsNotCountedAsWaiting`; `cmd/ivr-controller/main_test.go::TestOutgoingSetting`; `build/prometheus/sauti-rules.test.yml` |
+| Sauti's own calls leave lines for callers, a call that waits is not lost, and a coordinator's call never waits | `internal/platform/ivr/people_test.go::TestOutgoingLinesAreCounted`, `::TestCallsWaitForALineAndNoneIsLost`, `::TestACallThatNoLongerWaitsIsNotCountedAsWaiting`, `::TestTheMetricsDoNotWaitForAsterisk`; `cmd/ivr-controller/main_test.go::TestOutgoingSetting`; `build/prometheus/sauti-rules.test.yml` |
 | The same on a real telephone line and Asterisk, and with a coordinator on duty | none: it needs P0 |
 
 ## One code and one number (ADR-0067)
