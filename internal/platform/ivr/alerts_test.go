@@ -44,9 +44,10 @@ type alertARI struct {
 	aborted     int   // slow plays that returned because their context ended
 	existsErr   error // ChannelExists fails
 	channels    []ari.Channel
-	failList    int           // how many requests for the live channels fail first
-	took        time.Duration // how long Asterisk takes to answer Answer and Play
-	losePlay    bool          // Asterisk plays, but its answer is lost
+	failList    int                         // how many requests for the live channels fail first
+	took        time.Duration               // how long Asterisk takes to answer Answer and Play
+	losePlay    bool                        // Asterisk plays, but its answer is lost
+	stop        func(context.Context) error // StopPlayback's answer
 }
 
 func (a *alertARI) ListChannels(context.Context) ([]ari.Channel, error) {
@@ -72,11 +73,15 @@ func (a *alertARI) request(ctx context.Context) error {
 	}
 }
 
-func (a *alertARI) StopPlayback(_ context.Context, pb string) error {
+func (a *alertARI) StopPlayback(ctx context.Context, pb string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.stopped = append(a.stopped, pb)
-	return nil
+	stop := a.stop
+	a.mu.Unlock()
+	if stop == nil {
+		return nil
+	}
+	return stop(ctx)
 }
 
 func (a *alertARI) Originate(ctx context.Context, endpoint, _ string, args []string, _ time.Duration) (string, error) {
@@ -274,6 +279,9 @@ func (s *alertStore) AcceptAlert(ctx context.Context, _, _ uuid.UUID) (dispatch.
 		return dispatch.AcceptOutcome{}, ctx.Err()
 	}
 	time.Sleep(s.took)
+	if ctx.Err() != nil {
+		return dispatch.AcceptOutcome{}, ctx.Err()
+	}
 	s.accepted++
 	return dispatch.AcceptOutcome{Result: s.accept}, nil
 }
@@ -491,6 +499,50 @@ func TestStarInTheReasonsListReturnsToTheAlert(t *testing.T) {
 	if st.accepted != 1 {
 		t.Fatal("1 does not accept after the way back")
 	}
+}
+
+// A menu that Asterisk does not stop plays on, and its keys keep their meaning: a
+// 1 that follows * is a reason, not an acceptance. The key works when it is pressed
+// again. A menu that had already ended is no failure.
+func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
+	refused := func(context.Context) error { return errors.New("ari: no answer") }
+	c, a, st := alertRig(t, true)
+	ch := answer(t, c, a, st)
+	press := func(k string, stop func(context.Context) error) {
+		a.stop = stop
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+	}
+	press("2", refused)
+	if len(a.plays) != 1 {
+		t.Fatalf("the reasons follow an alert that still plays: %v", a.plays)
+	}
+	press("2", nil)
+	if len(a.stopped) != 2 || a.stopped[0] != a.stopped[1] {
+		t.Errorf("stopped %v; want the alert twice", a.stopped)
+	}
+	press("*", refused)
+	press("*", func(context.Context) error { return ari.ErrNotInStasis })
+	press("2", nil)
+	press("*", refused)
+	press("1", refused)
+	want := c.c.Copy.DeclineReasons[string(st.alert.Role)][0].Code
+	if len(a.plays) != 5 || st.accepted != 0 || st.declined[st.alert.AlertID] != want {
+		t.Errorf("heard %v, accepted %d, declined %q; want %q", a.plays, st.accepted, st.declined, want)
+	}
+}
+
+// Asterisk takes the whole time of a request to stop the prompt, and the answer is
+// still recorded.
+func TestASlowStopDoesNotTakeTheAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.stop = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted != 1 {
+			t.Error("the acceptance is lost")
+		}
+	})
 }
 
 func repoForAlerts(t *testing.T) (config.Bundle, error) {

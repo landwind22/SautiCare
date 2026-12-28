@@ -271,9 +271,18 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		if st == nil || st.done || !a.offers(st, e.Digit) {
 			return
 		}
+		heard := st.current
+		if err := cut(op, a.c.ARI, &st.current); err != nil && a.switches(st, e.Digit) {
+			// The menu plays on, so its keys keep their meaning.
+			a.c.Log.Warn("alert call prompt not stopped; the key is ignored", "alert", st.alert.AlertID, "err", err)
+			st.current = heard
+			return
+		}
 		a.disarm(st)
-		cut(op, a.c.ARI, &st.current)
-		a.key(op, e.ChannelID, st, e.Digit)
+		// A deadline of its own: Asterisk must not take the time of the answer.
+		answer, done := context.WithTimeout(ctx, a.c.OpTimeout)
+		defer done()
+		a.key(answer, e.ChannelID, st, e.Digit)
 	case EventPlaybackStarted, EventPlaybackContinuing:
 		a.mu.Lock()
 		st := a.calls[e.ChannelID]
@@ -386,6 +395,12 @@ func (a *AlertCalls) offers(st *alertCall, digit string) bool {
 		return err == nil && k >= 1 && k <= len(a.reasons(st))
 	}
 	return digit == "1" || digit == "2" || digit == "3"
+}
+
+// switches reports whether digit, which the menu offers, leads to the other menu,
+// where the same keys mean something else.
+func (a *AlertCalls) switches(st *alertCall, digit string) bool {
+	return st.reasons && digit == "*" || !st.reasons && digit == "2" && a.c.AskReasons
 }
 
 // key acts on a digit the menu offers (offers).

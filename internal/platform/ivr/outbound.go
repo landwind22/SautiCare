@@ -986,12 +986,18 @@ func outboundKey(digit string) bool { return digit == "1" || digit == "3" }
 func failed(e Event) bool { return e.PlaybackState == playbackFailed }
 
 // cut stops the prompt being heard when a key the menu offers is pressed, so
-// the answer is spoken at once rather than queued behind it.
-func cut(ctx context.Context, a AlertARI, current *string) {
-	if *current != "" {
-		_ = a.StopPlayback(ctx, *current)
-		*current = ""
+// the answer is spoken at once rather than queued behind it. It fails if the
+// prompt may play on.
+func cut(ctx context.Context, a AlertARI, current *string) error {
+	if *current == "" {
+		return nil
 	}
+	err := a.StopPlayback(ctx, *current)
+	*current = ""
+	if errors.Is(err, ari.ErrNotInStasis) { // it had ended
+		return nil
+	}
+	return err
 }
 
 // escalationReasonSound is the reason's recording; a reason outside the

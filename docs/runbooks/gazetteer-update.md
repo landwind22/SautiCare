@@ -37,7 +37,7 @@ No dispatch-path impact while the version in force stays loaded. A wrong landmar
     WHERE r.status = 'active' AND NOT EXISTS (
           SELECT 1 FROM op.stages s WHERE s.version = '<new version>' AND s.id = r.stage AND s.ward_id = r.ward);
    ```
-6. Restart intake-gw, ivr-controller and dispatch-worker so they take the new snapshot (ivr-controller runs Tool 1 on the voice line and speaks wards and landmarks on alert calls). In production each refuses a gazetteer whose status is not `approved`. ivr-controller hands its live calls to the coordinators as it stops.
+6. Restart intake-gw, ivr-controller and dispatch-worker so they take the new snapshot (ivr-controller runs Tool 1 on the voice line and speaks wards and landmarks on alert calls). In production each refuses a gazetteer whose status is not `approved`. ivr-controller hands its live calls to the coordinators as it stops. Leave the recordings of a landmark that is no longer in the menu in `SAUTI_SOUNDS_DIR` while reports from before are open: a call about one of them still names it, and the prompt catalogue no longer lists it.
 
 ## Escalation
 Field Coordinator and PI for any correction during the window (deviation record).

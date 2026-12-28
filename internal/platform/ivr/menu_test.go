@@ -314,6 +314,18 @@ func TestAnAcknowledgementThatTimesOutBringsTheMenuBack(t *testing.T) {
 	})
 }
 
+// Asterisk takes the whole time of a request to stop the menu, and the key still
+// counts.
+func TestASlowStopDoesNotTakeTheAcknowledgement(t *testing.T) {
+	menuRigs(t, func(t *testing.T, r menuRig) {
+		r.ari.stop = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		r.press(t, "1")
+		if r.acked() != 1 {
+			t.Error("the acknowledgement is lost")
+		}
+	})
+}
+
 // Key 3 is input: silence after it brings the menu back twice more.
 func TestAKeyStartsTheHearingsAgain(t *testing.T) {
 	menuRigs(t, func(t *testing.T, r menuRig) {

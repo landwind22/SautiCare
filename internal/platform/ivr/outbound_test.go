@@ -1,6 +1,7 @@
 package ivr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -37,9 +38,8 @@ var errStoreHangs = errors.New("store hangs")
 func ackResult(ctx context.Context, err error) error {
 	if errors.Is(err, errStoreHangs) {
 		<-ctx.Done()
-		return ctx.Err()
 	}
-	return err
+	return cmp.Or(ctx.Err(), err)
 }
 
 func (s *forwardStore) DueForwardCalls(context.Context, int) ([]dispatch.ForwardCall, error) {

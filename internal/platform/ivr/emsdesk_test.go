@@ -1,6 +1,7 @@
 package ivr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,9 +74,9 @@ func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, 
 	return due, nil
 }
 
-func (s *deskStore) FlagIncident(_ context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
-	if s.broke != nil {
-		return false, s.broke
+func (s *deskStore) FlagIncident(ctx context.Context, _ uuid.UUID, version int64, flag, idem string) (bool, error) {
+	if err := cmp.Or(s.broke, ctx.Err()); err != nil {
+		return false, err
 	}
 	if s.over {
 		return false, incident.ErrIllegalTransition
