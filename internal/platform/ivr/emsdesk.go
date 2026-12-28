@@ -66,7 +66,8 @@ const (
 	DefaultDeskCalls = 3
 	// deskMargin is for placing a call and hanging it up.
 	deskMargin = 30 * time.Second
-	// deskMaxAge keeps a start after a long stop from ringing about old incidents.
+	// deskMaxAge keeps a start after a long stop from ringing 912 about old
+	// incidents. A coordinator still hears of each (DeskCall.TooLate).
 	deskMaxAge = time.Hour
 )
 
@@ -180,6 +181,9 @@ func (d *DeskCalls) look(ctx context.Context, x opstore.DeskCall) (bool, error) 
 		if same, err := d.escalate(ctx, x); err != nil || !same {
 			return false, err
 		}
+	}
+	if x.TooLate {
+		return false, nil
 	}
 	if !ok || x.Calls >= d.c.MaxCalls {
 		fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")

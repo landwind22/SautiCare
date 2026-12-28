@@ -370,6 +370,34 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 	r.noDrift(t)
 }
 
+// ivr-controller was stopped for hours. 912 is not rung about the old cases, but
+// each stays listed until a coordinator has been told, for a day at most, and none
+// comes before a case that can still be called about.
+func TestAnOldCaseIsListedUntilACoordinatorIsTold(t *testing.T) {
+	r := newEngineRig(t, nil)
+	stopped, forgotten, fresh := r.answered(t, incident.SevRed), r.answered(t, incident.SevRed), r.answered(t, incident.SevRed)
+	r.age(t, stopped, 2*time.Hour)
+	r.age(t, forgotten, 25*time.Hour)
+	due := func() []opstore.DeskCall {
+		t.Helper()
+		d, err := r.ivr.DueDeskCalls(r.ctx, 3*time.Minute, time.Hour, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := due()
+	if len(d) != 2 || d[0].IncidentID != fresh || d[0].TooLate || d[1].IncidentID != stopped || !d[1].TooLate || !d[1].Overdue {
+		t.Fatalf("due %+v, want %s and then %s", d, fresh, stopped)
+	}
+	if err := r.ivr.EscalateIf(r.ctx, stopped, d[1].Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); err != nil {
+		t.Fatal(err)
+	}
+	if d := due(); len(d) != 1 || d[0].IncidentID != fresh {
+		t.Errorf("due after the coordinator was told: %+v", d)
+	}
+}
+
 // Option A, end to end: the red incident rings the ward's own centre through the
 // real telephone client, a person there presses 1, and the event log says so.
 func TestTheDeskConfirmsByTelephone(t *testing.T) {

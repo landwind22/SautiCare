@@ -56,6 +56,7 @@ type deskStore struct {
 	// between runs after the due list was read, as another process would.
 	between func()
 	overdue bool // the time for the first call is over
+	late    bool // the case is too old for a call
 	// others are incidents that are due before this one, and that fail.
 	others []opstore.DeskCall
 }
@@ -74,7 +75,7 @@ func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, 
 		return nil, nil
 	}
 	calls := s.count(incident.FlagDeskCalled)
-	due := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: calls, Overdue: calls > 0 || s.overdue}}
+	due := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: calls, Overdue: calls > 0 || s.overdue, TooLate: s.late}}
 	if s.between != nil {
 		s.between()
 	}
@@ -255,6 +256,18 @@ func TestACoordinatorIsRungAlsoIfNoLineWasFree(t *testing.T) {
 	a.channels = nil
 	if n, err := d.RunOnce(t.Context()); n != 1 || err != nil || !slices.Equal(st.rung, told) {
 		t.Errorf("once a line is free: %d calls, %v, coordinator %v", n, err, st.rung)
+	}
+}
+
+// After a stop of more than an hour, 912 is not rung about an old case. That
+// nobody there knows of it is told to a coordinator.
+func TestACoordinatorHearsOfACaseThatIsTooOldForACall(t *testing.T) {
+	d, a, st := desk(t, gazetteer(t))
+	st.overdue, st.late = true, true
+	for range 2 {
+		if n, err := d.RunOnce(t.Context()); n != 0 || err != nil || len(a.originated) != 0 || !slices.Equal(st.rung, told) || len(st.keys) != 0 {
+			t.Fatalf("%d calls, %v, coordinator %v, flags %v", n, err, st.rung, st.keys)
+		}
 	}
 }
 
