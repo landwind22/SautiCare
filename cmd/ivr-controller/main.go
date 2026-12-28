@@ -26,6 +26,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -104,8 +105,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	catalogue := env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml")
+	catalogue, unread := readCatalogue(env.Default("SAUTI_PROMPTS_CATALOGUE", "telephony/prompts/catalogue.yaml"))
 	if senv == "production" {
+		if unread != nil {
+			return unread
+		}
 		if err := checkProductionVoice(cfg.FrontDoor.FreeNumber, catalogue,
 			env.Default("SAUTI_SOUNDS_DIR", "/var/lib/asterisk/sounds")); err != nil {
 			return err
@@ -154,7 +158,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := checkCatalogue(catalogue, ivr.Recordings(built.Machine.AllPrompts(), cfg)); err != nil {
+	if err := cmp.Or(unread, checkCatalogue(catalogue, ivr.Recordings(built.Machine.AllPrompts(), cfg))); err != nil {
 		if senv == "production" {
 			return err
 		}

@@ -21,6 +21,7 @@ func TestCheckProductionVoice(t *testing.T) {
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "")
 	t.Setenv("SAUTI_ENV", "production")
 	t.Setenv("SAUTI_CONFIG_DIR", "../../config")
+	t.Setenv("SAUTI_PROMPTS_CATALOGUE", "../../telephony/prompts/catalogue.yaml")
 	if err := run(slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
 		t.Fatalf("started without a way to ring anybody: %v", err)
 	}
@@ -30,14 +31,14 @@ func TestCheckProductionVoice(t *testing.T) {
 	if err := os.WriteFile(placeholder, []byte("status: placeholder\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkProductionVoice(free, placeholder, dir); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
+	if err := checkProductionVoice(free, read(t, placeholder), dir); err == nil || !strings.Contains(err.Error(), "SAUTI_ARI_DIAL") {
 		t.Fatalf("missing dial: %v", err)
 	}
 	t.Setenv("SAUTI_ARI_DIAL", "PJSIP/{number}@sauti-trunk")
 	t.Setenv("SAUTI_ARI_CALLER_ID", "+256800123456")
 	t.Setenv("SAUTI_COORDINATOR_DIAL", "PJSIP/sauti-coordinators")
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "PJSIP/sauti-coordinators-backup")
-	if err := checkProductionVoice(free, placeholder, dir); err == nil || !strings.Contains(err.Error(), "recorded prompts") {
+	if err := checkProductionVoice(free, read(t, placeholder), dir); err == nil || !strings.Contains(err.Error(), "recorded prompts") {
 		t.Fatalf("placeholder catalogue: %v", err)
 	}
 	recorded := filepath.Join(dir, "recorded.yaml")
@@ -57,12 +58,12 @@ func TestCheckProductionVoice(t *testing.T) {
 	}
 	record("en/danger.sln16", "audio")
 	record("lg/danger.wav", "")
-	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "1 of 2") || !strings.Contains(err.Error(), "sauti/lg/danger") {
+	if err := checkProductionVoice(free, read(t, recorded), dir); err == nil || !strings.Contains(err.Error(), "1 of 2") || !strings.Contains(err.Error(), "sauti/lg/danger") {
 		t.Fatalf("an empty recording: %v", err)
 	}
 	record("lg/danger.wav", "audio")
 	// Asterisk's own second of silence, between the groups of a reference.
-	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "core sounds") {
+	if err := checkProductionVoice(free, read(t, recorded), dir); err == nil || !strings.Contains(err.Error(), "core sounds") {
 		t.Fatalf("no silence: %v", err)
 	}
 	for _, under := range []string{"silence", "en/silence"} {
@@ -73,7 +74,7 @@ func TestCheckProductionVoice(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(silence, "1.sln16"), []byte("audio"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkProductionVoice(free, recorded, dir); err != nil {
+		if err := checkProductionVoice(free, read(t, recorded), dir); err != nil {
 			t.Fatalf("silence in %s: %v", under, err)
 		}
 		if err := os.RemoveAll(silence); err != nil {
@@ -86,11 +87,11 @@ func TestCheckProductionVoice(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "silence", "1.wav"), []byte("audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkProductionVoice("0800 123 457", recorded, dir); err == nil || !strings.Contains(err.Error(), "front-door.yaml") {
+	if err := checkProductionVoice("0800 123 457", read(t, recorded), dir); err == nil || !strings.Contains(err.Error(), "front-door.yaml") {
 		t.Fatalf("a caller ID that no text names: %v", err)
 	}
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "PJSIP/sauti-coordinators-backup-placeholder")
-	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "BACKUP") {
+	if err := checkProductionVoice(free, read(t, recorded), dir); err == nil || !strings.Contains(err.Error(), "BACKUP") {
 		t.Fatalf("placeholder backup: %v", err)
 	}
 }
@@ -119,23 +120,32 @@ func TestTheCatalogueCoversWhatIsInForce(t *testing.T) {
 		return ivr.Recordings(m.AllPrompts(), b)
 	}
 	const catalogue = "../../telephony/prompts/catalogue.yaml"
-	if err := checkCatalogue(catalogue, needed(func(_ *config.Bundle, raw []byte) []byte { return raw })); err != nil {
+	if err := checkCatalogue(read(t, catalogue), needed(func(_ *config.Bundle, raw []byte) []byte { return raw })); err != nil {
 		t.Errorf("the shipped files: %v", err)
 	}
 	reason := needed(func(b *config.Bundle, raw []byte) []byte {
 		b.Responder.DeclineReasons["vht"][0].Code = "flooded_road"
 		return raw
 	})
-	if err := checkCatalogue(catalogue, reason); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/decline-reason-flooded_road") {
+	if err := checkCatalogue(read(t, catalogue), reason); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/decline-reason-flooded_road") {
 		t.Errorf("a new decline reason: %v", err)
 	}
 	place := needed(func(_ *config.Bundle, raw []byte) []byte {
 		return bytes.ReplaceAll(raw, []byte("w01_market"), []byte("w01_bridge"))
 	})
-	if err := checkCatalogue(catalogue, place); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/landmark-w01_bridge") {
+	if err := checkCatalogue(read(t, catalogue), place); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/landmark-w01_bridge") {
 		t.Errorf("a new place: %v", err)
 	}
-	if err := checkCatalogue(filepath.Join(t.TempDir(), "none.yaml"), nil); err == nil {
+	if _, err := readCatalogue(filepath.Join(t.TempDir(), "none.yaml")); err == nil {
 		t.Error("a catalogue that is not there")
 	}
+}
+
+func read(t *testing.T, path string) promptCatalogue {
+	t.Helper()
+	cat, err := readCatalogue(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cat
 }

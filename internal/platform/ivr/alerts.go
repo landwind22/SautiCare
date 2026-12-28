@@ -271,14 +271,10 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		if st == nil || st.done || !a.offers(st, e.Digit) {
 			return
 		}
-		heard := st.current
-		if err := cut(op, a.c.ARI, &st.current); err != nil && a.switches(st, e.Digit) {
-			// The menu plays on, so its keys keep their meaning.
-			a.c.Log.Warn("alert call prompt not stopped; the key is ignored", "alert", st.alert.AlertID, "err", err)
-			st.current = heard
-			return
-		}
 		a.disarm(st)
+		if err := cut(op, a.c.ARI, &st.current); err != nil {
+			a.c.Log.Warn("alert call prompt not stopped", "alert", st.alert.AlertID, "err", err)
+		}
 		// A deadline of its own: Asterisk must not take the time of the answer.
 		answer, done := context.WithTimeout(ctx, a.c.OpTimeout)
 		defer done()
@@ -367,11 +363,8 @@ func (a *AlertCalls) noInput(lead context.Context, ch string, st *alertCall, gen
 	}
 	if st.replays == 0 {
 		st.replays++
-		if st.reasons {
-			a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
-		} else {
-			a.play(ch, st, a.alertSounds(st.alert))
-		}
+		st.current = "" // it has ended, or its end was never reported
+		a.menu(ch, st, st.reasons)
 		return
 	}
 	a.c.Log.Warn("alert call closed after no input", "alert", st.alert.AlertID)
@@ -397,12 +390,6 @@ func (a *AlertCalls) offers(st *alertCall, digit string) bool {
 	return digit == "1" || digit == "2" || digit == "3"
 }
 
-// switches reports whether digit, which the menu offers, leads to the other menu,
-// where the same keys mean something else.
-func (a *AlertCalls) switches(st *alertCall, digit string) bool {
-	return st.reasons && digit == "*" || !st.reasons && digit == "2" && a.c.AskReasons
-}
-
 // key acts on a digit the menu offers (offers).
 func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit string) {
 	if st.reasons && digit != "*" {
@@ -424,8 +411,7 @@ func (a *AlertCalls) key(ctx context.Context, ch string, st *alertCall, digit st
 			a.decline(ctx, ch, st, "")
 			return
 		}
-		st.reasons = true
-		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
+		a.menu(ch, st, true)
 	case "3", "*":
 		a.menuAgain(ch, st)
 	}
@@ -463,8 +449,20 @@ func (a *AlertCalls) decline(ctx context.Context, ch string, st *alertCall, reas
 // cut the menu and stopped its wait, so without it the answered line would
 // stay open. Its end re-arms the no-input time, and the call closes as an
 // unanswered one does.
-func (a *AlertCalls) menuAgain(ch string, st *alertCall) {
-	st.reasons = false
+func (a *AlertCalls) menuAgain(ch string, st *alertCall) { a.menu(ch, st, false) }
+
+// menu plays the alert, or the reasons for a decline. If Asterisk did not stop the
+// menu before (cut), that one plays on, and its keys keep their meaning.
+func (a *AlertCalls) menu(ch string, st *alertCall, reasons bool) {
+	if st.current != "" {
+		a.arm(ch, st, a.c.PromptMax+a.c.NoInput)
+		return
+	}
+	st.reasons = reasons
+	if reasons {
+		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))
+		return
+	}
 	a.play(ch, st, a.alertSounds(st.alert))
 }
 

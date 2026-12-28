@@ -513,13 +513,15 @@ func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
 	}
 	press("2", refused)
-	if len(a.plays) != 1 {
-		t.Fatalf("the reasons follow an alert that still plays: %v", a.plays)
+	press("3", refused)
+	press("*", refused)
+	st.failSave = errors.New("store down")
+	press("1", refused)
+	st.failSave = nil
+	if len(a.plays) != 1 || len(a.stopped) != 4 || len(slices.Compact(slices.Clone(a.stopped))) != 1 {
+		t.Fatalf("another menu follows an alert that still plays: %v, stopped %v", a.plays, a.stopped)
 	}
 	press("2", nil)
-	if len(a.stopped) != 2 || a.stopped[0] != a.stopped[1] {
-		t.Errorf("stopped %v; want the alert twice", a.stopped)
-	}
 	press("*", refused)
 	press("*", func(context.Context) error { return ari.ErrNotInStasis })
 	press("2", nil)
@@ -529,6 +531,24 @@ func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
 	if len(a.plays) != 5 || st.accepted != 0 || st.declined[st.alert.AlertID] != want {
 		t.Errorf("heard %v, accepted %d, declined %q; want %q", a.plays, st.accepted, st.declined, want)
 	}
+}
+
+// The end of a menu that plays on is never reported, and the call ends all the same.
+func TestAMenuThatPlaysOnDoesNotHoldTheLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		a.stop = func(context.Context) error { return errors.New("ari: no answer") }
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
+		after(2*(c.c.PromptMax+c.c.NoInput) + time.Second)
+		if n := len(a.plays); n != 3 || !strings.HasSuffix(a.plays[2][0], "alert-no-input-closing") {
+			t.Errorf("heard %v; want the alert twice, then the closing words", a.plays)
+		}
+		after(c.c.PromptMax + c.c.NoInput)
+		if len(a.hungUp) == 0 {
+			t.Error("the line stays open")
+		}
+	})
 }
 
 // Asterisk takes the whole time of a request to stop the prompt, and the answer is

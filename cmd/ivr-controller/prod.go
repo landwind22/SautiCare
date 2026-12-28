@@ -26,7 +26,7 @@ func placeholderDial(v string) bool {
 // checkProductionVoice refuses a production voice line that cannot ring a
 // coordinator, present Sauti's caller ID, dial the trunk, or play recorded
 // prompts. Lab and development keep the start-up warnings (UX-7, F-62).
-func checkProductionVoice(freeNumber, cataloguePath, soundsDir string) error {
+func checkProductionVoice(freeNumber string, cat promptCatalogue, soundsDir string) error {
 	for _, key := range []string{
 		"SAUTI_ARI_DIAL",
 		"SAUTI_ARI_CALLER_ID",
@@ -41,10 +41,6 @@ func checkProductionVoice(freeNumber, cataloguePath, soundsDir string) error {
 	// looks like a stranger's, and people do not answer (F-34).
 	if shown := os.Getenv("SAUTI_ARI_CALLER_ID"); national(shown) != national(freeNumber) {
 		return errors.New("ivr-controller: production: SAUTI_ARI_CALLER_ID is not the free_number of config/front-door.yaml, which every text names")
-	}
-	cat, err := readCatalogue(cataloguePath)
-	if err != nil {
-		return err
 	}
 	if strings.TrimSpace(cat.Status) != "recorded" {
 		return fmt.Errorf("ivr-controller: production requires recorded prompts, catalogue status is %q", cat.Status)
@@ -73,11 +69,7 @@ func readCatalogue(path string) (cat promptCatalogue, err error) {
 // checkCatalogue refuses a catalogue that lacks a recording which the
 // configuration and the gazetteer in force can ask for: a new decline reason, a
 // new ward. The listener would hear nothing there.
-func checkCatalogue(path string, needed []string) error {
-	cat, err := readCatalogue(path)
-	if err != nil {
-		return err
-	}
+func checkCatalogue(cat promptCatalogue, needed []string) error {
 	missing := slices.DeleteFunc(slices.Clone(needed), func(s string) bool { return slices.Contains(cat.Sounds, s) })
 	if len(missing) > 0 {
 		return fmt.Errorf("ivr-controller: the prompt catalogue lacks %d of the %d recordings that the configuration and the gazetteer need, the first is %s", len(missing), len(needed), missing[0])
