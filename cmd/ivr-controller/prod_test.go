@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sautihealth.com/sauti/internal/config"
+	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/ivr"
 )
 
 func TestCheckProductionVoice(t *testing.T) {
@@ -86,5 +92,50 @@ func TestCheckProductionVoice(t *testing.T) {
 	t.Setenv("SAUTI_COORDINATOR_BACKUP_DIAL", "PJSIP/sauti-coordinators-backup-placeholder")
 	if err := checkProductionVoice(free, recorded, dir); err == nil || !strings.Contains(err.Error(), "BACKUP") {
 		t.Fatalf("placeholder backup: %v", err)
+	}
+}
+
+// The catalogue covers the shipped configuration and gazetteer. A decline reason or
+// a place that it does not know is refused by name: nobody would hear it.
+func TestTheCatalogueCoversWhatIsInForce(t *testing.T) {
+	needed := func(change func(*config.Bundle, []byte) []byte) []string {
+		t.Helper()
+		b, err := config.Load(os.DirFS("../../config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile("../../config/gated/gazetteer.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := location.ParseFile(change(&b, raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := intake.NewMachine(b.Tool1, g, b.Intake.DispatchTriggerScreen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ivr.Recordings(m.AllPrompts(), b)
+	}
+	const catalogue = "../../telephony/prompts/catalogue.yaml"
+	if err := checkCatalogue(catalogue, needed(func(_ *config.Bundle, raw []byte) []byte { return raw })); err != nil {
+		t.Errorf("the shipped files: %v", err)
+	}
+	reason := needed(func(b *config.Bundle, raw []byte) []byte {
+		b.Responder.DeclineReasons["vht"][0].Code = "flooded_road"
+		return raw
+	})
+	if err := checkCatalogue(catalogue, reason); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/decline-reason-flooded_road") {
+		t.Errorf("a new decline reason: %v", err)
+	}
+	place := needed(func(_ *config.Bundle, raw []byte) []byte {
+		return bytes.ReplaceAll(raw, []byte("w01_market"), []byte("w01_bridge"))
+	})
+	if err := checkCatalogue(catalogue, place); err == nil || !strings.Contains(err.Error(), "lacks 2 of") || !strings.Contains(err.Error(), "sauti/en/landmark-w01_bridge") {
+		t.Errorf("a new place: %v", err)
+	}
+	if err := checkCatalogue(filepath.Join(t.TempDir(), "none.yaml"), nil); err == nil {
+		t.Error("a catalogue that is not there")
 	}
 }

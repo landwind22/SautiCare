@@ -290,8 +290,8 @@ func TestAFoundDeskCallIsNotEndedByTheNextRing(t *testing.T) {
 	})
 }
 
-// The first look for calls failed, and the next one succeeds while the ring
-// already asks the exchange about the earlier call.
+// While the ring asks the exchange about the earlier call, a look for calls finds
+// that call and records it.
 func TestADeskCallFoundWhileTheRingLooksIsNotEnded(t *testing.T) {
 	d, a, st := desk(t, gazetteer(t))
 	st.keys["ems-desk:call:1"] = incident.FlagDeskCalled
