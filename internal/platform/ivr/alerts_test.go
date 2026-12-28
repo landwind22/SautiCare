@@ -434,6 +434,7 @@ func TestAlertCallDecline(t *testing.T) {
 	c, a, st = alertRig(t, true)
 	ch = answer(t, c, a, st)
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+	begin(t, c, a, ch)
 	c.Handle(context.Background(), Event{Type: EventDTMF, ChannelID: ch, Digit: "3"})
 	if st.declined[st.alert.AlertID] != "bike_or_fuel" {
 		t.Fatalf("declined %v", st.declined)
@@ -453,6 +454,7 @@ func TestVoiceDeclineReasonsFollowTheConfiguredList(t *testing.T) {
 			c.c.Copy.DeclineReasons = map[string][]config.DeclineReason{"transporter": reasons}
 			ch := answer(t, c, a, st)
 			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "2"})
+			begin(t, c, a, ch)
 			heard := a.plays[len(a.plays)-1]
 			at := slices.Index(heard, fmt.Sprintf("sauti/en/press-%d", k))
 			if len(heard) != 1+2*len(reasons) || heard[0] != "sauti/en/decline-why" || at < 0 {
@@ -477,6 +479,7 @@ func TestSilenceAtTheReasonsSaysThemAgain(t *testing.T) {
 		if len(a.plays) != 3 || !slices.Equal(a.plays[2], a.plays[1]) {
 			t.Fatalf("heard %v", a.plays)
 		}
+		begin(t, c, a, ch)
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
 		if st.declined[st.alert.AlertID] != "carrying_passenger" || st.accepted != 0 {
 			t.Fatalf("declined %v, accepted %d", st.declined, st.accepted)
@@ -491,6 +494,7 @@ func TestStarInTheReasonsListReturnsToTheAlert(t *testing.T) {
 	ch := answer(t, c, a, st)
 	for _, k := range []string{"2", "*", "*"} {
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		begin(t, c, a, ch)
 	}
 	if len(a.plays) != 4 || !slices.Equal(a.plays[2], a.plays[0]) || !slices.Equal(a.plays[3], a.plays[0]) || len(st.declined) != 0 {
 		t.Fatalf("heard %v, declined %v", a.plays, st.declined)
@@ -511,6 +515,7 @@ func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
 	press := func(k string, stop func(context.Context) error) {
 		a.stop = stop
 		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		begin(t, c, a, ch)
 	}
 	press("2", refused)
 	press("3", refused)
@@ -530,6 +535,37 @@ func TestAMenuThatPlaysOnKeepsItsKeys(t *testing.T) {
 	want := c.c.Copy.DeclineReasons[string(st.alert.Role)][0].Code
 	if len(a.plays) != 5 || st.accepted != 0 || st.declined[st.alert.AlertID] != want {
 		t.Errorf("heard %v, accepted %d, declined %q; want %q", a.plays, st.accepted, st.declined, want)
+	}
+}
+
+// begin is Asterisk's word that the last prompt has begun.
+func begin(t *testing.T, c *AlertCalls, a *alertARI, ch string) {
+	t.Helper()
+	c.Handle(t.Context(), Event{Type: EventPlaybackStarted, ChannelID: ch, PlaybackID: a.pbs[len(a.pbs)-1]})
+}
+
+// A key that was pressed before the other menu began was meant for the one before. It
+// waited while Asterisk stopped the prompt, and counts for neither.
+func TestAKeyBeforeTheOtherMenuBeginsDoesNotCount(t *testing.T) {
+	for _, way := range [][]string{{"2"}, {"2", "*"}} {
+		c, a, st := alertRig(t, true)
+		ch := answer(t, c, a, st)
+		for i, k := range way {
+			if i > 0 {
+				begin(t, c, a, ch)
+			}
+			c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: k})
+		}
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted != 0 || len(st.declined) != 0 || len(a.plays) != 1+len(way) {
+			t.Fatalf("%v: accepted %d, declined %v, heard %v", way, st.accepted, st.declined, a.plays)
+		}
+		// Its beginning can be lost with the event stream: its end says the same.
+		c.Handle(t.Context(), Event{Type: []string{EventPlaybackStarted, EventPlaybackFinished}[len(way)-1], ChannelID: ch, PlaybackID: a.pbs[len(a.pbs)-1]})
+		c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: ch, Digit: "1"})
+		if st.accepted+len(st.declined) != 1 {
+			t.Errorf("%v: a key counts for nothing once the menu has begun", way)
+		}
 	}
 }
 

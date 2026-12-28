@@ -151,6 +151,7 @@ func (m *menuCalls) key(ctx context.Context, ch string, st *menuCall, digit stri
 		st.until = time.Now().Add(m.limit)
 	}
 	_ = cut(op, m.ari, &st.current)
+	st.current = "" // say does not wait a second time for Asterisk to stop it
 	if digit == "1" {
 		// A deadline of its own: Asterisk must not take the time of the answer.
 		_, err := bounded(ctx, m.opTimeout, func(c context.Context) (struct{}, error) { return struct{}{}, st.acknowledge(c) })

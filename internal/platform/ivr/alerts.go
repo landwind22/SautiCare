@@ -85,6 +85,7 @@ type alertCall struct {
 	attempt  uuid.UUID
 	alert    dispatch.AnsweredAlert
 	reasons  bool // the reason list is being heard
+	changing bool // the other menu was asked for and has not begun: a key is still meant for the one before
 	plays    int
 	done     bool
 	current  string    // the prompt being heard: a key cuts it
@@ -268,7 +269,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		a.mu.Unlock()
 		// A key the menu being heard does not offer is ignored: cutting its
 		// prompt would leave the responder in silence.
-		if st == nil || st.done || !a.offers(st, e.Digit) {
+		if st == nil || st.done || st.changing || !a.offers(st, e.Digit) {
 			return
 		}
 		a.disarm(st)
@@ -284,6 +285,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		st := a.calls[e.ChannelID]
 		a.mu.Unlock()
 		if st != nil && st.current == e.PlaybackID {
+			st.changing = false
 			a.arm(e.ChannelID, st, a.c.PromptMax+a.c.NoInput) // per recording, from its start
 		}
 	case EventPlaybackFinished:
@@ -295,7 +297,7 @@ func (a *AlertCalls) Handle(ctx context.Context, e Event) {
 		}
 		current := st.current == e.PlaybackID
 		if current {
-			st.current = ""
+			st.current, st.changing = "", false
 		}
 		switch {
 		case (st.hangupOn != "" && st.hangupOn == e.PlaybackID) || (current && failed(e)):
@@ -458,6 +460,7 @@ func (a *AlertCalls) menu(ch string, st *alertCall, reasons bool) {
 		a.arm(ch, st, a.c.PromptMax+a.c.NoInput)
 		return
 	}
+	st.changing = st.changing || st.reasons != reasons
 	st.reasons = reasons
 	if reasons {
 		a.play(ch, st, reasonSounds(a.c.Language, a.reasons(st)))

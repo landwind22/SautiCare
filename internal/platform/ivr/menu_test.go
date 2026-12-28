@@ -320,8 +320,8 @@ func TestASlowStopDoesNotTakeTheAcknowledgement(t *testing.T) {
 	menuRigs(t, func(t *testing.T, r menuRig) {
 		r.ari.stop = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		r.press(t, "1")
-		if r.acked() != 1 {
-			t.Error("the acknowledgement is lost")
+		if p := r.ari.played(); r.acked() != 1 || !slices.Equal(p[len(p)-1], []string{r.closed}) || r.ari.hangups(r.ch) != 0 {
+			t.Errorf("acknowledged %d, heard %v", r.acked(), p)
 		}
 	})
 }
