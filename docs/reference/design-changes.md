@@ -25,7 +25,7 @@ Use this table when an older document, plan or review disagrees with the code.
 | A test system that sends SMS | It could text a real number | It reaches only the provider's sandbox or a fake on the same machine | [ADR-0070](../adr/ADR-0070-tools-and-tests-reach-nobody-by-mistake.md) |
 | `sautictl` commands that stop dispatch, start it or split a case | They acted at once | They ask first, or need `--yes` | [ADR-0070](../adr/ADR-0070-tools-and-tests-reach-nobody-by-mistake.md) |
 | The event log and the outbox | A mistake at a terminal could change them unseen | They refuse the change, and `sautictl verify-coverage` compares them with the ledger | [ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md) |
-| A responder's row or duty time, a gazetteer, a bridge call, a coordinator's ring | A change outside the console had no entry in the ledger | Each change has one, written by the table itself | [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) |
+| A responder's row or duty time, a gazetteer, a bridge call, a coordinator's ring | A change outside the console had no entry in the ledger | The table writes the entry itself. A bridge call has one for its start and one for its end, but none for the answer | [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) |
 | Sauti's own calls on a full trunk | They could take every line | Alert calls and 912 desk calls wait once `SAUTI_OUTBOUND_LINES` calls are open. Without that setting there is no limit | [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
 | 912, the ambulance service | No link | A draft contract, a sandbox and three ways to work together. All are off, and 912 has not agreed to them | [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) to [ADR-0066](../adr/ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
 
@@ -62,7 +62,7 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 | 2026-12-24 20:57 | [PR 35](https://github.com/mpairwe7/SautiCare/pull/35) | A planning brief on paying for the service. It changes no code | none | none |
 | 2026-12-24 19:19 | [PR 34](https://github.com/mpairwe7/SautiCare/pull/34) | The production sign-in of the console, and its keys from OpenBao. Production still refuses to start | [ADR-0060](../adr/ADR-0060-production-oidc-openbao-console-login.md) | none |
 
-Migration 0056 reached `main` before 0055. The migrator accepts both orders, and `internal/platform/pg/schemas_integration_test.go::TestTheControlLogAfterMainsHistory` proves that they give the same store.
+Migration 0056 reached `main` before 0055. The migrator accepts both orders, and `internal/platform/pg/schemas_integration_test.go::TestTheControlLogAfterMainsHistory` compares the two on empty stores: functions, triggers, constraints, indexes, columns, and privileges.
 
 ## Built and switched off
 
