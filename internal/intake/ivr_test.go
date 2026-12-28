@@ -374,6 +374,27 @@ func TestACallersReportThatAnEntryMadeRedRingsNobody(t *testing.T) {
 	}
 }
 
+// On the voice line that caller answers the last question and hears the closing
+// message, like everybody whose own report is not red.
+func TestACallerWhoseReportAnEntryMadeRedIsNotPutThrough(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772999888")
+	for _, d := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+		v.press(d)
+	}
+	r.inc.now = r.inc.now.Add(time.Minute)
+	if _, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record); err != nil {
+		t.Fatal(err)
+	}
+	if p := v.projection(); p.Severity != incident.SevRed || v.last.Kind != KindCallback {
+		t.Fatalf("the entry did not make the caller's report red: %+v, last prompt %s", p, v.last.Kind)
+	}
+	turn, err := r.svc.AnswerIVR(t.Context(), v.call, "1")
+	if err != nil || turn.PutThrough || turn.Prompt.Kind != KindComplete || len(r.reasons(t, v.projection().ID)) != 0 {
+		t.Errorf("after the last answer: %+v, %v, escalations %v", turn, err, r.reasons(t, v.projection().ID))
+	}
+}
+
 // A call that was put through comes back to an ivr-controller from before
 // ADR-0073, for which it is a call like any other. The report is complete, so the
 // caller hears the closing message there too.

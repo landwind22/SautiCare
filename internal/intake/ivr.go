@@ -83,14 +83,18 @@ func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, e
 	return IVRTurn{Call: call, Prompt: pr, PutThrough: red && pr.End}, nil
 }
 
-// redWithPlace reports whether the report is red and its place known, with
-// red_to_coordinator on. Off, it asks the store nothing.
+// redWithPlace reports whether the report was classified red itself and its place
+// is known, with red_to_coordinator on. One that somebody else's report made red
+// is not (tellOfRed). Off, it asks the store nothing.
 func (s *Service) redWithPlace(ctx context.Context, id uuid.UUID) (bool, error) {
 	if !s.d.RedToCoordinator {
 		return false, nil
 	}
 	p, err := s.d.Reader.Projection(ctx, id)
-	return p.Severity == incident.SevRed && p.Landmark != "", err
+	if err != nil || p.Severity != incident.SevRed || p.Landmark == "" {
+		return false, err
+	}
+	return s.d.Reader.ClassifiedRed(ctx, id)
 }
 
 // ErrNothingToSay reports a call that has no closing message.

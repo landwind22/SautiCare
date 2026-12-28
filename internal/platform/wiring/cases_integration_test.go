@@ -394,14 +394,21 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 		}
 	}
 	// Nor can anybody write the flag into a caller's report, where it would keep
-	// Sauti from ringing 912 and its own coordinator.
+	// Sauti from ringing 912 and its own coordinator: two logins cannot name a
+	// member of staff, and the console's may not append events as it likes.
 	flag := incident.AppendParams{IncidentID: red, Type: incident.EvFlagged, Payload: []byte(`{"flag": "ems_phoned_in"}`), IdemKey: "phoned"}
-	for role, by := range map[string]incident.AppendParams{"op_intake": {ActorKind: incident.ActorSystem}, "op_ivr": {ActorKind: incident.ActorCaller},
-		"op_console": {ActorKind: incident.ActorStaff, StaffID: new(uuid.NewV7())}} {
+	for _, by := range []struct {
+		role, refusal, actor string
+		staff                *uuid.UUID
+	}{
+		{"op_intake", "member of staff", incident.ActorSystem, nil},
+		{"op_ivr", "member of staff", incident.ActorCaller, nil},
+		{"op_console", "permission denied for function append_incident_event", incident.ActorStaff, new(uuid.NewV7())},
+	} {
 		a := flag
-		a.ActorKind, a.StaffID = by.ActorKind, by.StaffID
-		if _, err := r.as(t, role).Append(r.ctx, a); err == nil {
-			t.Errorf("%s says that 912 phoned in a caller's report", role)
+		a.ActorKind, a.StaffID = by.actor, by.staff
+		if _, err := r.as(t, by.role).Append(r.ctx, a); err == nil || !strings.Contains(err.Error(), by.refusal) {
+			t.Errorf("%s says that 912 phoned in a caller's report: %v", by.role, err)
 		}
 	}
 
