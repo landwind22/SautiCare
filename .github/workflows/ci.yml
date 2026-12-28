@@ -190,6 +190,9 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: web/console/pnpm-lock.yaml
       - run: scripts/ci/a11y.sh
+      # In this job because it has just tested the files that the image must
+      # serve. A job of its own would need a change of main's ruleset.
+      - run: scripts/ci/console-image.sh
 
   governance:
     name: governance and living docs
