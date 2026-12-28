@@ -291,22 +291,39 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A record and its row are of one transaction.
-	for id, want := range map[string]uuid.UUID{row: o.EventID, second: other.EventID} {
+	// A record and its row are of one transaction. If that wrote several records, the
+	// search gives them all, whatever their times.
+	search := func(id string) []map[string]any {
+		t.Helper()
 		rows, err := owner.Query(ctx, strings.ReplaceAll(string(m[0][1]), "<outbox_id>", id))
 		if err != nil {
 			t.Fatal(err)
 		}
 		found, err := pgx.CollectRows(rows, pgx.RowToMap)
-		if err != nil || len(found) != 1 || found[0]["id"] != [16]byte(want) || found[0]["type"] != "session.started" {
-			t.Errorf("the search finds %v, %v; want the record %s", found, err, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	for id, want := range map[string]uuid.UUID{row: o.EventID, second: other.EventID} {
+		if found := search(id); len(found) != 1 || found[0]["id"] != [16]byte(want) || found[0]["type"] != "session.started" {
+			t.Errorf("the search finds %v; want the record %s", found, want)
 		}
 	}
+	rewrite(`WITH r AS (UPDATE op.incident_events SET seq = seq WHERE id = $2), far AS (
+			INSERT INTO op.incident_events (recorded_at, incident_id, seq, type, actor_kind, payload, idem_key)
+			SELECT now() + interval '5 minutes', incident_id, 1002, 'incident.escalated', 'system', '{"reason":"test"}', 'far' FROM op.incident_events WHERE id = $2)
+		UPDATE op.outbox SET payload = payload WHERE id = $1`, row, o.EventID)
+	if found := search(row); len(found) != 2 {
+		t.Errorf("the search finds %v; want both records of the transaction", found)
+	}
+	rewrite("DELETE FROM op.incident_events WHERE idem_key = 'far'")
 	// A record of the same moment that has no entry is not this row's.
 	rewrite(`INSERT INTO op.incident_events (incident_id, seq, type, actor_kind, payload, idem_key) VALUES ($1, 1000, 'incident.escalated', 'system', '{"reason":"test"}', 'by-hand')`, other.IncidentID)
+	var seen string // the transaction, when a person compared the row with its record
 	correct := func(row string) error {
 		return pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error { // as sautictl migrate does
-			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<record_id>", o.EventID.String()).Replace(string(m[1][1])))
+			_, err := tx.Exec(ctx, strings.NewReplacer("<outbox_id>", row, "<record_id>", o.EventID.String(), "<tx>", seen).Replace(string(m[1][1])))
 			return err
 		})
 	}
@@ -314,6 +331,9 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 	poison := func(sql string, args ...any) { // in one transaction with the record, as a faulty producer
 		t.Helper()
 		rewrite("WITH r AS (UPDATE op.incident_events SET seq = seq WHERE id = '"+o.EventID.String()+"') "+sql, args...)
+		if err := owner.QueryRow(ctx, "SELECT xmin::text FROM op.incident_events WHERE id = $1", o.EventID).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, payload := range map[string]string{
 		"a row without its hash":      `{"event_id":"` + o.EventID.String() + `"}`,
@@ -347,6 +367,13 @@ func TestTheRunbookCorrectsAPoisonRow(t *testing.T) {
 		t.Errorf("a row that was changed after its record: %v, want a refusal", err)
 	}
 	poison(broken, row, theirs)
+	before := seen
+	poison(broken, row, theirs)
+	compared := seen
+	if seen = before; pgCode(correct(row)) != "P0001" {
+		t.Error("a row and a record that were changed together after the comparison: want a refusal")
+	}
+	seen = compared
 	if err := correct(uuid.NewV7().String()); err != nil {
 		t.Errorf("a database without the row, which the migration meets too: %v", err)
 	}

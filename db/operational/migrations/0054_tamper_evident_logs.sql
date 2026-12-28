@@ -80,18 +80,18 @@ CREATE VIEW op.audit_records AS
            jsonb_strip_nulls(jsonb_build_object('reason', reason, 'failures', failures, 'window', window_size))
       FROM op.dispatch_control_log;
 
---    The records of the transaction that wrote an outbox row, for the correction of
---    a row that cannot be read (runbook outbox-poison-row).
-CREATE FUNCTION op.written_with(p_row uuid) RETURNS TABLE (id uuid, at timestamptz, type text, inc uuid)
+--    The number of the transaction that wrote an outbox row, and its records, for the
+--    correction of a row that cannot be read (runbook outbox-poison-row).
+CREATE FUNCTION op.written_with(p_row uuid) RETURNS TABLE (tx xid, id uuid, at timestamptz, type text, inc uuid)
 LANGUAGE sql STABLE
 SET search_path = op, pg_temp
 AS $$
-    SELECT r.id, r.at, r.type, r.inc FROM op.outbox o CROSS JOIN LATERAL (
+    SELECT o.xmin, r.id, r.at, r.type, r.inc FROM op.outbox o CROSS JOIN LATERAL (
         SELECT id FROM op.incident_events WHERE xmin = o.xmin
         UNION ALL SELECT event_id FROM op.console_audit_events WHERE xmin = o.xmin
         UNION ALL SELECT id FROM op.reveal_log WHERE xmin = o.xmin
         UNION ALL SELECT id FROM op.dispatch_control_log WHERE xmin = o.xmin) w JOIN op.audit_records r ON r.id = w.id
-     WHERE o.id = p_row AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute'
+     WHERE o.id = p_row
 $$;
 
 --    Sauti has no record from before this day. One that says so was changed.

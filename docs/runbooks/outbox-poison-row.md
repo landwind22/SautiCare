@@ -34,21 +34,21 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
 
 1. Fix the producer in a pull request: a forward migration that corrects `op.enqueue_audit`, or relay code that accepts a new, reviewed field.
 2. A malformed row that cannot be relayed is corrected by a forward migration, under a deviation record. It is never deleted silently.
-   1. Keep the row as it was (Diagnosis step 1) with the deviation record. If it holds personal data, keep it with the breach case instead, and write none of it into the migration.
+   1. Stop the outbox-relay, which delivers nothing past this row in any case. A newer version that can read the row could otherwise deliver it while you prepare the correction. Keep the row as it was (Diagnosis step 1) with the deviation record. If it holds personal data, keep it with the breach case instead, and write none of it into the migration.
    2. See that the ledger does not have the entry. As `audit_reader`: `SELECT seq FROM audit.entries WHERE entry_id = '<outbox_id>';`. If it has, do not use the script: the relay would leave the ledger's entry as it is and mark the row delivered. The ledger does not say why the row is different. The operational store may have been restored from a backup that is older than a correction of this row, or somebody changed the row after the relay had read it. See whether there was a restore, and check the ledger against its witness ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)), before you call it tampering. The row then needs a migration and proof of its own, as in step 4.
    3. The outbox refuses the change, also from its owner ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). The migration switches that trigger off and on again in its one transaction, in which nobody else can write to the outbox. It makes the entry again from its record.
 
-      Find out first which record that is, and write in the deviation record what shows it. The row itself is no proof, because a fault can have given it all the fields of another record. A record that happens to have no entry is no proof either. But a record and its row are written in one transaction, and PostgreSQL marks both with its number, `xmin`. As the store's owner, ask for the records of the row's transaction, made within a minute of the row's ID:
+      Find out first which record that is, and write in the deviation record what shows it. The row itself is no proof, because a fault can have given it all the fields of another record. A record that happens to have no entry is no proof either. But a record and its row are written in one transaction, and PostgreSQL marks both with its number, `xmin`. As the store's owner, ask for the records of the row's transaction:
 
       ```sql
-      SELECT id, at, type, inc AS incident_id FROM op.written_with('<outbox_id>');
+      SELECT tx, id, at, type, inc AS incident_id FROM op.written_with('<outbox_id>');
       ```
 
-      If it gives one, that is the record. If it gives several, nothing in the outbox says which of them this row is for, because the same fault can have mixed up the other rows too. You then need evidence from outside the outbox, such as the programs' logs. If there is none, or if the search gives no record, stop as in step 4. The store may have been loaded from a dump, the event may have been moved out of the default partition ([event-partition-maintenance.md](event-partition-maintenance.md)), somebody may have changed the row or the record since, or the row's ID is of another time.
+      If it gives one, that is the record. If it gives several, nothing in the outbox says which of them this row is for, because the same fault can have mixed up the other rows too. You then need evidence from outside the outbox, such as the programs' logs. If there is none, or if the search gives no record, stop as in step 4. The store may have been loaded from a dump, the event may have been moved out of the default partition ([event-partition-maintenance.md](event-partition-maintenance.md)), or somebody may have changed the row or the record since.
 
       Then compare the record with the row as you kept it. The script takes the record's type, incident, person, logic version and time as they are now, and the hash does not cover them. Each of these fields that can still be read in the row must agree. For one that cannot, find other evidence, such as the incident's other events, and write it down too. If a field does not agree, or nothing confirms it, stop as in step 4.
 
-      The script needs both IDs. It fails, and changes nothing, unless the row is not delivered and has the salted hash of that record. Both must still have the number of the transaction that wrote them, so a change after your comparison stops the script. The record's ID must be unique. The record must have no other entry, and it must have been made within a minute of the row's own ID. In a database that does not have the row, such as a new one, it does nothing and says nothing, because every migration runs there as well. A wrong `<outbox_id>` does the same, so compare the ID in the finished migration with the one from Diagnosis first:
+      The script needs both IDs, and `tx` as the search gave it when you compared the fields. It fails, and changes nothing, unless the row is not delivered and has the salted hash of that record. Both must still have that `tx`, so a change after your comparison stops the script. The record's ID must be unique. The record must have no other entry, and it must have been made within a minute of the row's own ID. In a database that does not have the row, such as a new one, it does nothing and says nothing, because every migration runs there as well. A wrong `<outbox_id>` does the same, so compare the ID in the finished migration with the one from Diagnosis first:
 
       ```sql
       ALTER TABLE op.outbox DISABLE TRIGGER append_only;
@@ -62,7 +62,8 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
                                               'payload_sha256', op.payload_sum(r.salt, r.payload))
             FROM op.audit_records r
            WHERE o.id = '<outbox_id>' AND r.id = '<record_id>' AND o.delivered_at IS NULL
-             AND r.id IN (SELECT w.id FROM op.written_with('<outbox_id>') w)
+             AND r.id IN (SELECT w.id FROM op.written_with('<outbox_id>') w WHERE w.tx::text = '<tx>')
+             AND r.at BETWEEN uuid_extract_timestamp(o.id) - interval '1 minute' AND uuid_extract_timestamp(o.id) + interval '1 minute'
              AND op.payload_sum(r.salt, r.payload) = o.payload ->> 'payload_sha256'
              AND (SELECT count(*) FROM op.audit_records x WHERE x.id = r.id) = 1
              AND NOT EXISTS (SELECT 1 FROM op.outbox x WHERE x.id <> o.id AND CASE WHEN pg_input_is_valid(x.payload ->> 'event_id', 'uuid')
@@ -78,7 +79,7 @@ An audit outbox row does not match the payload contract: an unknown key, a malfo
    4. If the script fails, stop and call the platform lead. The row does not prove which record it belongs to, and a wrong entry cannot be taken back from the ledger. There are two causes:
       - A fault in the producer, or a wrong clock. The next migration then needs its own proof, such as the producer's code and every row that it broke, and its own review. If the row's ID is not of its record's time, `verify-coverage` goes on to name it. The deviation record says so.
       - Somebody wrote the row by hand or changed its record. It is evidence: treat it as tampering ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)) before you correct anything.
-3. Do nothing to the outbox-relay after a migration: it goes on within a minute. Relay code that accepts a new field needs a deployment.
+3. Start the outbox-relay again after the migration. Relay code that accepts a new field needs a deployment.
 
 ## Escalation
 
