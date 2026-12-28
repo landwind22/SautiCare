@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -715,4 +717,82 @@ func emptyOperational(t *testing.T) (*pgx.Conn, func(role string) string) {
 		return u.String()
 	}
 	return pgtest.Connect(t, dsn(pg.StoreOperational.Owner())), dsn
+}
+
+// docs/reference/stores.md is where a reader looks up what each login can do. A
+// row that names too little hides a privilege, and one that names too much is
+// read as a protection that is not there.
+func TestThePrivilegePageIsTrue(t *testing.T) {
+	data, err := os.ReadFile("../../../docs/reference/stores.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	code := regexp.MustCompile("`(?:op\\.)?([a-z_0-9]+)`")
+	named := func(text string) map[string]bool {
+		out := map[string]bool{}
+		for _, m := range code.FindAllStringSubmatch(text, -1) {
+			out[m[1]] = true
+		}
+		return out
+	}
+	const places = "the gazetteer tables"
+	var gazetteer string
+	rows := map[string]string{}
+	for line := range strings.Lines(page) {
+		if strings.HasPrefix(line, "**The gazetteer tables** are") {
+			gazetteer, _, _ = strings.Cut(line, ". ")
+		}
+		roles, rest, _ := strings.Cut(strings.TrimPrefix(line, "| "), " |")
+		for role := range named(roles) {
+			if strings.HasPrefix(line, "| `op_") {
+				rows[role] = regexp.MustCompile("(never|not) `[a-z_]+`").ReplaceAllString(rest, "")
+			}
+		}
+	}
+
+	owner := pgtest.Cluster(t).Owner(t, pg.StoreOperational)
+	list := func(query string, args ...any) []string {
+		t.Helper()
+		found, err := owner.Query(pgtest.Context(t), query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := pgx.CollectRows(found, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	const tables = `SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'op'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition`
+	const functions = `SELECT DISTINCT p.proname FROM pg_proc p WHERE p.pronamespace = 'op'::regnamespace`
+	_, listed, _ := strings.Cut(page, "## Tables of the operational store")
+	listed, _, _ = strings.Cut(listed, "\n## ")
+	inList := named(listed + gazetteer)
+	all := append(list(tables), list(functions)...)
+	for _, table := range list(tables) {
+		if !inList[table] {
+			t.Errorf("stores.md does not list the table op.%s", table)
+		}
+	}
+	for _, role := range pg.StoreOperational.RuntimeRoles() {
+		row, ok := rows[role]
+		if !ok {
+			t.Errorf("stores.md has no row for %s", role)
+			continue
+		}
+		if strings.Contains(row, places) {
+			row += gazetteer
+		}
+		has := append(list(tables+` AND has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE')`, role),
+			list(functions+` AND has_function_privilege($1, p.oid, 'EXECUTE')`, role)...)
+		says := named(row)
+		for _, name := range all {
+			if held := slices.Contains(has, name); held && !says[name] {
+				t.Errorf("stores.md does not say that %s has op.%s", role, name)
+			} else if !held && says[name] {
+				t.Errorf("stores.md says that %s has op.%s, and it has not", role, name)
+			}
+		}
+	}
 }

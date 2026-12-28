@@ -6,20 +6,24 @@ This checklist is governance evidence. It is not a penetration test, not a state
 
 Status values: **evidence** (a named test or gate exists), **partial** (a control exists and a later milestone completes it), **gap** (not yet evidenced).
 
+The IDs are those of version 5.0.0. They were compared with the published text on 2026-12-28. Most of the IDs of the first version of this page belonged to other requirements.
+
 | ID | Requirement (short) | Status | Evidence |
 |---|---|---|---|
-| V1.2.1 | Input validation at trust boundaries | evidence | `internal/platform/africastalking/ussd_test.go::TestATParsesFormAndRendersCONEND` |
-| V2.1.1 | Password / authenticator policy | partial | Production OIDC required (`cmd/console-api/prod_test.go::TestCheckProductionOIDC`); IdP deployment is P0 |
-| V3.3.1 | Session cookie flags | evidence | `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream` |
-| V4.1.1 | Access control enforced server-side | evidence | Console RBAC matrix; close limited to coordinator and medical director |
-| V6.2.1 | Authentication look-up | partial | Dev authenticator refused in production (`cmd/console-api/main_test.go::TestRunRefusesDevAuthInProduction`) |
+| V2.2.2 | Input validation at a trusted service layer | evidence | `internal/platform/africastalking/ussd_test.go::TestATOversizeBodyRejected`, `::TestATMalformedFieldsGiveVoiceLine`, `::TestATNetworkCodeValidated` |
+| V3.3.1 to V3.3.4 | Session cookie flags | partial | `internal/platform/consoleapi/bff.go` sets `Secure`, `HttpOnly`, `SameSite` and the `__Host-` prefix in production. No test reads the attributes yet |
+| V6.3.3 | Multi-factor authentication | partial | Production refuses to start without it (`cmd/console-api/prod_test.go::TestCheckProductionOIDC`); IdP deployment is P0 |
+| V6.3.4 | No weaker way to sign in | partial | Dev authenticator refused in production (`cmd/console-api/main_test.go::TestRunRefusesDevAuthInProduction`) |
 | V7.1.1 | Session timeout | partial | Idle and fixed limits, and how they compare with NIST SP 800-63B-4: [D-6](open-decisions.md#d-6-how-long-an-unattended-board-stays-in-view). The DPO has not yet accepted them. |
-| V8.2.1 | Least privilege | evidence | Five-store roles (`internal/platform/pg/bootstrap/bootstrap_integration_test.go::TestBootstrapIsolatesStores`) |
-| V11.3.1 | Encryption at rest | partial | Envelope encryption; OpenBao/HSM is P0 (`internal/crypto/crypto_test.go::TestSealOpenRoundTrip`) |
-| V13.2.1 | Outbound allowlist | evidence | `internal/platform/egress/egress_test.go::TestEgressDeniesUnlistedHost` |
-| V14.2.1 | Secrets not in source | evidence | `scripts/ci/secrets.sh`; production secrets from OpenBao (P0) |
-| V15.1.1 | Dependency inventory | evidence | CycloneDX SBOM job |
-| V16.2.1 | Security logging without unnecessary PII | evidence | `internal/platform/logging/redact_test.go::TestRedactionMasksPhoneInsideErrorValues`; `internal/platform/obshttp/obshttp_test.go::TestTraceLineOmitsPathAndRedactsNumbers` |
-| V16.4.1 | Audit trail | evidence | Hash-chained ledger (`internal/audit/verify_test.go::TestVerifyDetectsBrokenHash`) |
+| V8.2.1, V8.3.1 | Function-level access, enforced server-side | evidence | `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream`; the [table of roles](api.md#procedures-and-who-may-call-them) equals the server's (`internal/platform/consoleapi/consoleapi_test.go::TestTheReferenceSaysWhoMayCallWhat`) |
+| V11.3.2, V11.3.3 | Approved, authenticated encryption | evidence | AES-256-GCM bound to its row (`internal/crypto/crypto_test.go::TestOpenFailsWithSwappedAAD`, `::TestSealTextBindsToItsRow`) |
+| V12.3.1 | Encrypted connections in and out | partial | The outbound HTTP client refuses plain HTTP except to the same machine (`internal/platform/egress/egress_test.go::TestBaseURLRefusesPlainHTTPOffThisMachine`, `::TestARedirectToPlainHTTPIsRefused`). TLS for the stores and between the processes is P0 |
+| V13.2.2 | Least privilege between components | evidence | Five-store roles (`internal/platform/pg/bootstrap/bootstrap_integration_test.go::TestBootstrapIsolatesStores`); the [privilege page](stores.md#privilege-matrix) names the tables and functions that each operational role can use (`internal/platform/pg/schemas_integration_test.go::TestThePrivilegePageIsTrue`) |
+| V13.2.4, V13.2.5 | Outbound allowlist | evidence | `internal/platform/egress/egress_test.go::TestEgressDeniesUnlistedHost`, `::TestEgressDeniesRedirectToUnlistedHost` |
+| V13.3.1 | Secrets in a vault, and none in source | partial | `scripts/ci/secrets.sh` finds secrets in source. Secrets and keys from OpenBao and an HSM are P0 |
+| V15.1.2 | Dependency inventory | evidence | CycloneDX SBOM job |
+| V16.2.5 | Security logging without unnecessary PII | evidence | `internal/platform/logging/redact_test.go::TestRedactionMasksPhoneInsideErrorValues`; `internal/platform/obshttp/obshttp_test.go::TestTraceLineOmitsPathAndRedactsNumbers` |
+| V16.4.2 | Logs protected from change | evidence, except against the owner of the store | Hash-chained ledger (`internal/audit/verify_test.go::TestVerifyDetectsBrokenHash`). The logs refuse changes (`internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers`; `internal/platform/pg/opstore/console_integration_test.go::TestConsoleM5SecurityAndWorkflows`; `internal/platform/pg/opstore/control_integration_test.go::TestSuspensionControl`), and a command finds a changed one (`internal/platform/pg/opstore/audit_integration_test.go::TestAuditGapsFindsARewrittenRecord`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`) |
+| V16.4.3 | Logs sent to a separate system | gap | pgAudit and a log on another machine are P0 |
 
 Gaps that stay fail-closed: production OpenBao, Uganda hosting, recorded IVR prompts, live OIDC IdP, and the independent pentest.

@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 (ADR-0069 voice calls) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 (documents that follow the code) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -146,7 +146,7 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | A located incident whose dispatch never started; a stall after T3; a poison incident in either safety net | `internal/intake/sweeper_test.go::TestSweeperEscalatesALocatedYellowCallWithoutT2`, `::TestSweeperRecordsT2ByCatchUpWhenTheLandmarkIsKnown`, `::TestSweeperBeforeTheWardStillOnlyFlags`, `::TestSweeperDoesNotTakeSomewhereElseForAWard`, `::TestOneFailingIncidentDoesNotStopTheSweep`; `internal/intake/watchdog_test.go::TestWatchdogEscalatesOverdueTimers`, `::TestOneFailingIncidentDoesNotStopTheWatchdog`; `internal/platform/pg/opstore/idle_integration_test.go::TestListIdleCarriesTheWard`, `::TestWatchdogEscalatesAnOverdueTimerAfterT3` |
 | Every escalation reason has a recording and a runbook row | `internal/incident/reasons_test.go::TestReasonRankOrdersTriageRuleErrorFirst`; `internal/platform/ivr/catalogue_test.go::TestEveryEscalationReasonHasARecordingAndARunbookRow` |
 | The pre-M5 escalation list | `cmd/sautictl/escalations_integration_test.go::TestEscalationsListsOnlyUnacknowledged` |
-| A runbook that still says escalations do not ring, or asks for a call-back without M5 | `governance/tests/test_runbooks.py::test_no_stale_escalation_phrases` |
+| A runbook that still says escalations do not ring, sends staff to wait for M5, or asks for a call-back without the audited reveal | `governance/tests/test_runbooks.py::test_no_stale_escalation_phrases` |
 | Two adoptions of one orphan; a call another instance or the dialplan has already moved on (review R1) | `internal/platform/ivr/handover_race_test.go::TestOverlappingAdoptsHandOverOnce`, `::TestACallThatLeftTheApplicationIsNotHungUp`; `internal/platform/ari/client_test.go::TestClientReportsAChannelNoLongerInTheApplication` |
 | A resumed abandonment that gave its ward; the relist condition held to the sweeper's rule (review R2) | `internal/platform/pg/opstore/idle_integration_test.go::TestListIdleRelistsWhatTheSweeperWouldEscalate` |
 | A closing message longer than the backstop (review R3) | `internal/platform/ivr/controller_test.go::TestALongClosingPromptIsNotCutOff` |
@@ -209,6 +209,8 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | Three payment rails, persist-before-call, PIN/mandate failure handling, 18% VAT planning base case, collection runtime off (ADR-0059) | `internal/payment/workflow_test.go::TestDirectMoMoPayoutPersistsBeforeProvider`, `internal/payment/workflow_test.go::TestPendingCrashBeforeSubmitQueriesThenSendsOnce`, `internal/payment/workflow_test.go::TestPINAndMandatePersistFailureNeverCallsProvider`, `internal/payment/workflow_test.go::TestAggregatorPINFailureReminderNoAutoDebit`, `internal/payment/workflow_test.go::TestMandateDropOffAndSMSLinkNoFakeDebit`, `internal/payment/workflow_test.go::TestFeeVATMathAndHybridPlanning`, `internal/payment/workflow_test.go::TestCollectionRuntimeStaysOff`, `internal/payment/workflow_test.go::TestRailsRejectSilentZeroVATAndFakeAutoDebit`, `internal/payment/payment_test.go::TestUnknownDisburseIsNotResent`, `internal/financing/planning_test.go::TestPaymentPlanningAssumptionsStayOffRuntime`, `cmd/payments/main_test.go::TestRunRefusesProduction` |
 
 ## Post-merge record (PR 31 and PR 32)
+
+For every later merge, see [design changes since 24 December 2026](reference/design-changes.md).
 
 PR 31 merged as `58bd77241d93372f80f9b30a95c808f55ab8669b` (head `155b16226248d3d495209f5218c001acbbe619ab`). PR 32 merged as `7405f3f86d3b0d0d3cf46362ad1f5264bf13cc89` (head `ebbd9dde24e7f81bc540676eb604141b6a4fcac5`). `main` CI passed on both merge commits. Callers are never charged, collection runtime stays off, `speech_assist` stays false, and production remains fail-closed. Merge SHAs, CI evidence, confirming tests and remaining production gates are in [`docs/reference/post-merge-pr31-pr32.md`](reference/post-merge-pr31-pr32.md). This matrix does not mark the system production-ready.
 
@@ -418,3 +420,12 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 |---|---|
 | Each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
 | A new table needs a decision on how its changes reach the ledger | `internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot` |
+
+## The documents follow the code
+
+| Capability / invariant | Proof |
+|---|---|
+| The [stores page](reference/stores.md#privilege-matrix) names exactly the tables and functions that each operational role can use, and lists every operational table | `internal/platform/pg/schemas_integration_test.go::TestThePrivilegePageIsTrue` |
+| The [console API page](reference/api.md#procedures-and-who-may-call-them) gives each procedure the roles that the server gives it | `internal/platform/consoleapi/consoleapi_test.go::TestTheReferenceSaysWhoMayCallWhat` |
+| The [event catalogue](reference/events.md) has every entry type of the audit ledger | `internal/audit/reconcile_test.go::TestTheCatalogueHasEveryTypeOfTheLedger` |
+| The index links every page, and the references have every program, configuration file and environment variable. Every decision from ADR-0060 on and every migration from 0049 on is in [design changes](reference/design-changes.md) | `governance/tests/test_documents_follow_the_code.py::test_the_index_links_every_page`, `::test_the_layout_has_every_program`, `::test_the_reference_has_every_configuration_file`, `::test_the_reference_has_every_environment_variable`, `::test_the_record_has_every_decision_and_migration` |

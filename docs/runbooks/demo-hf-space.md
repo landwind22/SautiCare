@@ -93,7 +93,7 @@ Every scenario button starts with a Reset, so on a public Space one viewer's sce
 
 ## What the demo does not show
 - **Voice**: the toll-free IVR line, voice alerts at 20 s, coordinator and facility calls, and the masked bridge. `ivr-controller` needs Asterisk ARI. The fake ARI (`internal/platform/sim/ari.go`) drives tests by API, and a browser telephone for it would be a project of its own. The SMS alerts, the USSD menu and the 90-second cascade work without voice.
-- The coordinator console (M5), payments (M4), the analytic store and the pseudonymiser (M6). Arrival, departure and arrival at the facility (M3) are previewed: the smartphone records them through `/api/progress`, a demo-only endpoint that appends `responder.arrived`, `responder.departed`, `responder.at_facility` and then `incident.closed` through the single write path, as the M0 demo's fixtures do. The queue's **Close incident** stands in for the M5 console.
+- The coordinator console, payments (M4), the analytic store and the pseudonymiser (M6). Arrival, departure and arrival at the facility (M3) are previewed: the smartphone records them through `/api/progress`, a demo-only endpoint that appends `responder.arrived`, `responder.departed`, `responder.at_facility` and then `incident.closed` through the single write path, as the M0 demo's fixtures do. The queue's **Close incident** stands in for the M5 console.
 - Approved clinical and message wording: every `PENDING` text is shown as the system sends it.
 - Production hardening: OpenBao, TLS, the network controls and hosting in Uganda (P0).
 

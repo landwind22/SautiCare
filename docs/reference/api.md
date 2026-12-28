@@ -37,18 +37,48 @@
 - Mutating HTTP requests enforce CSRF `Origin` / `Sec-Fetch-Site` validation (requiring HTTPS origin when `SecureCookies` is enabled) and rightmost-untrusted proxy IP extraction using `SAUTI_TRUSTED_PROXY_CIDRS`.
 - Strict CSP (`default-src 'self'`), W3C Trusted Types `Content-Security-Policy-Report-Only`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/sauti.v1.*`, `/auth/*`, and `/api/*`.
 
-## Role matrix
+## Procedures and who may call them
 
-| Capability | coordinator | dpo | pi | medical_director | readonly_observer |
+This is every procedure of `sauti.v1.ConsoleService`. The server refuses a role that has "no" (`roleMatrix` in `internal/platform/consoleapi/security.go`), and a test compares that list with this table.
+
+| Procedure | What it does | coordinator | dpo | pi | medical_director | readonly_observer |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| `GetBoardSnapshot` | the board, once | yes | yes | yes | yes | yes |
+| `WatchBoard` | the board as a stream | yes | yes | yes | yes | yes |
+| `GetIncident` | one case, with its events, alerts, assignments and forwards | yes | yes | yes | yes | yes |
+| `GetEMSLink` | what 912 has answered | yes | yes | yes | yes | yes |
+| `ListTasks` | the work lists that this role may see | yes | yes | yes | yes | yes |
+| `ListControlLog` | when dispatch was suspended and resumed, by whom, and when the stopping rule was breached | yes | yes | yes | yes | yes |
+| `ListRevealLog` | who opened a caller's number, and why. It never shows the number | yes | yes | yes | yes | no |
+| `GetGazetteer` | the wards, places, facilities and hubs of the newest version | yes | yes | yes | yes | yes |
+| `SuspendDispatch` | stop all dispatch. Needs a recent sign-in | yes | no | no | yes | no |
+| `ResumeDispatch` | start it again | yes | no | no | yes | no |
+| `SplitIncident` | take a wrongly merged call out of a case | yes | no | no | yes | no |
+| `AcknowledgeEscalation` | tell Sauti that a coordinator has the case. The rings stop until something new is escalated | yes | no | no | yes | no |
+| `CloseIncident` | close a case, with a code as the reason | yes | no | no | yes | no |
+| `RevealCallerPhone` | open the caller's number, with a reason. Needs a recent sign-in | yes | yes | no | no | no |
+| `GetCaseForm` | the questions for a case that 912 phones in. Off by default | yes | no | no | yes | no |
+| `EnterCase` | enter such a case. Off by default | yes | no | no | yes | no |
+| `ListResponders` | the registry, without names and numbers | yes | yes | yes | yes | yes |
+| `GetResponderHistory` | a responder's recent alerts and answers | yes | yes | yes | yes | yes |
+| `SetResponderGates` | certificate, insurance, kit and status | yes | no | no | yes | no |
+| `SetResponderQualifications` | skills, scope and the expiry of the certificate | yes | no | no | yes | no |
+| `SetResponderAvailability` | on or off duty | yes | no | no | yes | no |
+| `ListFollowUps` | cases to follow up | yes | yes | yes | yes | no |
+| `SetFollowUpConsent` | record consent | yes | no | yes | yes | no |
+| `RecordFollowUpAttempt` | record a call to follow up | yes | no | yes | yes | no |
+| `ListDSRs` | people's requests about their data | yes | yes | yes | yes | no |
+| `CreateDSR` | open such a request | yes | yes | no | no | no |
+| `AdvanceDSR` | move it on | yes | yes | no | no | no |
+| `ListBreaches` | the breach register | yes | yes | no | yes | no |
+| `RecordBreach` | record a breach | yes | yes | no | yes | no |
+| `UpdateBreachStage` | move it on | yes | yes | no | yes | no |
+| `GetMoHReport` | the report for the Ministry of Health | yes | yes | yes | yes | no |
+| `GetFinancingSummary` | unit costs | yes | yes | yes | yes | no |
+
+Two addresses are no procedures of that service:
+
+| Address | coordinator | dpo | pi | medical_director | readonly_observer |
 |---|:---:|:---:|:---:|:---:|:---:|
-| Board, stream, incident, what 912 has answered, tasks, responders, gazetteer, control log | yes | yes | yes | yes | yes |
-| Enter a case that 912 phones in (off by default) | yes | no | no | yes | no |
-| Reports, financing, DHIS2 CSV | yes | yes | yes | yes | no |
-| Reliability snapshot (`GET /api/v1/ops/snapshot`) | yes | yes | yes | yes | yes, without security counters |
-| `ListRevealLog` | yes | yes | yes | yes | no |
-| `RevealCallerPhone` | yes | yes | no | no | no |
-| Dispatch suspend/resume, split, ack escalation, close incident, responder mutations | yes | no | no | yes | no |
-| `ListFollowUps` / `ListDSRs` | yes | yes | yes | yes | no |
-| `SetFollowUpConsent` / `RecordFollowUpAttempt` | yes | no | yes | yes | no |
-| `CreateDSR` / `AdvanceDSR` | yes | yes | no | no | no |
-| `ListBreaches` / `RecordBreach` / `UpdateBreachStage` | yes | yes | no | yes | no |
+| `GET /api/v1/reports/moh-sp2.csv` | yes | yes | yes | yes | no |
+| `GET /api/v1/ops/snapshot` | yes | yes | yes | yes | yes, without security counters |

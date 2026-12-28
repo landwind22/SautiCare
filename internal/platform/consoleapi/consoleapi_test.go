@@ -15,6 +15,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1441,6 +1444,31 @@ func TestWhoMaySee912sAnswers(t *testing.T) {
 	for _, role := range []oidc.Role{oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver, "stranger", ""} {
 		if got, want := Authorize(role, sautiv1connect.ConsoleServiceGetEMSLinkProcedure), Authorize(role, sautiv1connect.ConsoleServiceGetIncidentProcedure); got != want {
 			t.Errorf("%q: %v, want %v as for an incident", role, got, want)
+		}
+	}
+}
+
+// docs/reference/api.md tells a reviewer who may do what.
+func TestTheReferenceSaysWhoMayCallWhat(t *testing.T) {
+	page, err := os.ReadFile("../../../docs/reference/api.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := []oidc.Role{oidc.RoleCoordinator, oidc.RoleDPO, oidc.RolePI, oidc.RoleMedicalDirector, oidc.RoleReadonlyObserver}
+	for procedure, roles := range roleMatrix {
+		name := path.Base(procedure)
+		want := ""
+		for _, role := range columns {
+			if slices.Contains(roles, role) {
+				want += " yes |"
+			} else {
+				want += " no |"
+			}
+		}
+		if row := regexp.MustCompile("(?m)^\\| `" + name + "` \\|[^|]*\\|(.*)$").FindSubmatch(page); row == nil {
+			t.Errorf("docs/reference/api.md has no row for %s", name)
+		} else if string(row[1]) != want {
+			t.Errorf("docs/reference/api.md: %s has%s, and the server%s", name, row[1], want)
 		}
 	}
 }

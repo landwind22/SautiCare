@@ -36,12 +36,12 @@ BiRel(sauti, fac, "PROPOSED: handover")
 ```mermaid
 C4Container
 title Sauti Dispatch — containers (laboratory MVP, production controls remain P0)
-Container(intake, "intake-gw", "Go", "USSD callbacks, sessions, (M1) Tool 1 + triage")
+Container(intake, "intake-gw", "Go", "The USSD code: Tool 1, signed triage, the responder menu")
 Container(relay, "outbox-relay", "Go", "Outbox to audit ledger; signed checkpoints")
-Container(ctl, "sautictl", "Go CLI", "migrate, verify-ledger, verify-coverage, verify-projections, demo")
-Container(dispatch, "dispatch-worker", "Go + DBOS", "Rings, alert ladder, forwarding (M2)")
-Container(ivr, "ivr-controller", "Go + Asterisk ARI", "Tool 1 on the voice line (M1); alert calls, masked bridge (M2)")
-Container(console, "console-api + console", "Go Connect / React", "Live board (M5)")
+Container(ctl, "sautictl", "Go CLI", "Migrations, verification, dispatch control, reports")
+Container(dispatch, "dispatch-worker", "Go + DBOS", "Rings, alert ladder, forwarding")
+Container(ivr, "ivr-controller", "Go + Asterisk ARI", "The free number: Tool 1, alert calls, masked bridge")
+Container(console, "console-api + console", "Go Connect / React", "Live board, case control, data requests, breaches")
 Container(emslink, "ems-link", "Go", "Laboratory only: sandbox, practice desk and read-only feed for the draft 912 contract")
 ContainerDb(op, "operational", "PostgreSQL 18", "Incidents, events, outbox")
 ContainerDb(audit, "audit", "PostgreSQL 18", "Hash-chained ledger")
@@ -104,9 +104,13 @@ Three properties follow from this design:
 |---|---|
 | Idempotency at every boundary | `op.event_keys`, `op.ussd_steps`, `audit.entries.entry_id` |
 | Optimistic concurrency | `expected_version` in `op.append_incident_event` |
-| Single active relay with automatic failover | `internal/platform/pg/leader.go` |
+| One leader for each kind of work. A leader that is gone or stopping frees its place, and dispatch-worker also gives it up when its loop hangs ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `internal/platform/pg/leader.go`, `internal/platform/lifecycle/stall.go` |
 | One code and one number for everyone; a caller who cannot be looked up still gets the emergency questions ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)) | `internal/platform/wiring/frontdoor.go`, `internal/platform/ivr/frontdoor.go` |
-| Fail safe to a human ([every case](../reference/automatic-and-human.md)) | USSD always answers with the voice line; a voice call Sauti cannot serve goes to the on-call coordinators (dialplan fallback); escalation port (M2) |
+| Fail safe to a human ([every case](../reference/automatic-and-human.md)) | USSD always answers with the voice line; a voice call Sauti cannot serve goes to the on-call coordinators (dialplan fallback); an escalation rings a coordinator until somebody acknowledges it |
+| Bridge calls whose process stopped are found again, and a deaf voice line, failing SMS, refused callbacks and a held audit relay each raise an alert ([ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)) | `internal/platform/ivr/bridge.go`, `build/prometheus/sauti-rules.yml` |
+| A voice call never goes silent: a message without an answer is said again at most twice, then the line is free ([ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md)) | `internal/platform/ivr/outbound.go` |
+| A test system texts nobody, and the code and the number have one source ([ADR-0070](../adr/ADR-0070-tools-and-tests-reach-nobody-by-mistake.md)) | `config/front-door.yaml`, `internal/config/frontdoor.go` |
+| The logs refuse to be changed ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)), and the tables log what is no incident event ([ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)) | `db/operational/migrations/0054_tamper_evident_logs.sql`, `db/operational/migrations/0055_control_changes.sql` |
 | Dispatch-only readiness | `internal/platform/health/health.go` |
 | Defence in depth for PII | `internal/pii/pii.go` masking types, `internal/platform/logging/redact.go`, typed audit columns |
 | Egress allowlist | `internal/platform/egress/egress.go` |
@@ -116,7 +120,7 @@ Three properties follow from this design:
 
 ## What is built, and what still waits
 
-The laboratory path now covers Tool 1 on USSD and the voice line, signed triage, location, resume, deduplication, dispatch, USSD field-status capture with pending Tool 2 codes, assignment release, the coordinator console (including close), DSR and breach clocks, consent-gated lab export and retention logs, lab payment rails (direct MoMo payout, aggregator PIN, mandate/telco) and local M7 drills. Collection from callers stays off. Callers are never charged. Production still refuses pending protocol content, pending clinical expectations, a live OpenBao/HSM, recorded prompts, real coordinator/trunk dial, a live Uganda-hosted OIDC issuer, and live MoMo/Airtel credentials. Console-api can open a fail-closed OpenBao adapter after those later gates ([ADR-0060](../adr/ADR-0060-production-oidc-openbao-console-login.md)); this committed tree still refuses pending protocol content. Infrastructure-as-code, Uganda hosting and the independent pentest remain P0/M7 live work. `speech_assist` stays false. See `docs/superpowers/plans/2026-11-12-phased-roadmap.md`, [ADR-0058](../adr/ADR-0058-field-verification-expectations-and-remaining-software-gates.md), [ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md) and the [PR 31 / PR 32 post-merge record](../reference/post-merge-pr31-pr32.md).
+The laboratory path now covers Tool 1 on USSD and the voice line, signed triage, location, resume, deduplication, dispatch, USSD field-status capture with pending Tool 2 codes, assignment release, the coordinator console (including close), DSR and breach clocks, consent-gated lab export and retention logs, lab payment rails (direct MoMo payout, aggregator PIN, mandate/telco) and local M7 drills. Collection from callers stays off. Callers are never charged. Production still refuses pending protocol content, pending clinical expectations, a live OpenBao/HSM, recorded prompts, real coordinator/trunk dial, a live Uganda-hosted OIDC issuer, and live MoMo/Airtel credentials. Console-api can open a fail-closed OpenBao adapter after those later gates ([ADR-0060](../adr/ADR-0060-production-oidc-openbao-console-login.md)); this committed tree still refuses pending protocol content. Infrastructure-as-code, Uganda hosting and the independent pentest remain P0/M7 live work. `speech_assist` stays false. See `docs/superpowers/plans/2026-11-12-phased-roadmap.md`, [ADR-0058](../adr/ADR-0058-field-verification-expectations-and-remaining-software-gates.md), [ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md) and the [PR 31 / PR 32 post-merge record](../reference/post-merge-pr31-pr32.md). [Design changes since 24 December 2026](../reference/design-changes.md) says what came later, and which parts are built and switched off.
 
 ## Link with 912 (draft, not live)
 

@@ -33,7 +33,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 
 ## Impact
 - Without alert calls, responders still get the SMS at 0 s and can use the USSD menu; the cascade moves on at 90 s.
-- Without forwarding calls, health centres still get the SMS. Coordinators call the centre and record its acknowledgement on the console (M5).
+- Without forwarding calls, health centres still get the SMS. Coordinators call the centre themselves. The console cannot record the centre's acknowledgement yet, so the search for a centre goes on, and the case may still escalate `no_facility_acknowledged`.
 - **Without coordinator calls, escalations are only on the coordinator's list:** someone must watch it continuously until calls are restored.
 
 ## Diagnosis

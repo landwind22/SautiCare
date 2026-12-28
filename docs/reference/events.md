@@ -1,6 +1,6 @@
 # Incident event catalogue
 
-**Type:** Reference (Diátaxis) · **Code:** `internal/incident/event.go`, `internal/incident/transitions.go` · **ADR:** [ADR-0003](../adr/ADR-0003-single-write-path.md)
+**Type:** Reference (Diátaxis) · **Code:** `internal/incident/event.go`, `internal/incident/transitions.go`, `internal/audit/reconcile.go` · **ADRs:** [ADR-0003](../adr/ADR-0003-single-write-path.md), [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)
 
 Every state change is one row in `op.incident_events`, written only by `op.open_incident`, `op.append_incident_event` or — for the dispatch facts — the dispatch functions of migration 0015 (ADR-0025), which write the fact's own row (`op.alerts`, `op.assignments`, `op.forwards`, `op.caller_notices`) and the event in one transaction; the generic append refuses the dispatch event types. The protocol timestamps are set by the database clock and are first-wins: a later event of the same type never moves them (Build Prompt §15.1).
 
@@ -33,6 +33,28 @@ Every state change is one row in `op.incident_events`, written only by `op.open_
 | `incident.closed` | — | `reason` | terminal |
 
 Delivery attempts are not incident events. Each SMS or call attempt is a row in `op.alert_attempts`, `op.notice_attempts` or `op.forward_attempts`, claimed once per channel and carrying its result and delivery report. A voice attempt also has `answered_at`, the time at which Sauti first knew that the responder had answered (empty: Sauti knows of no answer): `sent` says only that the call was placed ([ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md)). A coordinator's acknowledgement of an escalation call is held in `op.coordinator_calls` ([ADR-0027](../adr/ADR-0027-channels-and-the-alert-ladder.md)): it covers every (reason, role) pair the call announced, up to the claim's newest escalation ([ADR-0034](../adr/ADR-0034-every-failure-path-ends-with-a-person.md)). It carries no staff identity, because the phone line does not know who pressed 1. The coordinator's actions on the incident are recorded on the console (M5). Masked-bridge calls are logged in `op.bridge_calls` (who began the call, when it started, was answered and ended, and its result; identifiers only, no number), not as incident events ([ADR-0028](../adr/ADR-0028-masked-bridge-and-surge.md)).
+
+## Entries of the ledger that are no incident event
+
+The audit ledger also holds what people and Sauti's own programs did outside the event log. Each of these types has its record in one of four logs of the operational store, and never in `op.incident_events`. The ledger holds only the hash of the payload ([audit encoding](audit-canonical-encoding.md)). `sautictl verify-coverage` compares the four logs with the ledger too ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)).
+
+| Entry type | Written when | Log |
+|---|---|---|
+| `dispatch.suspended`, `dispatch.resumed` | dispatch was stopped, by staff or by the stopping rule, or started again, by staff only | `op.dispatch_control_log` |
+| `dispatch.stopping_rule_breached` | more red cases failed than the stopping rule allows. Sauti then suspends dispatch | `op.dispatch_control_log` |
+| `privacy.phone_revealed` | a member of staff opened a caller's number, with the reason | `op.reveal_log` |
+| `escalation.acknowledged` | a coordinator acknowledged an escalation on the console | `op.console_audit_events` |
+| `consent.updated`, `followup.attempted` | consent for a follow-up was recorded, or a call to follow up was tried | `op.console_audit_events` |
+| `dsr.created`, `dsr.updated` | a person's request about their data was opened or moved on | `op.console_audit_events` |
+| `breach.recorded`, `breach.updated`, `breach.authority_reconciled` | a data breach was recorded, was moved on, or got the notice to the authority that its record lacked | `op.console_audit_events` |
+| `responder.gates_updated`, `responder.qualifications_updated`, `responder.availability_updated` | staff changed a responder on the console: the entry has the staff ID | `op.console_audit_events` |
+| `responder.registered`, `responder.changed`, `responder.removed` | a responder's row changed, whoever did it | `op.control_changes` |
+| `responder.duty_set` | a responder went on or off duty, or was put on or off | `op.control_changes` |
+| `config.published`, `config.withdrawn` | a gazetteer version was added to the list of loaded ones, or removed from it. A changed row gives both | `op.control_changes` |
+| `bridge.call_started`, `bridge.call_ended` | a masked call between a responder and a caller began or ended | `op.control_changes` |
+| `coordinator.call_started`, `coordinator.acknowledged`, `coordinator.changed` | Sauti set out to ring a coordinator about a case, a coordinator acknowledged, or the row changed in another way | `op.control_changes` |
+
+A change of a responder on the console gives the console's entry with the person, and one entry with the database role for each row that changed. That can be none, or more than one. [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) says what each entry of `op.control_changes` shows, and what it does not prove.
 
 ## Idempotency keys and atomic batches
 
