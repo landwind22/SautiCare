@@ -77,17 +77,24 @@ func (s *Store) DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, l
 	return out, nil
 }
 
+// DeskSilence is an incident of which a coordinator is to be told, as it was at
+// Version.
+type DeskSilence struct {
+	IncidentID uuid.UUID
+	Version    int64
+}
+
 // DeskSilences lists the incidents that nobody at the 912 desk has confirmed in
 // time, and of which no coordinator has been told (ivr-controller, op_ivr).
-func (s *Store) DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]DeskCall, error) {
+func (s *Store) DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]DeskSilence, error) {
 	rows, err := s.q.DeskSilences(ctx, opdb.DeskSilencesParams{Retry: pgtype.Interval{Microseconds: retry.Microseconds(), Valid: true},
 		MaxRows: int32(min(limit, 1000))}) //nolint:gosec // bounded above
 	if err != nil {
 		return nil, fmt.Errorf("opstore: desk silences: %w", err)
 	}
-	out := make([]DeskCall, len(rows))
+	out := make([]DeskSilence, len(rows))
 	for i, r := range rows {
-		out[i] = DeskCall{IncidentID: uuid.UUID(r.ID.Bytes), Version: r.Version, Calls: int(r.Calls)}
+		out[i] = DeskSilence{IncidentID: uuid.UUID(r.ID.Bytes), Version: r.Version}
 	}
 	return out, nil
 }

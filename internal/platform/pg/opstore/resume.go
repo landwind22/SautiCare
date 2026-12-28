@@ -81,6 +81,12 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
+// ClassifiedRed implements intake.Reader.
+func (s *Store) ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	red, err := s.q.ClassifiedRed(ctx, pgID(id))
+	return red, mapErr(err)
+}
+
 // ReportWaits reports whether a report that OpenReportsForCaller found still
 // waits for somebody: nobody has accepted it, and its caller cannot go on with
 // it, having done nothing in it within window (FindResumable; op_ivr).

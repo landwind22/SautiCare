@@ -64,6 +64,10 @@ const FallbackContext = "sauti-ivr-fallback"
 // brings back, because no coordinator answered (SetReturn).
 const UnansweredArg = "unanswered"
 
+// ReturnArg is the Stasis argument with which the dialplan says that its fallback
+// brings calls back. An older one does not, and would lose the closing message.
+const ReturnArg = "sauti-return"
+
 // Options tune the call behaviour.
 type Options struct {
 	// NoInput is how long silence lasts, counted from the end of a prompt,
@@ -137,6 +141,7 @@ type call struct {
 	hangupOn  string // playback after which to hang up
 	told      bool   // the closing message was asked for: it is not said twice
 	throughOn bool   // after it, the caller is put through all the same
+	returns   bool   // the dialplan brings the call back if nobody answers (ReturnArg)
 	reprompts int
 	invalid   int // invalid answers in a row to the question shown
 	timer     *time.Timer
@@ -653,6 +658,7 @@ func (c *Controller) start(ctx context.Context, st *call, e Event) {
 	// The channel is the call ID: a start that fails after the session
 	// opened is escalated under it, so HandOver finds that incident.
 	st.turn.Call.CallID = st.ch
+	st.returns = slices.Contains(e.Args, ReturnArg)
 	if slices.Contains(e.Args, UnansweredArg) {
 		c.unanswered(ctx, st)
 		return
@@ -757,15 +763,20 @@ func (c *Controller) follow(ctx context.Context, st *call) {
 	c.play(ctx, st, Sounds(st.turn.Prompt), st.turn.Prompt.End)
 }
 
+var errNoReturn = errors.New("the dialplan is older than this controller")
+
 // putThrough gives a red caller to a coordinator, who hears of the case from its
 // own escalation (red_report). If nobody answers, the call comes back for the
 // closing message (unanswered), so that the caller is told no less than without
 // a coordinator. If Asterisk will not bring it back, they hear it first.
 func (c *Controller) putThrough(ctx context.Context, st *call) {
 	count(c.opt.PutThrough)
-	octx, cancel := c.op(ctx)
-	err := c.ari.SetReturn(octx, st.ch)
-	cancel()
+	err := errNoReturn
+	if st.returns {
+		octx, cancel := c.op(ctx)
+		err = c.ari.SetReturn(octx, st.ch)
+		cancel()
+	}
 	if err != nil {
 		c.log.Error("ivr call will not come back if nobody answers; saying the closing message first", "channel", st.ch, "err", err)
 		st.throughOn = true

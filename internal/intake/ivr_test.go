@@ -350,6 +350,47 @@ func TestARedReportRingsForTheRedCaseThatItJoins(t *testing.T) {
 	}
 }
 
+// A coordinator enters a red case, and it joins the report that a caller has not
+// finished. That makes the report red, but the caller has said nothing red: their
+// next answer tells the coordinator nothing that they do not know.
+func TestACallersReportThatAnEntryMadeRedRingsNobody(t *testing.T) {
+	r := redRig(t, 7, true)
+	c := r.dial(t, "S1", "0772999888")
+	c.send("")
+	for _, in := range []string{"1", "2", "1", "3", "2", "1", "1"} {
+		c.send(in)
+	}
+	r.inc.now = r.inc.now.Add(time.Minute)
+	e, err := r.svc.Enter(t.Context(), entry(t), (&recorder{inc: r.inc}).record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.projection(); e.IncidentID != p.ID || p.Severity != incident.SevRed || p.LastScreen != 7 {
+		t.Fatalf("the entry did not make the caller's report red: %+v", p)
+	}
+	c.send("1")
+	if p := c.projection(); p.LastScreen != 8 || len(r.reasons(t, p.ID)) != 0 {
+		t.Errorf("after the last answer at screen %d: %v", p.LastScreen, r.reasons(t, p.ID))
+	}
+}
+
+// A call that was put through comes back to an ivr-controller from before
+// ADR-0073, for which it is a call like any other. The report is complete, so the
+// caller hears the closing message there too.
+func TestAnEarlierVersionSaysTheClosingMessageOfACallThatComesBack(t *testing.T) {
+	r := redRig(t, 7, true)
+	v := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		v.press(d)
+	}
+	r.svc.d.RedToCoordinator = false
+	p := v.projection()
+	turn, err := r.svc.StartIVR(t.Context(), "call-1", phone(t, "0772123456"))
+	if err != nil || turn.PutThrough || turn.Prompt.Kind != KindComplete || !turn.Prompt.End || turn.Prompt.Reference != p.Reference.Spoken() || turn.Call.IncidentID != p.ID {
+		t.Errorf("the caller hears %+v, %v", turn, err)
+	}
+}
+
 // A store that does not answer about the ring takes no more than half of the time
 // that the caller has left, so that they can go on.
 func TestARingThatHangsLeavesTheCallerTime(t *testing.T) {

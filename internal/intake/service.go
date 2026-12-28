@@ -116,6 +116,9 @@ type Reader interface {
 	// OpenedAs reports whether the case was opened under one of these idempotency
 	// keys.
 	OpenedAs(ctx context.Context, id uuid.UUID, idemKeys []string) (bool, error)
+	// ClassifiedRed reports whether the report was classified red itself. One that
+	// joins a case may raise the severity of the case.
+	ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error)
 	// IVRCallIncident finds the incident of a voice call from its call ID
 	// (the IVR session's provider ID).
 	IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error)
@@ -631,6 +634,10 @@ func (s *Service) settle(ctx context.Context, id uuid.UUID, landmark string) (in
 func (s *Service) tellOfRed(ctx context.Context, p incident.Projection) error {
 	if !s.d.RedToCoordinator || p.Severity != incident.SevRed || p.Landmark == "" || p.State == incident.StateClosed {
 		return nil
+	}
+	// A case that somebody else's report made red is theirs to tell of.
+	if own, err := s.d.Reader.ClassifiedRed(ctx, p.ID); err != nil || !own {
+		return err
 	}
 	if p.MergedInto != nil {
 		return s.ringForRed(ctx, *p.MergedInto)

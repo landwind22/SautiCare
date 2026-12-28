@@ -42,10 +42,8 @@ func (q *Queries) AmbulanceNeeded(ctx context.Context, incidentID pgtype.UUID) (
 }
 
 const deskSilences = `-- name: DeskSilences :many
-SELECT i.id, i.version, count(e.id)::int AS calls
+SELECT i.id, i.version
 FROM op.incidents i
-LEFT JOIN op.incident_events e
-       ON e.incident_id = i.id AND e.type = 'incident.flagged' AND e.payload ->> 'flag' = 'ems_desk_called'
 WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - interval '1 day'
   AND i.state NOT IN ('closed', 'merged')
@@ -53,7 +51,6 @@ WHERE i.severity = 'red'
   AND ('ems_desk_unanswered' = ANY (i.flags) OR i.t2 <= clock_timestamp() - $1::interval)
   AND NOT EXISTS (SELECT FROM op.incident_events t
                    WHERE t.incident_id = i.id AND t.type = 'incident.escalated' AND t.payload ->> 'reason' = 'ems_desk_unconfirmed')
-GROUP BY i.id, i.version, i.t2
 ORDER BY i.t2
 LIMIT $2::int
 `
@@ -66,14 +63,13 @@ type DeskSilencesParams struct {
 type DeskSilencesRow struct {
 	ID      pgtype.UUID
 	Version int64
-	Calls   int32
 }
 
 // Open red incidents of the last day that no person at the 912 desk has
 // confirmed, and of which no coordinator has been told (ADR-0073): retry after
 // dispatch began, and at once if Sauti has stopped calling. It depends on no call:
-// not on when the first one found a free line, and not on the age at which Sauti
-// stops ringing 912. calls names the last call: somebody may be on it.
+// not on when the first one found a free line, not on whether one goes on, and not
+// on the age at which Sauti stops ringing 912.
 func (q *Queries) DeskSilences(ctx context.Context, arg DeskSilencesParams) ([]DeskSilencesRow, error) {
 	rows, err := q.db.Query(ctx, deskSilences, arg.Retry, arg.MaxRows)
 	if err != nil {
@@ -83,7 +79,7 @@ func (q *Queries) DeskSilences(ctx context.Context, arg DeskSilencesParams) ([]D
 	var items []DeskSilencesRow
 	for rows.Next() {
 		var i DeskSilencesRow
-		if err := rows.Scan(&i.ID, &i.Version, &i.Calls); err != nil {
+		if err := rows.Scan(&i.ID, &i.Version); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

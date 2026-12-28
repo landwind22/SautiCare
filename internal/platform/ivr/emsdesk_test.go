@@ -89,15 +89,19 @@ func (s *deskStore) DueDeskCalls(context.Context, time.Duration, time.Duration, 
 	return append(slices.Clone(s.others), due...), nil
 }
 
-func (s *deskStore) DeskSilences(context.Context, time.Duration, int) ([]opstore.DeskCall, error) {
+func (s *deskStore) DeskSilences(context.Context, time.Duration, int) ([]opstore.DeskSilence, error) {
 	if s.over || s.count(incident.FlagDeskSeen)+len(s.rung) > 0 || s.earlier == 0 && !s.overdue && s.count(incident.FlagDeskUnanswered) == 0 {
 		return nil, nil
 	}
-	silent := []opstore.DeskCall{{IncidentID: s.id, Version: s.ver, Calls: s.count(incident.FlagDeskCalled)}}
+	var silent []opstore.DeskSilence
+	for _, x := range s.others {
+		silent = append(silent, opstore.DeskSilence{IncidentID: x.IncidentID, Version: x.Version})
+	}
+	silent = append(silent, opstore.DeskSilence{IncidentID: s.id, Version: s.ver})
 	if s.betweenTold != nil {
 		s.betweenTold()
 	}
-	return append(slices.Clone(s.others), silent...), nil
+	return silent, nil
 }
 
 func (s *deskStore) FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error) {
@@ -234,6 +238,17 @@ func TestAWardWithoutACentreIsRecordedAndNobodyIsRung(t *testing.T) {
 	}
 }
 
+// The first call found a line late, and somebody at the desk has just answered it.
+// They may confirm yet, but a coordinator hears of the case when it is time.
+func TestALateDeskCallPostponesNoCoordinator(t *testing.T) {
+	d, _, st := desk(t, gazetteer(t))
+	st.keys["ems-desk:call:1"], st.overdue = incident.FlagDeskCalled, true
+	d.looked([]ari.Channel{{ID: deskChannel(st.id, 1)}})
+	if err := d.Tell(t.Context()); err != nil || !slices.Equal(st.rung, told) {
+		t.Errorf("coordinator %v, %v, want %v", st.rung, err, told)
+	}
+}
+
 // ADR-0073: a coordinator hears of it after the first call that nobody
 // confirmed, once, and Sauti goes on calling the desk.
 func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
@@ -248,12 +263,6 @@ func TestACoordinatorIsRungAfterTheFirstUnconfirmedDeskCall(t *testing.T) {
 	if len(a.originated) != 1 || len(st.rung) != 0 {
 		t.Fatalf("before the first call is over: %d calls, coordinator %v", len(a.originated), st.rung)
 	}
-	d.looked([]ari.Channel{{ID: deskChannel(st.id, 1)}}) // a new leader found them talking
-	run()
-	if len(st.rung) != 0 {
-		t.Fatalf("a coordinator was rung during the call: %v", st.rung)
-	}
-	d.looked(nil)
 	st.refused = errors.New("database down")
 	if n, err := round(t.Context(), d); err == nil || n != 1 || len(a.originated) != 2 {
 		t.Fatalf("the escalation is refused: %v, and the desk was called %d times, want twice", err, len(a.originated))
@@ -331,8 +340,8 @@ func (s tellsWhom) DueDeskCalls(context.Context, time.Duration, time.Duration, i
 	return []opstore.DeskCall{{IncidentID: s.id}}, nil
 }
 
-func (s tellsWhom) DeskSilences(context.Context, time.Duration, int) ([]opstore.DeskCall, error) {
-	return []opstore.DeskCall{{IncidentID: s.id}}, nil
+func (s tellsWhom) DeskSilences(context.Context, time.Duration, int) ([]opstore.DeskSilence, error) {
+	return []opstore.DeskSilence{{IncidentID: s.id}}, nil
 }
 
 func (s tellsWhom) FlagIncident(context.Context, uuid.UUID, int64, string, string) (bool, error) {

@@ -366,9 +366,9 @@ func (f *FakeARI) CallIn(channelID, callerNumber string, args ...string) {
 func (f *FakeARI) StartCall(channelID, callerNumber string) {
 	f.setLive(channelID, true)
 	f.mu.Lock()
-	f.apps[channelID] = "sauti-ivr,sauti-bridge"
+	f.apps[channelID] = "sauti-ivr,sauti-bridge,sauti-return"
 	f.mu.Unlock()
-	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge"},
+	f.Emit(event{"type": "StasisStart", "args": []string{"sauti-bridge", "sauti-return"},
 		"channel": map[string]any{"id": channelID, "state": "Ring", "caller": map[string]string{"number": callerNumber}}})
 }
 

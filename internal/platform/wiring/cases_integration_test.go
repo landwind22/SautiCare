@@ -4,8 +4,10 @@ package wiring_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -212,13 +214,20 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 
 	// A red case that a coordinator entered joins a caller's yellow report, and makes
 	// it red. The coordinator knows of it.
-	yellow := r.voice(t, quiet.Service, "ch-yellow", "0772999777", "1", "2", "2", "3", "2", "2", "1", "1")
+	yellow := r.voice(t, in.Service, "ch-yellow", "0772999777", "1", "2", "2", "3", "2", "2", "1")
 	raised := entered("w02", "w02_market")
 	if p, err := r.intake.Projection(r.ctx, yellow); err != nil || raised != yellow || p.Severity != incident.SevRed {
 		t.Fatalf("the entry did not make the caller's report red: %+v, %v", p, err)
 	}
 	if ids := untold(); len(ids) != 0 {
 		t.Errorf("a case that only the coordinator's own entry made red is listed: %v", ids)
+	}
+	if again := r.voice(t, in.Service, "ch-yellow", "0772999777", "1"); again != yellow { // the last answer
+		t.Fatalf("the call goes on with %s", again)
+	}
+	if err := r.c.Owner(t, pg.StoreOperational).QueryRow(r.ctx, `SELECT count(*) FROM op.incident_events
+		WHERE type = 'incident.escalated' AND payload ->> 'reason' = 'red_report' AND incident_id = $1`, yellow).Scan(&rings); err != nil || rings != 0 {
+		t.Errorf("%d rings about it after the caller's last answer, %v", rings, err)
 	}
 
 	// A report of its own is listed for a day.
@@ -382,6 +391,32 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 	for _, role := range []string{"op_intake", "op_ivr", "op_dispatch", "op_readonly"} {
 		if err := r.as(t, role).ConsoleRecordPhonedIn(r.ctx, red, uuid.NewV7()); err == nil || errors.Is(err, incident.ErrNotFound) {
 			t.Errorf("%s may record it: %v", role, err)
+		}
+	}
+
+	// They may open a case on any channel. One from the console takes no answer
+	// until a member of staff stands behind it, with the flag on or off.
+	for _, role := range []string{"op_intake", "op_ivr"} {
+		s := r.as(t, role)
+		number, err := pii.ParsePhone("0772123456")
+		if err != nil {
+			t.Fatal(err)
+		}
+		made, err := incident.NewService(s, r.ids, rand.Reader).StartSession(r.ctx, incident.StartSession{Channel: incident.ChannelConsole,
+			ProviderSessionID: uuid.NewV7().String(), Phone: number, IdemKey: "start"})
+		if err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+		answer := incident.AppendParams{IncidentID: made.IncidentID, Type: incident.EvScreenAnswered, ActorKind: incident.ActorCaller,
+			Payload: []byte(`{"screen": 1, "field": "language", "value": "en"}`), IdemKey: "s1"}
+		if _, err := s.Append(r.ctx, answer); err == nil || !strings.Contains(err.Error(), "who entered it") {
+			t.Errorf("%s answers a case that nobody entered: %v", role, err)
+		}
+		if err := r.console.ConsoleRecordPhonedIn(r.ctx, made.IncidentID, uuid.NewV7()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Append(r.ctx, answer); err != nil {
+			t.Errorf("%s, after it was recorded who entered it: %v", role, err)
 		}
 	}
 }

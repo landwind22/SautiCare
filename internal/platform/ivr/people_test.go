@@ -34,10 +34,16 @@ func value(t *testing.T, reg *metrics.Registry, name string) string {
 	return "absent"
 }
 
-// complete runs a call to the end of its report.
+// complete runs a call to the end of its report, with the dialplan of today.
 func complete(t *testing.T, c *Controller, a *fakeARI, ch string) {
 	t.Helper()
-	send(t, c, Event{Type: EventStasisStart, ChannelID: ch, CallerNumber: "+256772123456"})
+	completeWith(t, c, a, ch, BridgeContext, ReturnArg)
+}
+
+// completeWith is complete with what the dialplan says of itself.
+func completeWith(t *testing.T, c *Controller, a *fakeARI, ch string, args ...string) {
+	t.Helper()
+	send(t, c, Event{Type: EventStasisStart, ChannelID: ch, CallerNumber: "+256772123456", Args: args})
 	for range 2 {
 		started(t, c, a, ch)
 		send(t, c, key(ch, "1"))
@@ -63,6 +69,23 @@ func TestARedCallerGoesToACoordinator(t *testing.T) {
 	}
 	if put, handed := value(t, reg, "put"), value(t, reg, "handed"); put != "1" || handed != "0" {
 		t.Errorf("put through %s, handed over %s", put, handed)
+	}
+}
+
+// A dialplan from before ADR-0073 brings no call back, and does not say that it
+// does. The caller hears the closing message first, and is then put through.
+func TestARedCallerMissesNothingWithAnOlderDialplan(t *testing.T) {
+	c, a, _ := newController(t, redReport())
+	completeWith(t, c, a, "ch1", BridgeContext)
+	pb, sounds := a.lastPlay()
+	if a.playCount() != 3 || !slices.Contains(sounds, "sauti/en/complete") || len(a.requests()) != 0 {
+		t.Fatalf("%d prompts, the last %v, requests %v", a.playCount(), sounds, a.requests())
+	}
+	started(t, c, a, "ch1")
+	send(t, c, Event{Type: EventPlaybackFinished, ChannelID: "ch1", PlaybackID: pb})
+	waitFor(t, "the call to end", func() bool { return c.OpenCalls() == 0 })
+	if want := []string{"ref ch1 123 456 7894", "continue ch1"}; !slices.Equal(a.requests(), want) {
+		t.Errorf("requests %v, want %v", a.requests(), want)
 	}
 }
 

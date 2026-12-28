@@ -133,6 +133,20 @@ func (q *Queries) ClaimOutbox(ctx context.Context, arg ClaimOutboxParams) ([]Cla
 	return items, nil
 }
 
+const classifiedRed = `-- name: ClassifiedRed :one
+SELECT EXISTS (SELECT FROM op.incident_events c
+                WHERE c.incident_id = $1::uuid AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red')
+`
+
+// Whether the report was classified red itself (ADR-0073). A report that joins a
+// case may raise the severity of the case, and leaves no classification there.
+func (q *Queries) ClassifiedRed(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, classifiedRed, incidentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const clockWindow = `-- name: ClockWindow :one
 SELECT floor(extract(epoch FROM clock_timestamp()) / $1::int)::bigint AS bucket
 `

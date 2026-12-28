@@ -97,6 +97,12 @@ SELECT EXISTS (SELECT 1 FROM op.incident_events e
                 WHERE e.incident_id = sqlc.arg(incident_id)::uuid AND e.seq = 1
                   AND e.idem_key = ANY (sqlc.arg(idem_keys)::text[]));
 
+-- name: ClassifiedRed :one
+-- Whether the report was classified red itself (ADR-0073). A report that joins a
+-- case may raise the severity of the case, and leaves no classification there.
+SELECT EXISTS (SELECT FROM op.incident_events c
+                WHERE c.incident_id = sqlc.arg(incident_id)::uuid AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red');
+
 -- name: LastHeard :many
 -- Those of these incidents in which their caller did something within the window,
 -- the latest first. What Sauti records (an escalation) is no news from the

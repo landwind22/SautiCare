@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -177,6 +178,12 @@ func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, windo
 		}
 	}
 	return best, found, nil
+}
+
+func (m *memIncidents) ClassifiedRed(_ context.Context, id uuid.UUID) (bool, error) {
+	return slices.ContainsFunc(m.allEvents(), func(e incident.Event) bool {
+		return e.IncidentID == id && e.Type == incident.EvClassified && strings.Contains(string(e.Payload), `"red"`)
+	}), nil
 }
 
 func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error) {

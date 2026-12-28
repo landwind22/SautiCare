@@ -28,7 +28,7 @@ type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
 	// DeskSilences lists the incidents that nobody at the desk has confirmed in
 	// time, and of which no coordinator has been told.
-	DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]opstore.DeskCall, error)
+	DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]opstore.DeskSilence, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
 	// EscalateIf rings the coordinator line about the incident, once per scope, if
 	// the incident is as it was read (else incident.ErrVersionConflict).
@@ -201,16 +201,13 @@ func (d *DeskCalls) call(ctx context.Context, x opstore.DeskCall) (bool, error) 
 
 // Tell rings the coordinator line, once for each incident that nobody at 912 has
 // confirmed in time, so that a coordinator telephones 912 (ADR-0073). Sauti goes on
-// calling the desk.
+// calling the desk, and a call that is under way postpones nothing.
 func (d *DeskCalls) Tell(ctx context.Context) error {
-	silent, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
+	silent, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskSilence, error) {
 		return d.c.Store.DeskSilences(c, d.c.Retry, deskBatch)
 	})
 	errs := []error{err}
 	for _, x := range silent {
-		if d.serves(deskChannel(x.IncidentID, x.Calls)) {
-			continue // somebody is on the line, and may confirm yet
-		}
 		_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
 			return struct{}{}, d.c.Store.EscalateIf(c, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk")
 		})

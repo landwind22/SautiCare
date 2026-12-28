@@ -376,13 +376,13 @@ func TestDeskCallsAreDueUntilSomebodyConfirms(t *testing.T) {
 // until it was too old for one.
 func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	r := newEngineRig(t, nil)
-	told := func(retry time.Duration) map[uuid.UUID]opstore.DeskCall {
+	told := func(retry time.Duration) map[uuid.UUID]opstore.DeskSilence {
 		t.Helper()
 		l, err := r.ivr.DeskSilences(r.ctx, retry, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := map[uuid.UUID]opstore.DeskCall{}
+		out := map[uuid.UUID]opstore.DeskSilence{}
 		for _, x := range l {
 			out[x.IncidentID] = x
 		}
@@ -421,15 +421,15 @@ func TestACoordinatorIsToldOfEachSilentDeskOnce(t *testing.T) {
 	if _, err := r.intake.Append(r.ctx, incident.AppendParams{IncidentID: red["closed"], Type: incident.EvClosed, ActorKind: incident.ActorSystem, IdemKey: "end"}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"never called": 0, "just called": 1, "called": 2, "no number": 0, "stopped for hours": 0} // and the calls so far
+	want := []string{"never called", "just called", "called", "no number", "stopped for hours"}
 	got := told(3 * time.Minute)
 	if len(got) != len(want) {
 		t.Errorf("%d cases, want %d: %v of %v", len(got), len(want), got, red)
 	}
-	for name, calls := range want {
+	for _, name := range want {
 		x, ok := got[red[name]]
-		if !ok || x.Calls != calls {
-			t.Errorf("%s: listed %v with %d calls, want %d", name, ok, x.Calls, calls)
+		if !ok {
+			t.Errorf("%s: not listed", name)
 			continue
 		}
 		if err := r.ivr.EscalateIf(r.ctx, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk"); err != nil {

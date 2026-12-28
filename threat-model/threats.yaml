@@ -883,6 +883,7 @@ threats:
       - All flags ship off, and production refuses the form
       - Only a coordinator or the medical director may enter a case, in a console session with the checks of every other change
       - Who entered a case is in the incident's log before the coordinator gets the reference, and the outbox takes it to the audit ledger
+      - The database takes no answer for a case from the console before a member of staff is recorded, whatever login asks, so neither intake nor the voice line can make one up
       - The signed rules classify the case; nobody at the form can choose or lower the severity
       - The number is sealed at once and never returned, and neither it nor a place in words is logged
       - A repeated request gives the same case, and one with anything else on the form is refused before its author is recorded, also if both arrive at once
@@ -905,6 +906,7 @@ threats:
       - internal/intake/entry_test.go::TestACaseAlreadyOpenIsJoinedAndNotTakenOver
       - internal/platform/ivr/people_test.go::TestAnUnansweredCallerHearsTheClosingMessage
       - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWhateverAsteriskRefuses
+      - internal/platform/ivr/people_test.go::TestARedCallerMissesNothingWithAnOlderDialplan
       - internal/platform/ivr/people_test.go::TestAReturningCallWhoseStartWasLostIsServed
       - internal/intake/ivr_test.go::TestTheRingAndDispatchDoNotWaitForEachOther
       - "planned:P0 a call through a real trunk, and a duty roster"
