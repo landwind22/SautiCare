@@ -91,28 +91,28 @@ func TestVerifyCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// An entry of a time before Sauti, which agrees with itself and with the ledger,
+	// was compared with no record. The three reports are there with their entries.
+	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT i, 'audit', jsonb_build_object('entry_id', i, 'event_id', uuidv7(), 'occurred_at', '2025-06-01T00:00:00Z',
+		'event_type', 'screen.answered', 'incident_id', NULL, 'staff_id', NULL, 'logic_version', NULL, 'payload_sha256', repeat('a', 64)) FROM op.id_from('2025-06-01T00:00:00Z') i`)
+	deliver()
+	verify("0s", 1, "entries queued=4 in the ledger=4", audit.GapMisdated+": ")
+
 	exec("DELETE FROM op.incident_events WHERE incident_id = $1", [16]byte(first))
-	verify("0s", 1, audit.GapNoRecord+": ", "incident="+first.String())
+	verify("0s", 2, audit.GapNoRecord+": ", "incident="+first.String())
 	exec("UPDATE op.incident_events SET type = 'incident.flagged', payload = '{\"flag\":\"x\"}' WHERE incident_id = $1", [16]byte(second))
-	verify("0s", 2, "incident="+first.String(), audit.GapChanged+": ")
+	verify("0s", 3, "incident="+first.String(), audit.GapChanged+": ")
 
 	// Whoever makes the entry fit, and hides it behind a date, meets the ledger.
 	exec(`UPDATE op.outbox o SET created_at = 'infinity', payload = o.payload || jsonb_build_object('event_type', e.type, 'payload_sha256',
 			encode(sha256(e.payload_salt || convert_to(e.payload::text, 'UTF8')), 'hex'))
 		  FROM op.incident_events e WHERE (o.payload ->> 'event_id')::uuid = e.id AND e.type = 'incident.flagged'`)
-	verify("0s", 2, "incident="+first.String(), audit.GapLedger+": ", "incident="+second.String())
+	verify("0s", 3, "incident="+first.String(), audit.GapLedger+": ", "incident="+second.String())
 
 	// Whoever removes the entry as well meets the ledger.
 	exec("DELETE FROM op.outbox WHERE payload ->> 'event_type' IN ('session.started', 'incident.flagged')")
 	exec("DELETE FROM op.incident_events")
-	verify("0s", 3, audit.GapNotQueued, first.String(), second.String(), third.String())
-
-	// An entry of a time before Sauti, which agrees with itself and with the ledger,
-	// was compared with no record.
-	exec(`INSERT INTO op.outbox (id, topic, payload) SELECT i, 'audit', jsonb_build_object('entry_id', i, 'event_id', uuidv7(), 'occurred_at', '2025-06-01T00:00:00Z',
-		'event_type', 'screen.answered', 'incident_id', NULL, 'staff_id', NULL, 'logic_version', NULL, 'payload_sha256', repeat('a', 64)) FROM op.id_from('2025-06-01T00:00:00Z') i`)
-	deliver()
-	verify("0s", 4, audit.GapMisdated+": ")
+	verify("0s", 4, audit.GapNotQueued, first.String(), second.String(), third.String())
 
 	// What a hand writes into a row is not shown, in a line or in an error. Every
 	// gap is counted, and shown if somebody asks.
