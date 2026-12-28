@@ -402,7 +402,7 @@ func TestAuditGapsFindsARewrittenRecord(t *testing.T) {
 		t.Errorf("gaps\n got %q\nwant %q", got, want)
 	}
 	// A record of no time at all, alone in the store, does not make the check begin in the year 1.
-	for _, sql := range []string{"DELETE FROM op.outbox WHERE id <> $1", "DELETE FROM op.incident_events WHERE id <> $1"} {
+	for _, sql := range []string{"DELETE FROM op.outbox WHERE id <> $1", "DELETE FROM op.incident_events WHERE id <> $1", "DELETE FROM op.control_changes WHERE id <> $1"} {
 		if _, err := pgtest.Rewrite(ctx, owner, sql, ids[3]); err != nil {
 			t.Fatal(err)
 		}
