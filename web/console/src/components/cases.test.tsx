@@ -194,6 +194,7 @@ it("starts the next case empty, and as another case", async () => {
   await fill();
   await press("Enter the case");
   await press("Enter another case");
+  expect(document.activeElement).toBe(container.querySelector("form input"));
   expect(container.querySelectorAll("input:checked")).toHaveLength(0);
   expect(container.querySelector<HTMLInputElement>('input[type="tel"]')?.value).toBe("");
   await press("Enter the case");

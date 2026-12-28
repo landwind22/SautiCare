@@ -222,7 +222,8 @@ test("a call that 912 did not confirm is announced over an open incident", async
   await signIn(context, baseURL, "ems_late");
   await openView(page, "board");
   await page.getByRole("button", { name: "100-204-7710" }).first().click();
-  const status = page.getByRole("dialog").locator("p[role=status]");
+  // The hidden one: "Loading incident detail…" is a status too, for as long as it takes.
+  const status = page.getByRole("dialog").locator("p.sr-only[role=status]");
   await expect(status).toBeAttached();
   await expect(status).toHaveText("");
   // A reader speaks when the text of a region changes, so the region itself must stay.
@@ -370,6 +371,11 @@ test("a case that Sauti may have is sent again unchanged", async ({ page, contex
   await send.click();
   await expect(page.getByText("483 920 1756")).toBeVisible();
   expect(sent[1]).toEqual(sent[0]);
+  // The button is gone with the result, so focus moves to the first question.
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Enter another case" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("radio").first()).toBeFocused();
 });
 
 test("nobody enters a case where that is switched off", async ({ page, context, baseURL }) => {

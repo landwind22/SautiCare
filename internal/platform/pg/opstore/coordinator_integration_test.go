@@ -126,6 +126,10 @@ func TestHowLongTheCoordinatorLineOwesARing(t *testing.T) {
 	}
 	fiveMinutesAgo("red_report")
 	waits("never rung", 5*time.Minute, 6*time.Minute)
+	other := dispatchedIncident(t, r.intake).IncidentID
+	appendEv(t, r.intake, other, incident.EvEscalated, `{"reason":"red_report"}`, "")
+	waits("another case waits, but not as long", 5*time.Minute, 6*time.Minute)
+	appendEv(t, r.intake, other, incident.EvClosed, `{}`, "")
 	calls, err := r.ivr.ClaimCoordinatorCalls(ctx, 2*time.Minute, 10)
 	if err != nil || len(calls) != 1 {
 		t.Fatalf("calls %+v %v", calls, err)

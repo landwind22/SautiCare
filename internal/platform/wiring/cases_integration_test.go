@@ -460,9 +460,6 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 	if err := r.console.ConsoleRecordPhonedIn(r.ctx, red, uuid.NewV7()); !errors.Is(err, incident.ErrNotFound) {
 		t.Errorf("a caller's own report became one that 912 phoned in: %v", err)
 	}
-	if err := r.console.ConsoleRecordPhonedIn(r.ctx, red, uuid.UUID{}); err == nil {
-		t.Error("recorded without a member of staff")
-	}
 	for _, role := range []string{"op_intake", "op_ivr", "op_dispatch", "op_readonly"} {
 		if err := r.as(t, role).ConsoleRecordPhonedIn(r.ctx, red, uuid.NewV7()); err == nil || errors.Is(err, incident.ErrNotFound) {
 			t.Errorf("%s may record it: %v", role, err)
@@ -520,6 +517,12 @@ func TestWhoMayRecordThat912PhonedACaseIn(t *testing.T) {
 		if _, err := s.Append(r.ctx, incident.AppendParams{IncidentID: made.IncidentID, Type: incident.EvFlagged, ActorKind: incident.ActorSystem,
 			Payload: []byte(`{"flag": "abandoned"}`), IdemKey: "abandoned"}); err != nil {
 			t.Errorf("%s cannot flag it as abandoned: %v", role, err)
+		}
+		if err := r.console.ConsoleRecordPhonedIn(r.ctx, made.IncidentID, uuid.UUID{}); err == nil || !strings.Contains(err.Error(), "entering a case requires staff identity") {
+			t.Errorf("%s: recorded without a member of staff: %v", role, err)
+		}
+		if p, err := r.intake.Projection(r.ctx, made.IncidentID); err != nil || slices.Contains(p.Flags, incident.FlagPhonedIn) {
+			t.Errorf("%s: flags %v, %v, and nobody has entered the case", role, p.Flags, err)
 		}
 		if err := r.console.ConsoleRecordPhonedIn(r.ctx, made.IncidentID, uuid.NewV7()); err != nil {
 			t.Fatal(err)

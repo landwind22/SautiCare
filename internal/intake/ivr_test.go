@@ -433,7 +433,8 @@ func TestARingThatHangsLeavesTheCallerTime(t *testing.T) {
 
 // Whether a caller goes to a coordinator is a question beside the report. A store
 // that does not answer it costs nobody the next prompt, also if it hangs: the
-// call goes on as with the flag off, and the next step asks again.
+// call goes on as with the flag off, and the next step asks again. If it is the last
+// step that gets no answer, the caller has the reference, and is not put through.
 func TestTheCallGoesOnIfTheStoreDoesNotSayWhetherItIsRed(t *testing.T) {
 	for _, hang := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
@@ -467,11 +468,37 @@ func TestTheCallGoesOnIfTheStoreDoesNotSayWhetherItIsRed(t *testing.T) {
 			if turn := answer(redAnswers[6]); turn.PutThrough || turn.Prompt.Kind != KindCallback {
 				t.Errorf("hang %v: %+v, want the last question", hang, turn)
 			}
+			before := v.call
 			f.failRed = false
 			if turn := answer("1"); !turn.PutThrough || !slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
 				t.Errorf("hang %v: %+v, escalations %v, want a coordinator", hang, turn, r.reasons(t, v.call.IncidentID))
 			}
+			// The same step once more, as if its answer were lost.
+			v.call, f.failRed = before, true
+			if turn := answer("1"); turn.PutThrough || !turn.Prompt.End || turn.Prompt.Kind != KindComplete || turn.Prompt.Reference == "" {
+				t.Errorf("hang %v, at the last step: %+v, want the closing message", hang, turn)
+			}
 		})
+	}
+}
+
+// The coordinator hears of a red caller whom the last step did not put through.
+func TestAFailedLastStepStillRingsTheCoordinator(t *testing.T) {
+	r := redRig(t, 7, true)
+	f := &silentReader{Reader: r.svc.d.Reader}
+	r.svc.d.Reader = f
+	v := r.callIVR(t, "call-1", "+256772123456")
+	for _, d := range redAnswers {
+		f.failRed = d == redAnswers[len(redAnswers)-1] && v.last.Kind == KindLandmark
+		v.press(d)
+	}
+	v.press("1")
+	if v.last.Kind != KindComplete || len(r.reasons(t, v.call.IncidentID)) != 0 {
+		t.Fatalf("the caller hears %s, escalations %v", v.last.Kind, r.reasons(t, v.call.IncidentID))
+	}
+	f.failRed = false
+	if _, err := r.svc.CatchUp(t.Context(), v.call.IncidentID); err != nil || !slices.Equal(r.reasons(t, v.call.IncidentID), []string{incident.ReasonRedReport}) {
+		t.Errorf("escalations %v, %v", r.reasons(t, v.call.IncidentID), err)
 	}
 }
 

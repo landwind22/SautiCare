@@ -146,6 +146,13 @@ function CaseDialog({
   const result = enter.data;
   const settled = enter.isPending || unsure;
 
+  // The button for another case is gone with the result. Focus moves to the first question.
+  const entered = useRef(false);
+  useLayoutEffect(() => {
+    if (entered.current && !result) formRef.current?.querySelector("input")?.focus();
+    entered.current = Boolean(result);
+  }, [result]);
+
   const missing = missingAnswers(form, answers);
   const problem = (field: Field, text: string) =>
     checked && missing.includes(field) ? text : null;
