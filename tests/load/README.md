@@ -8,4 +8,6 @@
 tests/load/run.sh
 ```
 
+Every answer waits until its report is on the disk. The test therefore also prints how long an empty commit took beside the callers: 6 to 110 ms in good runs, and 840 ms in one run on GitHub's machine, in which the callers were refused. If an empty commit takes more than 400 ms and the test fails, `run.sh` repeats it, at most twice. A failure with a healthy disk is not repeated. In production, a disk that stands still for 800 ms has the same effect: the callers of that moment hear the free number instead ([ADR-0068](../../docs/adr/ADR-0068-nothing-is-lost-unseen.md)).
+
 The numbers and the network are synthetic. A run on this machine or in CI says nothing about the production hardware, the mobile networks or the voice line. Those need their own run before launch.

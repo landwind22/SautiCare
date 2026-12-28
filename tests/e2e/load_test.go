@@ -98,7 +98,11 @@ func callAtOnce(t *testing.T, pace time.Duration, scene func(i int) (category, w
 	stop()
 	slices.Sort(times)
 	at := func(q float64) time.Duration { return times[int(q*float64(len(times)-1))].Round(time.Millisecond) }
-	t.Logf("%d answers to %d callers: p50 %v, p95 %v, slowest %v; one empty commit took up to %v", len(times), load.Sessions, at(.5), at(.95), at(1), (<-slowest).Round(time.Millisecond))
+	commit := (<-slowest).Round(time.Millisecond)
+	t.Logf("%d answers to %d callers: p50 %v, p95 %v, slowest %v; one empty commit took up to %v", len(times), load.Sessions, at(.5), at(.95), at(1), commit)
+	if commit > load.AnswerP95/2 {
+		t.Log("the disk stood still") // tests/load/run.sh looks for this
+	}
 	if at(.95) > load.AnswerP95 {
 		t.Errorf("95 percent of the answers took up to %v, budget %v", at(.95), load.AnswerP95)
 	}
