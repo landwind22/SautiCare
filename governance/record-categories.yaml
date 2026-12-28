@@ -306,8 +306,8 @@ stores:
                     - amr
                     - idle_expires_at
             control_changes:
-                category: PENDING-DPO
-                dpo_status: pending
+                category: as the audit ledger, 5 years after study completion
+                dpo_status: approved
                 columns:
                     - id
                     - recorded_at

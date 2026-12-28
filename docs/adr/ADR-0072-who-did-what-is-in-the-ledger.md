@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-28
 decision-makers: Sauti engineering (repository owner); the Data Protection Officer, for the new table
 consulted: ADR-0003; ADR-0005; ADR-0026; ADR-0028; ADR-0051; ADR-0071; the November 2026 UX audit
@@ -25,37 +25,41 @@ How does a review learn who did these things, and when?
 
 ## Decision Outcome
 
-Proposed option: **the tables log their own changes**. Migration `0055_control_changes`. It is not to be merged before the Data Protection Officer has approved `op.control_changes` in `governance/record-categories.yaml`: the governance check refuses it until then.
+Chosen option: **the tables log their own changes**. Migration `0055_control_changes`.
 
 `op.control_changes` takes one row for each change that is no incident event, and the outbox carries its entry to the ledger:
 
 | Type | When |
 |---|---|
-| `responder.registered`, `.changed`, `.removed` | any column of a responder's row changed. It names the columns, and shows only the checks, the status, the role and the place. A sealed name or number is named as changed and never shown |
+| `responder.registered`, `.changed`, `.removed` | any column of a responder's row changed. It names the columns, and shows only the role, the ward, the status, and the checks: certificate, insurance, kit and research consent. Any other column, such as the sealed name and number or the skills, is named as changed and never shown |
 | `responder.duty_set` | a responder went on or off duty, or was put on or off: by code, by phone, on the console or at a terminal. What responders do themselves is there too, because the database cannot tell it from a program that does it in their name. The entry has the database role, and the source that the program gave |
-| `config.published`, `.withdrawn` | a gazetteer came into force |
+| `config.published`, `.withdrawn` | a gazetteer came into force. A version that is not a plain code is not shown |
 | `bridge.call_started`, `.call_ended` | a masked call: who began it, and how it ended |
-| `coordinator.call_started`, `.acknowledged`, `.changed` | Sauti set out to ring a coordinator about an incident, or a coordinator acknowledged, by key 1 or on the console, also if they did before. `.changed` is any other change of the row, which no function of Sauti makes |
+| `coordinator.call_started`, `.acknowledged`, `.changed` | Sauti set out to ring a coordinator about an incident, or a coordinator acknowledged. By key 1 that is each time, and `again` says that it was not the first: the entry then has the latest escalation that was acknowledged, also if the key was for an earlier one. On the console it is the first time for each escalation, because a second one changes nothing. `.changed` is any other change of the row, which no function of Sauti makes |
 
 Triggers on the tables write the rows. So a new function, or somebody at a terminal, cannot leave one out. These five tables refuse `TRUNCATE`, which runs no such trigger, and the two tables of calls refuse `DELETE`, which Sauti never does. A row also cannot be moved to another responder or incident, and a masked call that ended stays as it ended. A test reads the list of tables from the database, and fails for a table that nobody has decided about.
 
 Each row says which database role made the change. It does not say which person: a key press and a command do not show that (F-46, with the Data Protection Officer). The console knows its person, and writes its own entry as before ([ADR-0051](ADR-0051-console-m5-enterprise-hardening-and-boardhub.md)). A change on the console can therefore have two entries, one with the person and one with the columns.
 
-The log refuses every `UPDATE`, `DELETE` and `TRUNCATE`, and `sautictl verify-coverage` compares it with the ledger, both as in ADR-0071.
+No role that a program uses can read the log. For a review, the owner of the store reads it, and the ledger shows the time, the type and the incident of each entry to `audit_reader`. The log refuses every `UPDATE`, `DELETE` and `TRUNCATE`, and `sautictl verify-coverage` compares it with the ledger, both as in ADR-0071.
 
-**What the Data Protection Officer is asked to approve.** The table holds data about responders, who are identified by Sauti's own ID: their role, ward, status, every change of their duty times, also those that they make themselves, and whether their certificate, insurance, kit and research consent are in order. It holds the same facts as `op.responders` and `op.availability`, and adds when each one changed. It holds nothing about a caller except the ID of the incident. It has no retention period yet.
+**What the Data Protection Officer approved.** The table holds data about responders, who are identified by Sauti's own ID: their role, ward, status, every change of their duty times, also those that they make themselves, and whether their certificate, insurance, kit and research consent are in order, with the dates of the first two. The first version also showed the stage, skills, scope of practice and cadre, which this description did not name. They were taken out. It holds the same facts as `op.responders` and `op.availability`, and adds when each one changed. It holds nothing about a caller except the ID of the incident.
+
+**How long it is kept.** As long as the audit ledger: until 5 years after study completion. The rest of the operational store goes 12 months after the window closes ([stores](../reference/stores.md#retention)). So the table has no foreign key to the incidents, which would refuse to let them go. The repository owner reported the approval and this rule on 2026-12-28. This repository does not hold the approval itself.
 
 ### Consequences
 
 * Good: a review can say when a coordinator's line was rung, how often, and when somebody acknowledged.
 * Bad: a coordinator call, a bridge call and a registration each write two rows more.
 * Limit: `coordinator.call_started` says that Sauti set out to ring. Whether the phone rang, which of the two lines it was, and which one was answered is not recorded.
+* Limit: the time at which a bridge call was answered has no entry, only its start and its end.
 * Limit: changes made before this migration have no entries, and none are made up.
 * Limit: a table's owner can take the triggers off, as in ADR-0071.
+* Limit: nothing deletes old rows yet. The retention of a later milestone (M6) must keep this table when it deletes the rest of the store, and delete it after its own period.
 
 ## Considered Options
 
-* **Triggers on the tables, and a log of their own** (proposed).
+* **Triggers on the tables, and a log of their own** (chosen).
 * **One entry in each function that changes something**, as the audit proposed. Rejected: nine functions write these tables, and the next one can forget it. A gazetteer is published by no function at all, and an owner's `UPDATE` would leave no entry.
 * **An incident event for each acknowledgement.** Rejected: an event changes the incident's version and its projection. Two coordinators who press 1 at once would then make each other fail.
 * **Use `op.console_audit_events` for all of it.** Rejected: each of its rows has a person, and that is what makes it worth reading. It would also put a new kind of data into a table that exists, and no check would ask the Data Protection Officer.

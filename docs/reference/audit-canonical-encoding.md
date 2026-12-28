@@ -34,7 +34,7 @@ Rules:
 - **Payload hash.** `payload_sha256` is `sha256(payload_salt ‖ payload::text)`, computed by `op.enqueue_audit` (migration `db/operational/migrations/0005_salted_payload_hash.sql`).
   - `payload_salt` is a 16-byte random value stored with the event in the operational store, never in the ledger.
   - The ledger stores the hash and never the payload, so no caller identifier can enter the audit store (hard constraint 8).
-  - The salt keeps the hash irreversible even for a payload holding a phone number. It is destroyed with the operational store's retention period, while the five-year ledger survives (review finding I3).
+  - The salt keeps the hash irreversible even for a payload holding a phone number. It is destroyed with the operational store's retention period, while the five-year ledger survives (review finding I3). In `op.control_changes`, which holds no number, the salt stays as long as the row: 5 years, as the ledger.
 
 ## Checkpoint body
 

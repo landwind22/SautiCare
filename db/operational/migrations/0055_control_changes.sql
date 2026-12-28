@@ -5,17 +5,20 @@
 --    op.console_audit_events (0046). Each row has one entry in the ledger. Its
 --    payload holds IDs, codes and times only, and as "by" the database role: a
 --    key press and a command say no more than that of who it was (F-46).
+--    The table is kept for 5 years after the study, as the ledger is, and the
+--    incidents only for 12 months. So it does not refer to them with a foreign key,
+--    which would refuse to let them go.
 CREATE TABLE op.control_changes (
     id           uuid        PRIMARY KEY DEFAULT uuidv7(),
     recorded_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
     type         text        NOT NULL CHECK (type ~ '^[a-z]+\.[a-z_]+$'),
-    incident_id  uuid        REFERENCES op.incidents (id),
+    incident_id  uuid,
     payload      jsonb       NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
     payload_salt bytea       NOT NULL DEFAULT uuid_send(gen_random_uuid()) CHECK (octet_length(payload_salt) = 16)
 );
 CREATE INDEX control_changes_incident ON op.control_changes (incident_id, recorded_at) WHERE incident_id IS NOT NULL;
 CREATE INDEX control_changes_recorded ON op.control_changes (recorded_at);
-GRANT SELECT ON op.control_changes TO op_readonly;
+--    No role that a program uses may read it: it has the history of each responder.
 
 CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON op.control_changes
     FOR EACH ROW EXECUTE FUNCTION op.append_only();
@@ -46,11 +49,17 @@ BEGIN
 END
 $$;
 
+--    A text that no rule of its table keeps to a code can hold anything, also a name.
+CREATE FUNCTION op.code_only(p text) RETURNS text
+LANGUAGE sql IMMUTABLE
+AS $$ SELECT CASE WHEN p ~ '^[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}$' THEN p ELSE '(no code)' END $$;
+
 -- 2. The changes are logged by the tables, not by the functions that write
 --    them: a new function, or an owner at a terminal, cannot leave one out.
 
---    The register of responders. The name, the number and any column added later
---    are named when they change, and never shown.
+--    The register of responders. It shows the columns that the Data Protection
+--    Officer approved. Any other, such as the name, the number, the skills or one
+--    that is added later, is named when it changes, and never shown.
 CREATE FUNCTION op.log_responder() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = op, pg_temp
@@ -63,8 +72,8 @@ DECLARE
     v_now     jsonb;
 BEGIN
     SELECT jsonb_agg(k ORDER BY k),
-           jsonb_object_agg(k, v_new -> k) FILTER (WHERE k IN ('role', 'ward', 'stage', 'status', 'certified_at', 'certified_until',
-               'insured_until', 'kit_ok', 'research_consent', 'skills', 'scope_of_practice', 'cadre_affiliation'))
+           jsonb_object_agg(k, v_new -> k) FILTER (WHERE k IN ('role', 'ward', 'status', 'certified_at', 'certified_until',
+               'insured_until', 'kit_ok', 'research_consent'))
       INTO v_changed, v_now
       FROM jsonb_object_keys(v_old || v_new) k
      WHERE k NOT IN ('id', 'created_at', 'updated_at') AND v_old -> k IS DISTINCT FROM v_new -> k;
@@ -85,10 +94,12 @@ SET search_path = op, pg_temp
 AS $$
 BEGIN
     IF TG_OP <> 'INSERT' THEN
-        PERFORM op.log_change('config.withdrawn', NULL, jsonb_build_object('kind', OLD.kind, 'version', OLD.version, 'fingerprint', OLD.fingerprint));
+        PERFORM op.log_change('config.withdrawn', NULL, jsonb_build_object('kind', op.code_only(OLD.kind),
+            'version', op.code_only(OLD.version), 'fingerprint', op.code_only(OLD.fingerprint)));
     END IF;
     IF TG_OP <> 'DELETE' THEN
-        PERFORM op.log_change('config.published', NULL, jsonb_build_object('kind', NEW.kind, 'version', NEW.version, 'fingerprint', NEW.fingerprint));
+        PERFORM op.log_change('config.published', NULL, jsonb_build_object('kind', op.code_only(NEW.kind),
+            'version', op.code_only(NEW.version), 'fingerprint', op.code_only(NEW.fingerprint)));
     END IF;
     RETURN NULL;
 END
@@ -116,7 +127,9 @@ CREATE TRIGGER log_end AFTER UPDATE ON op.bridge_calls
     FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL) EXECUTE FUNCTION op.log_bridge_call();
 
 --    A coordinator's line: each time Sauti set out to ring it, about which
---    escalations (up to "seq"), and each acknowledgement. It is not known here
+--    escalations (up to "seq"), and each acknowledgement. The row keeps only the
+--    latest escalation that was acknowledged. So "again" says that one was
+--    acknowledged once more: that one, or an earlier one. It is not known here
 --    whether the phone rang.
 CREATE FUNCTION op.log_coordinator_call() RETURNS trigger
 LANGUAGE plpgsql
@@ -130,7 +143,8 @@ BEGIN
         PERFORM op.log_change('coordinator.call_started', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
     END IF;
     IF v_acked THEN
-        PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq));
+        PERFORM op.log_change('coordinator.acknowledged', NEW.incident_id, jsonb_build_object('seq', NEW.acked_seq,
+            'again', NEW.acked_seq = coalesce(OLD.acked_seq, 0)));
     END IF;
     IF NOT v_rung AND NOT v_acked THEN -- no function of Sauti does this: somebody at a terminal
         PERFORM op.log_change('coordinator.changed', NEW.incident_id, jsonb_build_object('seq', NEW.rung_seq, 'call', NEW.calls));
@@ -217,4 +231,4 @@ AS $$
      WHERE o.id = p_row
 $$;
 
-REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;
+REVOKE ALL ON FUNCTION op.log_change(text, uuid, jsonb), op.code_only(text), op.log_responder(), op.log_duty(), op.log_config(), op.log_bridge_call(), op.log_coordinator_call() FROM PUBLIC;

@@ -146,7 +146,7 @@ func TestControlChangesAreLogged(t *testing.T) {
 		KitOK: false, Status: responder.StatusActive}))
 	_, err := r.console.SetAvailability(ctx, vht, false, "console")
 	do("duty", err)
-	_, err = owner.Exec(ctx, "UPDATE op.responders SET phone_ct = '\\x00', kit_ok = true WHERE id = $1", vht)
+	_, err = owner.Exec(ctx, "UPDATE op.responders SET phone_ct = '\\x00', kit_ok = true, skills = '{Jane Doe}' WHERE id = $1", vht)
 	do("a hand in the table", err)
 	_, err = r.console.SetAvailability(ctx, vht, true, "ussd") // whatever source it names
 	do("duty", err)
@@ -170,7 +170,8 @@ func TestControlChangesAreLogged(t *testing.T) {
 	for range 2 { // each one is somebody's act
 		do("acknowledge", r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, calls[0].Seq))
 	}
-	_, err = owner.Exec(ctx, "INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00'); DELETE FROM op.config_versions WHERE kind = 'test'")
+	_, err = owner.Exec(ctx, `INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'v1', 'sha256:00'); DELETE FROM op.config_versions WHERE kind = 'test';
+		INSERT INTO op.config_versions (kind, version, fingerprint) VALUES ('test', 'Jane Doe', 'sha256:00')`)
 	do("config", err)
 	_, err = owner.Exec(ctx, `UPDATE op.coordinator_calls SET calls = calls;
 		UPDATE op.coordinator_calls SET acked_seq = 0, last_call_at = now();
@@ -197,18 +198,19 @@ func TestControlChangesAreLogged(t *testing.T) {
 		`responder.duty_set {"by": "op_intake", "change": "insert", "source": "ussd"}`,
 		`responder.changed {"by": "op_console", "now": {"kit_ok": false, "insured_until": "2030-01-02T03:04:05+00:00"}, "changed": ["insured_until", "kit_ok"]}`,
 		`responder.duty_set {"by": "op_console", "change": "update", "source": "ussd"}`,
-		`responder.changed {"by": "op_owner", "now": {"kit_ok": true}, "changed": ["kit_ok", "phone_ct"]}`,
+		`responder.changed {"by": "op_owner", "now": {"kit_ok": true}, "changed": ["kit_ok", "phone_ct", "skills"]}`,
 		`responder.duty_set {"by": "op_console", "change": "insert", "source": "ussd"}`,
 		`responder.duty_set {"by": "op_owner", "change": "delete", "source": "ussd"}`,
 		`bridge.call_started {"by": "op_ivr", "party": "vht"} about an incident`,
 		`bridge.call_ended {"by": "op_ivr", "party": "vht", "result": "connected"} about an incident`,
 		`coordinator.call_started {"by": "op_ivr", "seq": *} about an incident`,
-		`coordinator.acknowledged {"by": "op_ivr", "seq": *} about an incident`,
-		`coordinator.acknowledged {"by": "op_ivr", "seq": *} about an incident`,
+		`coordinator.acknowledged {"by": "op_ivr", "seq": *, "again": false} about an incident`,
+		`coordinator.acknowledged {"by": "op_ivr", "seq": *, "again": true} about an incident`,
 		`config.published {"by": "op_owner", "kind": "test", "version": "v1"}`,
 		`config.withdrawn {"by": "op_owner", "kind": "test", "version": "v1"}`,
+		`config.published {"by": "op_owner", "kind": "test", "version": "(no code)"}`,
 		`coordinator.call_started {"by": "op_owner", "seq": *} about an incident`,
-		`coordinator.acknowledged {"by": "op_owner", "seq": 0} about an incident`,
+		`coordinator.acknowledged {"by": "op_owner", "seq": 0, "again": false} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
 		`coordinator.changed {"by": "op_owner", "seq": *} about an incident`,
 		`bridge.call_started {"by": "op_ivr", "party": "caller"} about an incident`,
@@ -219,9 +221,27 @@ func TestControlChangesAreLogged(t *testing.T) {
 		}
 	}
 	for _, g := range got {
-		if strings.Contains(g, `"name_ct":`) || strings.Contains(g, `"phone_ct":`) || strings.Contains(g, "phone_mac\":") {
-			t.Errorf("shows a sealed name or number: %s", g)
+		if strings.Contains(g, `"name_ct":`) || strings.Contains(g, `"phone_ct":`) || strings.Contains(g, "phone_mac\":") || strings.Contains(g, "Jane") {
+			t.Errorf("shows a name or number: %s", g)
 		}
+	}
+
+	// It is kept for years longer than the records it tells about (ADR-0072), so it must
+	// not hold one of them back.
+	var refers []string
+	if err := owner.QueryRow(ctx, "SELECT array_agg(conname) FROM pg_constraint WHERE conrelid = 'op.control_changes'::regclass AND contype = 'f'").Scan(&refers); err != nil {
+		t.Fatal(err)
+	}
+	if len(refers) > 0 {
+		t.Errorf("the log refers to records that are deleted before it: %v", refers)
+	}
+	var readers []string
+	if err := owner.QueryRow(ctx, `SELECT array_agg(rolname) FROM pg_roles WHERE NOT rolsuper AND rolname <> 'op_owner' AND rolname !~ '^pg_'
+		AND has_table_privilege(oid, 'op.control_changes', 'SELECT')`).Scan(&readers); err != nil {
+		t.Fatal(err)
+	}
+	if len(readers) > 0 {
+		t.Errorf("%v can read the history of each responder", readers)
 	}
 }
 
