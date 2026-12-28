@@ -7,11 +7,11 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | Variable | Used by | Meaning | Default |
 |---|---|---|---|
 | `SAUTI_ENV` | all | `dev`, `test` or `production`; production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | `dev` |
-| `SAUTI_CONFIG_DIR` | intake-gw, outbox-relay, dispatch-worker | path to `config/` | `config` |
-| `SAUTI_DEVKEYS_DIR` | intake-gw, outbox-relay, dispatch-worker | development key directory (`sautictl dev-keygen`) | `.devkeys` |
-| `SAUTI_OP_DSN` | intake-gw (`op_intake`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`) | operational store DSN, least-privileged role | — (required) |
+| `SAUTI_CONFIG_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api, ems-link | path to `config/` | `config` |
+| `SAUTI_DEVKEYS_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api | development key directory (`sautictl dev-keygen`) | `.devkeys` |
+| `SAUTI_OP_DSN` | intake-gw (`op_intake`), ivr-controller (`op_ivr`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`), console-api (`op_console`) | operational store DSN, least-privileged role | — (required) |
 | `SAUTI_DSN` | sautictl | the DSN of any command when `--dsn` is not given. Keep the password in the file that `PGPASSFILE` names ([cli-sautictl.md](cli-sautictl.md)) | — |
-| `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`) | audit store DSN | — (required) |
+| `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`); `sautictl verify-coverage` (`audit_reader`) when `--audit-dsn` is not given | audit store DSN | — (required) |
 | `SAUTI_HTTP_ADDR` | intake-gw / console-api | callback listener / console API and optional SPA. outbox-relay still reads it, with a warning, when `SAUTI_ADMIN_ADDR` is not set ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `:8080` / `127.0.0.1:8081` |
 | `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker / outbox-relay / console-api | health and metrics listener; each default is a different port, so that the processes can share a host | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` / `127.0.0.1:9103` / `127.0.0.1:9104` |
 | `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI. Plain `http` only on loopback; another host needs `https` | `http://127.0.0.1:8088` |
@@ -81,3 +81,4 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_ASR_ENGINE` | asr-sidecar | `whisper` or `stub` (stub is DEV/TEST wiring only) | `whisper` |
 | `SAUTI_ASR_TIMEOUT` | asr-sidecar | per-request timeout; independent of the 3 s ARI operation budget. Warm-up uses at least the default 8 s budget when this value is shorter | `8s` |
 | `SAUTI_PAYMENT_RAILS` | payments | optional path to `config/payment_rails.yaml`; lab defaults apply when unset. Production still refuses without OpenBao and live credentials. Collection runtime stays off; callers are never charged ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md), [post-merge record](post-merge-pr31-pr32.md)) | — |
+| `SAUTI_RETENTION_LOG` | retention-agent | file that the laboratory run adds its destruction log to | `sauti-retention-lab.log` in the temporary directory |

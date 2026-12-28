@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -230,5 +232,18 @@ func TestCoverageFailsWhenAStoreCannotBeRead(t *testing.T) {
 	down := errors.New("store down")
 	if _, err := VerifyCoverage(t.Context(), &fakeRecords{began: now.Add(-time.Hour), now: now, err: down}, newFakeLedger(), now, func(Gap) {}); !errors.Is(err, down) {
 		t.Errorf("err = %v, want %v", err, down)
+	}
+}
+
+// A reviewer looks up what an entry of the ledger means in the event catalogue.
+func TestTheCatalogueHasEveryTypeOfTheLedger(t *testing.T) {
+	page, err := os.ReadFile("../../docs/reference/events.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range eventTypes {
+		if !strings.Contains(string(page), "`"+name+"`") {
+			t.Errorf("docs/reference/events.md does not say what `%s` means", name)
+		}
 	}
 }

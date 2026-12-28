@@ -12,7 +12,8 @@ import yaml
 
 from governance.tests.helpers import ROOT
 
-STALE = ("only a recorded event", "arrives with M2 Part B", "escalation voice call (M2)")
+STALE = ("only a recorded event", "arrives with M2 Part B", "escalation voice call (M2)",
+         "(M5", ", M5)", "before M5", "until M5")
 
 
 class StaleEscalationPhrasesTest(unittest.TestCase):
@@ -23,8 +24,8 @@ class StaleEscalationPhrasesTest(unittest.TestCase):
                 where = f"{path.relative_to(ROOT)}:{n}"
                 problems += [f"{where}: stale phrase {p!r}" for p in STALE if p in line]
                 low = line.lower()
-                if ("call the caller back" in low or "will call back" in low) and "M5" not in line:
-                    problems.append(f"{where}: a call-back to the caller without M5")
+                if ("call the caller back" in low or "will call back" in low) and "audited reveal" not in line:
+                    problems.append(f"{where}: a call-back to the caller without the audited reveal")
         self.assertEqual(problems, [])
 
 

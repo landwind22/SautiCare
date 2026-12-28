@@ -5,7 +5,7 @@
 | Owner | Coordinator on duty (clinical call-back) with the Medical Director |
 | Severity | SEV-1 (a person may be in danger with no location) |
 | Alert / trigger | `incident.escalated` with reason `abandoned_after_danger_yes` or `abandoned_red_before_dispatch` |
-| Last reviewed: | 2026-11-14 |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -24,17 +24,18 @@ No dispatch has started: no location was given, or (rarely) the request that wou
 3. `last_screen = 8` with `t2` empty means Tool 1 finished but T2 was not recorded: the ward and landmark are on the incident; dispatch from them.
 
 ## Mitigation
-**Deployment restriction until M5.** Calling back needs the caller's number, which only the console's audited reveal (M5) may show. No interim tool opens a sealed identifier, and none may be improvised: that would bypass the identifier access controls. Sauti therefore must not take live calls before M5. Production already refuses to start while clinical copy is PENDING and the key provider (P0) is absent. In development and test, record the escalation and the incident reference, then follow the steps below once M5 is in place.
+Calling back needs the caller's number, and only the console's audited reveal may show it. No other tool may open a sealed identifier: that would bypass the identifier access controls. Sauti takes no live calls yet. Production refuses to start while clinical copy is PENDING and the key provider (P0) is absent.
 
-1. Call back through the audited reveal (M5). Never copy a number into chat or a messaging app (rule 3.6).
-2. Get the location by voice and record it on the incident through the console (M5), so dispatch starts.
-3. If the caller is unreachable, record the attempts; the incident stays flagged.
+1. On the console, open the case and use the audited reveal, with the reason **Caller callback**. A coordinator or the DPO can do this, after a recent sign-in. Then ring them. Never copy a number into chat or a messaging app (rule 3.6).
+2. Get the location by voice. **The console cannot add a location to a case yet**, so this alone starts no dispatch. Ask the caller to dial again from the same phone. Within `resume_window` (10 minutes after their last answer), the report goes on where it stopped, and dispatch starts once they give the place. After that, a new call opens a new case.
+3. If the caller cannot dial again, find help by phone, as in steps 2 and 3 of [no eligible responders](no-eligible-responders.md#mitigation).
+4. If the caller is unreachable, the incident stays flagged. The console records each reveal, but not the attempts to call.
 
 ## Escalation
 Medical Director by voice if the caller is unreachable within 5 minutes.
 
 ## Verification
-The incident reaches `dispatching` (T2 set), or the attempts are recorded.
+The incident reaches `dispatching` (T2 set), or the reveal log shows that a coordinator opened the number to call back.
 
 ## References
 ADR-0018; `docs/reference/tool1-flow.md`; `internal/intake/sweeper.go`; Build Prompt §10.3; Engineering Guide §4.

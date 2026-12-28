@@ -4,7 +4,7 @@
 
 Behavioural configuration is versioned YAML in Git, loaded by `internal/config/load.go` with strict decoding: an unknown key is an error. Everything under `config/gated/` counts toward the **dispatch-parameter fingerprint** (`sha256:<hex>`), which is stamped as the logic/parameter version. While `study_window_active` is true, the amendment gate (`tools/amendgate`) freezes all of it. Deployment settings such as DSNs and addresses come from environment variables instead ([environment.md](environment.md)).
 
-| File | Key | Value (2026-11-12) | Source / decision |
+| File | Key | Value | Source / decision |
 |---|---|---|---|
 | `config/study.yaml` | `study_window_active` | `false` | Build Prompt rule 3.11 |
 | `config/gated/protocol.yaml` | `protocol_status` | `pending` | Protocol v2.0 and Tools 1–7 not yet received; blocks production |
@@ -23,6 +23,7 @@ Behavioural configuration is versioned YAML in Git, loaded by `internal/config/l
 | `config/gated/field.yaml` | field timers and plausibility bound | placeholder; `min_per_zone` 60s | ADR-0058; production refuses pending field copy |
 | `config/gated/tool2.yaml` | pending Tool 2 codes | `pending_tool2_*`, `status: placeholder` | ADR-0058; clinical Tool 2 wording is not invented |
 | `config/gated/sms.yaml` | `templates` (alert, alert_amended, stand_down, availability_expiring, helper_on_the_way, forwarded_to_facility, facility_forward; en, lg) | `PENDING-SMS` placeholders, `status: placeholder` | hard constraint 6, decision 1: each template carries only its own placeholders. Responder alerts carry the incident number, colour and category, plus ward and landmark in the amended templates. The caller's "forwarded" notice also names the facility and its public number; the availability reminder carries a time. Never a name, a clinical answer or the caller's number. Every message is one GSM-7 segment with the longest names in force (checked at start); production refuses placeholders |
+| `config/gated/responder.yaml` | `languages`, `decline_reasons` (a closed list for each role, the last one `other`), `menu` (the words of the responder's USSD menu) | `PENDING-RESPONDER`, `PENDING-FIELD`, `PENDING-TOOL2` and `PENDING-TRANSLATION` placeholders, `status: placeholder` | Decision 6, [ADR-0067](../adr/ADR-0067-one-code-and-one-number.md), [ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md): a reason is asked for only with `mode: amended`. The voice line says each reason with its key, in the order of this list. Blocks production |
 | `config/gated/dispatch.yaml` | `mode` | `protocol` | ring 1 only until the decisions 1, 2, 6 amendment |
 | | `ring_step_metres` / `ring_interval` | `500` / `60s` | Build Prompt §10.4, decision 2 |
 | | `max_radius_metres` | `2500` | decision 2 |
@@ -51,6 +52,7 @@ Behavioural configuration is versioned YAML in Git, loaded by `internal/config/l
 | | `outbox_batch_size` / `relay_poll_interval` | `100` / `1s` | tuning. Refused unless they are between `1` and `10000`, and above `0s` and at most `1m` |
 | `config/cost_rates.yaml` (ungated) | UGX unit rates (`ugx_per_usd`, telecom, payouts, hosting, training) | published/proposal Uganda rates (`4480` UGX/USD) | ADR-0048: observed-only HTA unit-cost evaluation (`sautictl report financing`); never charged to callers |
 | `config/payment_rails.yaml` (ungated) | Payment-rail fees, VAT, PIN/mandate/telco failure bands | placeholder pending contracts, URA ruling and IRA opinion | ADR-0059: lab/planning defaults; `collection_runtime: false`; callers never charged; 18% VAT base case; not dispatch revenue constants. Merge evidence: [post-merge record](post-merge-pr31-pr32.md) |
+| `config/ems.yaml` (ungated) | rules, times, stations and people of the ambulance demo | synthetic | Only the demo reads it, for its page `/ems.html` ([guide](../how-to/run-the-ems-ambulance-demo.md)). The demo does not start if the file is wrong. No Sauti service does, and it is not the link with 912 of [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) |
 
 `Bundle.ProductionReady()` refuses to start with `SAUTI_ENV=production` while `protocol_status` or the Tool 1 catalogue's `status` is not `approved`, or while any screen contains `XXX`, `PENDING-TOOL1` or `PENDING-TRANSLATION`. `wiring.BuildIntake` also refuses a placeholder gazetteer, a pending or `dev-`signed triage bundle and an empty `approved_sha256`, and `wiring.BuildDispatch` (dispatch-worker) refuses a placeholder gazetteer: its synthetic facilities' numbers reach nobody. `config.Load` fails on any file under `config/gated/` it does not use.
 

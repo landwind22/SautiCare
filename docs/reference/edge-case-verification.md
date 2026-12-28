@@ -4,6 +4,25 @@
 
 The reference architecture wants each of its 22 edge cases to have a documented rule, and a test or a drill, by go-live. This page records, for each case, the rule Sauti follows, the test or drill behind it, and where Sauti's rule differs from the reference on purpose. The same is done for the failure modes of the resilience and security sections that a test can exercise.
 
+The tables below are the state of 14 November 2026. What was built later is in the next section, and that section counts where the two differ.
+
+## What has changed since
+
+Last compared with the code on 2026-12-28.
+
+| Row | Now | Proof |
+|---|---|---|
+| 2 | The call-back through the audited reveal is built. The console cannot add the location to the case yet, so the caller must dial again. G-1 is still open, but such a call is on the console's board as an open case | `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream` |
+| 3 | A call merges only into a case whose patient still waits. Before, it could join a case whose patient had left, and nobody was sent ([ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)) | `internal/platform/pg/opstore/gaps_integration_test.go::TestACallNeverJoinsACaseAlreadyOnItsWayToCare` |
+| 8 | Consent is recorded, and an interview needs it. Research export needs consent or the ethics committee's waiver. The export runs in the laboratory only | `internal/consent/consent_test.go::TestConsentExportAndInterviewGates` |
+| 10 | Follow-up calls are recorded: three failed attempts, and a contact after 48 hours counts as late | `internal/followup/followup_test.go::TestScenario17ThreeFailedAttemptsAnd50hLateContact` |
+| 14 | The console shows the calls that wait and the responders who are free | `web/console/src/components/ObservabilityView.tsx` |
+| 15 | The responder reports that they arrived, left and are at the facility. A facility's status and rerouting are not built | `internal/platform/pg/opstore/field_integration_test.go::TestUSSDFieldStatusOrderAndCannotFind` |
+| 21, S5 | Requests have the 14-day clock, and breaches their register and timers. Finding G-2 is open | `internal/dsr/dsr_test.go::TestDSRClockAndTransitions`, `::TestBreachTimersAndProgression` |
+| R8 | The next leader finds the bridge calls that a stopped process left ([ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md)). A dispatch loop that hangs loses the lead ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `internal/platform/ivr/lost_calls_test.go::TestTheNextLeaderFindsTheBridgeCallsLeftBehind`; `internal/platform/lifecycle/stall_test.go::TestABlockedLoopLosesLeadership` |
+
+Some parts that the tables plan for M5 are not built yet: the coordinator's mark for a prank call (row 9), the hold after a new number or wallet (row 18), and the rows S3 and S4. What the tables plan for M6, M7 or P0 still waits.
+
 **Status values:**
 - **Verified:** an existing test proves the rule.
 - **Added:** this verification added the test that proves it (each one was first made to fail by breaking the behaviour it checks).
@@ -54,6 +73,8 @@ Rows marked Verified or Added may still leave a part to a later phase; the Statu
 ## Findings
 
 **G-1 · Medium · A call dropped before the ward is flagged, and nobody is rung, unless it was danger-yes or red.** If the caller answered no to the danger question, was not classified red, and hung up before choosing a ward, the sweeper writes only `incident.flagged` with `abandoned` (and `abandoned_before_category` when no category was given). No escalation is recorded, so the coordinator line does not ring, and no list shows the call. A yellow call (for example poisoning with no danger sign at screen 5) dropped at screen 6 is one such call. `internal/intake/sweeper_test.go::TestSweeperBeforeTheWardStillOnlyFlags` pins this behaviour. The rule follows Build Prompt §10.3, which names only the danger-yes call-back, and ADR-0029 rule 3, which escalates once a ward is known. The reference expects a coordinator call-back for every caller who disconnects before saying where they are. Not fixed here: which abandoned calls ring a coordinator is a protocol decision for the PI behind the amendment gate (with R-9), and escalating every pocket dial would flood the coordinator line. A call-back also needs the M5 audited reveal.
+
+**G-2 · Medium · A data request can go on without the identity check.** Row 21 says that nothing is released until the requester's identity is confirmed. The register has the step `verifying`, but the database (`op.advance_dsr_request`) and `internal/dsr/dsr.go` also accept the step from `received` to `in_progress`. So the check depends on the member of staff. Found on 2026-12-28 and not fixed here: whether some requests may skip the check is a decision for the Data Protection Officer. `internal/platform/pg/opstore/console_integration_test.go::TestConsoleM5SecurityAndWorkflows` takes this step and expects it to succeed.
 
 ## Resilience and disaster recovery
 
