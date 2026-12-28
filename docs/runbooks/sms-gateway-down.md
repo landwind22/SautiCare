@@ -50,7 +50,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
      | 100, 101, 102 | Processed, Sent, Queued | `sent` | none: the delivery report follows |
      | 401 | RiskHold | `failed` | Africa's Talking holds the message for risk review: contact their support. **Not** a credential problem |
      | 402 | InvalidSenderId | `failed` | `SAUTI_AT_SENDER_ID` is not approved for this account: correct it, or have it registered. Production does not start without one, so do not unset it |
-     | 403 | InvalidPhoneNumber | `failed` | the stored number is not a valid mobile number: the coordinators check the responder's registration or call the caller back through the console's audited reveal (a caller's number is seen only there) |
+     | 403 | InvalidPhoneNumber | `failed` | the stored number is not a valid mobile number: the coordinators check the responder's registration or call the caller back through the console's audited reveal (a caller's number is seen only there). The reveal shows the number that called last, not a call-back number that the caller gave on screen 8, and that may be the number that was refused |
      | 404 | UnsupportedNumberType | `failed` | the number's type cannot receive this SMS: contact support |
      | 405 | InsufficientBalance | `failed` | top up (Mitigation step 2) |
      | 406 | UserInBlacklist | `failed` | the recipient blocked the sender: coordinators reach them by phone |

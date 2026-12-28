@@ -17,7 +17,7 @@ from governance.tests.helpers import ROOT
 # The record of design changes begins here. What is older is in the ADRs only.
 FIRST_ADR = 60
 LAST_MIGRATION_BEFORE = {"analytic": 2, "audit": 3, "linkage": 2, "media": 2, "operational": 48}
-READS_ENV = re.compile(r'(?:Getenv|LookupEnv|env\.\w+)\("(SAUTI_[A-Z0-9_]+)"')
+READS_ENV = re.compile(r'(?:(?:Getenv|LookupEnv|env\.\w+)\("|process\.env\.)(SAUTI_[A-Z0-9_]+)')
 
 
 def tracked(*patterns):
@@ -52,7 +52,8 @@ class DocumentsFollowTheCodeTest(unittest.TestCase):
         self.names("docs/reference/configuration.md", set(tracked("config/*.yaml")))
 
     def test_the_reference_has_every_environment_variable(self):
-        code = "".join((ROOT / f).read_text() for f in tracked("cmd/*.go", "internal/*.go") if not f.endswith("_test.go"))
+        sources = tracked("cmd/*.go", "internal/*.go", "web/console/vite.config.ts")
+        code = "".join((ROOT / f).read_text() for f in sources if not f.endswith("_test.go"))
         self.names("docs/reference/environment.md", set(READS_ENV.findall(code)))
 
     def test_the_record_has_every_decision_and_migration(self):
