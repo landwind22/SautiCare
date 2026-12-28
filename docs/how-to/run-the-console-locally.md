@@ -27,6 +27,20 @@ go run ./cmd/console-api
 
 Open `http://127.0.0.1:7861`. Choose a staff role on the local development sign-in panel. The Reliability tab reads `GET /api/v1/ops/snapshot`. `readonly_observer` sees dispatch freshness there and does not see study reports or security counters.
 
+### See the form for cases that 912 phones in
+
+The form is off ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). Do not switch it on in `config/gated/flags.yaml`: that file is under the amendment gate. Use a copy of the configuration.
+
+```bash
+cp -r config /tmp/sauti-config
+sed -i 's/^ems_phoned_cases: false/ems_phoned_cases: true/' /tmp/sauti-config/gated/flags.yaml
+export SAUTI_CONFIG_DIR=/tmp/sauti-config
+# SAUTI_OP_INTAKE_DSN must be set too: the same database, role op_intake.
+go run ./cmd/console-api
+```
+
+Sign in as a coordinator and open the section **912**.
+
 ## 3. Vite against a non-default API port
 
 ```bash

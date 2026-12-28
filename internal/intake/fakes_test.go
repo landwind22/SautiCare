@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -151,6 +152,12 @@ func (m *memIncidents) Projection(_ context.Context, id uuid.UUID) (incident.Pro
 	return incident.Fold(m.events[id])
 }
 
+func (m *memIncidents) OpenedAs(_ context.Context, id uuid.UUID, idemKeys []string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(idemKeys, func(k string) bool { return m.keys[id.String()+"|"+k].Seq == 1 }), nil
+}
+
 // FindResumable uses the fake clock: activity within window of m.now.
 func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, window time.Duration) (uuid.UUID, bool, error) {
 	m.mu.Lock()
@@ -163,7 +170,7 @@ func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, windo
 			match = match || string(mac.Sum) == k
 		}
 		p, _ := incident.Fold(m.events[id])
-		if !match || p.State.Terminal() || (p.LastScreen >= 8 && p.T[2] != nil) || m.now.Sub(m.activity[id]) > window {
+		if !match || p.Channel == string(incident.ChannelConsole) || p.State.Terminal() || (p.LastScreen >= 8 && p.T[2] != nil) || m.now.Sub(m.activity[id]) > window {
 			continue
 		}
 		if !found || m.activity[id].After(m.activity[best]) {
@@ -171,6 +178,24 @@ func (m *memIncidents) FindResumable(_ context.Context, macs []crypto.MAC, windo
 		}
 	}
 	return best, found, nil
+}
+
+func (m *memIncidents) ClassifiedRed(_ context.Context, id uuid.UUID) (bool, error) {
+	return slices.ContainsFunc(m.allEvents(), func(e incident.Event) bool {
+		return e.IncidentID == id && e.Type == incident.EvClassified && strings.Contains(string(e.Payload), `"red"`)
+	}), nil
+}
+
+func (m *memIncidents) ToldOfRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	caseOf := func(id uuid.UUID) uuid.UUID {
+		if p, err := m.Projection(ctx, id); err == nil && p.MergedInto != nil {
+			return *p.MergedInto
+		}
+		return id
+	}
+	return slices.ContainsFunc(m.allEvents(), func(e incident.Event) bool {
+		return e.Type == incident.EvEscalated && strings.Contains(string(e.Payload), `"`+incident.ReasonRedReport+`"`) && caseOf(e.IncidentID) == caseOf(id)
+	}), nil
 }
 
 func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error) {
@@ -185,7 +210,15 @@ func (m *memIncidents) SessionCount(_ context.Context, id uuid.UUID) (int, error
 	return n, nil
 }
 
-func (m *memIncidents) IVRCallIncident(_ context.Context, callID string) (uuid.UUID, bool, error) {
+func (m *memIncidents) IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, bool, error) {
+	id, ok, err := m.IVRCallReport(ctx, callID)
+	if p, err := m.Projection(ctx, id); ok && err == nil && p.MergedInto != nil {
+		id = *p.MergedInto
+	}
+	return id, ok, err
+}
+
+func (m *memIncidents) IVRCallReport(_ context.Context, callID string) (uuid.UUID, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, ok := m.sessions[string(incident.ChannelIVR)+"|"+callID]

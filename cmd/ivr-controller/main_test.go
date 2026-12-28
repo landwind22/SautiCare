@@ -163,6 +163,21 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 	return zero
 }
 
+// ADR-0073: how many calls Sauti may have open on the trunk. Unset, no limit; a
+// value that means no line, or none that a trunk has, stops the program.
+func TestOutgoingSetting(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "1": 1, "20": 20, "500": 500} {
+		if got, err := outgoingSetting(v); err != nil || got != want {
+			t.Errorf("%q: %d %v, want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"0", "-1", "501", "ten", "5.5", " 5"} {
+		if _, err := outgoingSetting(v); err == nil {
+			t.Errorf("%q accepted", v)
+		}
+	}
+}
+
 // CodeRabbit PR #11 (4560453641): the no-input time of answered forwarding
 // and coordinator calls is configurable within bounds; unset, the default.
 func TestNoInputSetting(t *testing.T) {

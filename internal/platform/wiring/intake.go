@@ -145,6 +145,7 @@ func BuildIntake(ctx context.Context, o IntakeOptions) (Intake, error) {
 		MinSimilarity: cfg.Intake.FuzzyMatchMinSimilarity, Dispatcher: o.Store, Suspension: o.Store,
 		Dedup:                        intake.DedupRule{Window: cfg.Intake.DedupWindow.Duration, MaxZoneDistance: cfg.Intake.DedupMaxZoneDistance},
 		OutOfAreaEscalateAfterDanger: cfg.Flags.OutOfAreaEscalateAfterDanger,
+		RedToCoordinator:             cfg.Flags.RedToCoordinator,
 	})
 	if err != nil {
 		return Intake{}, err

@@ -339,6 +339,16 @@ groups:
           summary: No ivr-controller can place calls; coordinators, responders and health centres are not being rung.
           runbook: docs/runbooks/voice-alerts-failing.md
 
+      # Only with SAUTI_OUTBOUND_LINES set. The SMS of each alert has gone out.
+      - alert: SautiOutboundLinesFull
+        expr: max(sauti_ivr_outbound_lines_full) >= 1
+        for: 2m
+        labels:
+          severity: warn
+        annotations:
+          summary: Alert calls to responders, or calls to the 912 desk, wait for a free line, because the lines that Sauti may use are all busy.
+          runbook: docs/runbooks/voice-alerts-failing.md
+
       - alert: SautiVoiceHandoverHigh
         expr: |
           sum(increase(sauti_ivr_handed_over_total[10m])) >= 3

@@ -95,6 +95,7 @@ SELECT e.incident_id,
                                     WHERE n.incident_id = e.incident_id AND n.type = 'incident.flagged'
                                       AND n.payload ->> 'flag' = 'ems_ambulance_not_needed'), 0)
        ))::timestamptz AS ambulance_asked_at,
+       (min(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_phoned_in'))::timestamptz AS phoned_in_at,
        coalesce(max(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called') <= now() - sqlc.arg(desk_overdue)::interval
                 AND NOT bool_or(e.payload ->> 'flag' IN ('ems_desk_seen', 'ems_desk_unanswered')), false)::boolean AS desk_calls_stopped
 FROM op.incident_events e
@@ -229,6 +230,9 @@ SELECT op.split_incident_checked(
 SELECT op.close_incident_console(
     sqlc.arg(incident_id)::uuid, sqlc.arg(reason)::text, sqlc.arg(staff_id)::uuid
 )::text AS state;
+
+-- name: ConsoleRecordPhonedIn :exec
+SELECT op.record_phoned_in(sqlc.arg(incident_id)::uuid, sqlc.arg(staff_id)::uuid);
 
 -- name: ConsoleRevealCallerPhone :one
 SELECT r.session_id::uuid AS session_id, r.phone_ct::bytea AS phone_ct,

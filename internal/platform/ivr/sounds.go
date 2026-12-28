@@ -126,5 +126,7 @@ func spokenPlace(lang string, g location.File, f dispatch.MessageFacts) []string
 // between tries, and the closing message after the last. The language may
 // not be known yet, so each is one recording in both languages.
 func Fallback() []string {
-	return []string{"sauti/fallback", "sauti/fallback-hold", "sauti/fallback-closing"}
+	return []string{"sauti/fallback", "sauti/fallback-hold", fallbackClosing}
 }
+
+const fallbackClosing = "sauti/fallback-closing"

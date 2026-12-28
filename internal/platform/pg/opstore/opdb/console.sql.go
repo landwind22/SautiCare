@@ -289,6 +289,7 @@ SELECT e.incident_id,
                                     WHERE n.incident_id = e.incident_id AND n.type = 'incident.flagged'
                                       AND n.payload ->> 'flag' = 'ems_ambulance_not_needed'), 0)
        ))::timestamptz AS ambulance_asked_at,
+       (min(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_phoned_in'))::timestamptz AS phoned_in_at,
        coalesce(max(e.recorded_at) FILTER (WHERE e.payload ->> 'flag' = 'ems_desk_called') <= now() - $1::interval
                 AND NOT bool_or(e.payload ->> 'flag' IN ('ems_desk_seen', 'ems_desk_unanswered')), false)::boolean AS desk_calls_stopped
 FROM op.incident_events e
@@ -309,6 +310,7 @@ type ConsoleEMSRecordsRow struct {
 	DeskConfirmedAt  pgtype.Timestamptz
 	DeskUnansweredAt pgtype.Timestamptz
 	AmbulanceAskedAt pgtype.Timestamptz
+	PhonedInAt       pgtype.Timestamptz
 	DeskCallsStopped bool
 }
 
@@ -332,6 +334,7 @@ func (q *Queries) ConsoleEMSRecords(ctx context.Context, arg ConsoleEMSRecordsPa
 			&i.DeskConfirmedAt,
 			&i.DeskUnansweredAt,
 			&i.AmbulanceAskedAt,
+			&i.PhonedInAt,
 			&i.DeskCallsStopped,
 		); err != nil {
 			return nil, err
@@ -1534,6 +1537,20 @@ func (q *Queries) ConsoleRecordFollowUpAttempt(ctx context.Context, arg ConsoleR
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const consoleRecordPhonedIn = `-- name: ConsoleRecordPhonedIn :exec
+SELECT op.record_phoned_in($1::uuid, $2::uuid)
+`
+
+type ConsoleRecordPhonedInParams struct {
+	IncidentID pgtype.UUID
+	StaffID    pgtype.UUID
+}
+
+func (q *Queries) ConsoleRecordPhonedIn(ctx context.Context, arg ConsoleRecordPhonedInParams) error {
+	_, err := q.db.Exec(ctx, consoleRecordPhonedIn, arg.IncidentID, arg.StaffID)
+	return err
 }
 
 const consoleRevealCallerPhone = `-- name: ConsoleRevealCallerPhone :one

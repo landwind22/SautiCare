@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"uuid"
 
 	"sautihealth.com/sauti/internal/incident"
@@ -22,6 +23,10 @@ type IVRCall struct {
 type IVRTurn struct {
 	Call   IVRCall
 	Prompt Prompt
+	// PutThrough: the report is red and complete, and the caller goes to a
+	// coordinator at once. Prompt is then what they hear if nobody answers
+	// (red_to_coordinator; ADR-0073).
+	PutThrough bool
 }
 
 func ivrSession(c IVRCall) session { return session{idem: "ivr:" + c.CallID, hasPhone: c.HasPhone} }
@@ -39,7 +44,7 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 	call.IncidentID = opened.IncidentID
 	// A resumed incident may lack what an earlier, failed request on either
 	// channel was to record (its classification, T2): record it first.
-	p, err := s.catchUp(ctx, call.IncidentID, "")
+	p, err := s.catchUp(ctx, call.IncidentID, session{})
 	if err != nil {
 		return IVRTurn{}, err
 	}
@@ -51,16 +56,21 @@ func (s *Service) StartIVR(ctx context.Context, callID string, phone pii.Phone) 
 	return s.play(ctx, call, pr)
 }
 
-// play is the turn that shows pr. A call that shares its report is not asked
-// where to call back: the report keeps the number it came from, which is the
-// number this call shows.
+// play is the turn that shows pr. Two calls are not asked where to call back,
+// and the report keeps the number that the call shows: one that shares its
+// report, and a red one, which goes to a coordinator instead (PutThrough). A red
+// caller whose number is withheld is asked: nobody could call them back.
 func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, error) {
+	red := s.redWithPlace(ctx, call.IncidentID)
 	if pr.Kind == KindCallback {
-		shared, err := s.shared(ctx, call.IncidentID)
-		if err != nil {
-			return IVRTurn{}, err
+		skip := red && call.HasPhone
+		var err error
+		if !skip {
+			if skip, err = s.shared(ctx, call.IncidentID); err != nil {
+				return IVRTurn{}, err
+			}
 		}
-		if shared {
+		if skip {
 			sess := ivrSession(call)
 			if pr, err = s.answer(ctx, call.IncidentID, &sess, KindCallback, "1", true); err != nil {
 				return IVRTurn{}, err
@@ -68,7 +78,53 @@ func (s *Service) play(ctx context.Context, call IVRCall, pr Prompt) (IVRTurn, e
 		}
 	}
 	call.Shown = pr.Kind
-	return IVRTurn{Call: call, Prompt: pr}, nil
+	return IVRTurn{Call: call, Prompt: pr, PutThrough: red && pr.End}, nil
+}
+
+// redWithPlace reports whether the report was classified red itself and its place
+// is known, with red_to_coordinator on. One that somebody else's report made red
+// is not (tellOfRed). Off, it asks the store nothing. If the store does not say,
+// the call goes on as with the flag off: the caller hears the prompt that is
+// ready, and has half of their time left for it. The next step asks again, and the
+// ring to the coordinator does not depend on the answer.
+func (s *Service) redWithPlace(ctx context.Context, id uuid.UUID) bool {
+	if !s.d.RedToCoordinator {
+		return false
+	}
+	half, cancel := halfOf(ctx)
+	defer cancel()
+	p, err := s.d.Reader.Projection(half, id)
+	if err != nil || p.Severity != incident.SevRed || p.Landmark == "" {
+		return false
+	}
+	own, err := s.d.Reader.ClassifiedRed(half, id)
+	return err == nil && own
+}
+
+// ErrNothingToSay reports a call that has no closing message.
+var ErrNothingToSay = errors.New("intake: the call has no finished report")
+
+// Unanswered is the closing message of a call that was put through and that no
+// coordinator answered: that help is coming, the reference and the first-aid
+// line, as if the call had never been put through. It is that of the caller's own
+// report: the case that it has joined may still wait for answers of its own.
+func (s *Service) Unanswered(ctx context.Context, callID string) (Prompt, error) {
+	id, ok, err := s.d.Reader.IVRCallReport(ctx, callID)
+	if err != nil {
+		return Prompt{}, err
+	}
+	if !ok {
+		return Prompt{}, ErrNothingToSay
+	}
+	p, err := s.d.Reader.Projection(ctx, id)
+	if err != nil {
+		return Prompt{}, err
+	}
+	pr, err := s.next(ctx, p, true)
+	if err == nil && !pr.End {
+		err = ErrNothingToSay
+	}
+	return pr, err
 }
 
 // HandOverKey is the idempotency key of a voice call's hand-over

@@ -104,6 +104,8 @@ type ServerConfig struct {
 	// cannot tell. DeskCallsOn is the gated flag ems_desk_notify.
 	EMS         EMSSource
 	DeskCallsOn bool
+	// Cases is set with the gated flag ems_phoned_cases only.
+	Cases CaseDesk
 }
 
 // NewHandler constructs the full Console API + BFF + optional static SPA handler.

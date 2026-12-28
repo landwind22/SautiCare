@@ -56,6 +56,8 @@ func ivrParts(t *testing.T, r *intakeRig, wrap ...func(ivr.Intake) ivr.Intake) (
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Flags.RedToCoordinator = cfg.Flags.RedToCoordinator || r.flags.RedToCoordinator
+	cfg.Flags.SilentToCoordinator = cfg.Flags.SilentToCoordinator || r.flags.SilentToCoordinator
 	keys := r.keys
 	pool, err := pg.Connect(ctx, r.c.DSN(pg.StoreOperational, "op_ivr"), "e2e-ivr", 4)
 	if err != nil {
@@ -96,8 +98,11 @@ func ivrParts(t *testing.T, r *intakeRig, wrap ...func(ivr.Intake) ivr.Intake) (
 		in = w(in)
 	}
 	store, log := opstore.New(pool), slog.New(logging.NewHandler(r.logs, slog.LevelDebug))
-	opt := ivr.Options{NoInput: time.Minute, MaxReprompts: 1,
+	opt := ivr.Options{NoInput: time.Minute, MaxReprompts: 1, SilentToCoordinator: cfg.Flags.SilentToCoordinator,
 		Offers: ivr.Offers(store, crypto.Identifiers{Env: crypto.NewEnvelope(keys, rand.Reader)}, cfg.Intake.ResumeWindow.Duration, &r.beside, nil, log)}
+	if opt.SilentToCoordinator {
+		opt.NoInput = 200 * time.Millisecond
+	}
 	return func() *ivr.Controller { return ivr.New(client, in, log, opt) }, client, fake
 }
 

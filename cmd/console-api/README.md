@@ -1,6 +1,6 @@
 # cmd/console-api
 
-The coordinators' API process: Connect RPC v2 with server streaming for the live board, OIDC/DPoP BFF middleware, audited caller-phone reveal, M5 follow-up/DSR/breach workflows, DHIS2 CSV export, and `GET /api/v1/ops/snapshot` for the Reliability tab. It serves the contracts in `api/proto/sauti/v1` and runs as the operational role `op_console` (spec §4.2). Sessions use the dedicated `op_session` role. `readonly_observer` cannot read study reports and does not receive snapshot security counters.
+The coordinators' API process: Connect RPC v2 with server streaming for the live board, OIDC/DPoP BFF middleware, audited caller-phone reveal, M5 follow-up/DSR/breach workflows, DHIS2 CSV export, and `GET /api/v1/ops/snapshot` for the Reliability tab. It serves the contracts in `api/proto/sauti/v1` and runs as the operational role `op_console` (spec §4.2). Sessions use the dedicated `op_session` role. While `ems_phoned_cases` is on, a third login, `op_intake`, records the cases that 912 phones in ([ADR-0073](../../docs/adr/ADR-0073-people-and-telephones-before-messages.md)). `readonly_observer` cannot read study reports and does not receive snapshot security counters.
 
 - **Milestone:** M5 Console (`docs/superpowers/plans/2026-11-12-phased-roadmap.md`, phase 6; spec §11, M5).
 - **Owner:** the repository owner (`*` in `.github/CODEOWNERS`).
@@ -23,6 +23,7 @@ export SAUTI_CONSOLE_DEV_AUTH=true
 # plus SAUTI_OP_DSN (op_console), SAUTI_OP_SESSION_DSN (op_session),
 # optional SAUTI_OP_READONLY_DSN, SAUTI_CONFIG_DIR, SAUTI_DEVKEYS_DIR
 # optional SAUTI_EMS_ANSWERS_URL=http://127.0.0.1:7872/answers, beside `ems-link serve`
+# SAUTI_OP_INTAKE_DSN (op_intake) if ems_phoned_cases is on in SAUTI_CONFIG_DIR
 go run ./cmd/console-api
 ```
 

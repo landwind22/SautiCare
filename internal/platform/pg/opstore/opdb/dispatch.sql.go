@@ -503,6 +503,27 @@ func (q *Queries) ControlLog(ctx context.Context, maxRows int32) ([]ControlLogRo
 	return items, nil
 }
 
+const coordinatorCallWaits = `-- name: CoordinatorCallWaits :one
+SELECT coalesce(extract(epoch FROM clock_timestamp() - min(d.since)), 0)::float8 AS seconds
+FROM (SELECT greatest(min(e.recorded_at), max(c.last_call_at) + $1::interval) AS since
+        FROM op.incident_events e
+        JOIN op.incidents i ON i.id = e.incident_id
+        LEFT JOIN op.coordinator_calls c ON c.incident_id = e.incident_id
+       WHERE e.type = 'incident.escalated' AND i.state NOT IN ('closed', 'merged') AND e.seq > coalesce(c.acked_seq, 0)
+       GROUP BY e.incident_id) d
+WHERE d.since < clock_timestamp()
+`
+
+// How long the coordinator call that is due longest has been due, on the
+// database's clock (0 when none is; ADR-0073). Due is as in
+// op.claim_coordinator_calls: never rung, or last rung longer than retry ago.
+func (q *Queries) CoordinatorCallWaits(ctx context.Context, retry pgtype.Interval) (float64, error) {
+	row := q.db.QueryRow(ctx, coordinatorCallWaits, retry)
+	var seconds float64
+	err := row.Scan(&seconds)
+	return seconds, err
+}
+
 const databaseNow = `-- name: DatabaseNow :one
 SELECT clock_timestamp()::timestamptz AS now
 `

@@ -133,6 +133,20 @@ func (q *Queries) ClaimOutbox(ctx context.Context, arg ClaimOutboxParams) ([]Cla
 	return items, nil
 }
 
+const classifiedRed = `-- name: ClassifiedRed :one
+SELECT EXISTS (SELECT FROM op.incident_events c
+                WHERE c.incident_id = $1::uuid AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red')
+`
+
+// Whether the report was classified red itself (ADR-0073). A report that joins a
+// case may raise the severity of the case, and leaves no classification there.
+func (q *Queries) ClassifiedRed(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, classifiedRed, incidentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const clockWindow = `-- name: ClockWindow :one
 SELECT floor(extract(epoch FROM clock_timestamp()) / $1::int)::bigint AS bucket
 `
@@ -353,29 +367,34 @@ func (q *Queries) GetIncident(ctx context.Context, id pgtype.UUID) (GetIncidentR
 }
 
 const iVRCallIncident = `-- name: IVRCallIncident :many
-SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id FROM op.sessions s
+SELECT coalesce(i.merged_into, i.id)::uuid AS incident_id, i.id AS report_id FROM op.sessions s
 JOIN op.incidents i ON i.id = s.incident_id
 WHERE s.channel = 'ivr' AND s.provider_session_id = $1::text
 LIMIT 1
 `
 
+type IVRCallIncidentRow struct {
+	IncidentID pgtype.UUID
+	ReportID   pgtype.UUID
+}
+
 // The incident of a voice call, from its call ID (the IVR session's provider
 // ID): ivr-controller escalates a call it adopted after a restart (op_ivr).
 // A call merged into another incident resolves to its survivor, the
-// incident that takes escalations.
-func (q *Queries) IVRCallIncident(ctx context.Context, callID string) ([]pgtype.UUID, error) {
+// incident that takes escalations. report_id is the caller's own.
+func (q *Queries) IVRCallIncident(ctx context.Context, callID string) ([]IVRCallIncidentRow, error) {
 	rows, err := q.db.Query(ctx, iVRCallIncident, callID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []pgtype.UUID
+	var items []IVRCallIncidentRow
 	for rows.Next() {
-		var incident_id pgtype.UUID
-		if err := rows.Scan(&incident_id); err != nil {
+		var i IVRCallIncidentRow
+		if err := rows.Scan(&i.IncidentID, &i.ReportID); err != nil {
 			return nil, err
 		}
-		items = append(items, incident_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -921,7 +940,7 @@ const mostReportsFromOneNumber = `-- name: MostReportsFromOneNumber :one
 SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
     SELECT count(DISTINCT s.incident_id) AS reports FROM op.sessions s
       JOIN op.incidents i ON i.id = s.incident_id
-     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL
+     WHERE s.started_at >= now() - $1::interval AND s.phone_mac IS NOT NULL AND s.channel <> 'console'
        AND i.created_at >= now() - $1::interval
      GROUP BY s.phone_mac) n
 `
@@ -930,7 +949,8 @@ SELECT coalesce(max(n.reports), 0)::int AS reports FROM (
 // count only: intake-gw exports it, so that a person hears of a number that
 // keeps reporting. It is never blocked (nobody is turned away). now(), not
 // clock_timestamp(): only a stable time can use the index. A report opened
-// earlier and taken up again does not count.
+// earlier and taken up again does not count, nor does a case that a coordinator
+// entered: nobody rang Sauti from that number.
 func (q *Queries) MostReportsFromOneNumber(ctx context.Context, within pgtype.Interval) (int32, error) {
 	row := q.db.QueryRow(ctx, mostReportsFromOneNumber, within)
 	var reports int32
@@ -997,9 +1017,9 @@ func (q *Queries) OpenIncident(ctx context.Context, arg OpenIncidentParams) (Ope
 const openReportsForCaller = `-- name: OpenReportsForCaller :many
 SELECT i.id, (i.state = 'dispatching')::boolean AS unaccepted,
        (i.last_screen >= 8 OR NOT mine.own)::boolean AS finished
-FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL) AS own, max(x.started_at) AS last
+FROM (SELECT coalesce(m.merged_into, m.id) AS id, bool_or(m.merged_into IS NULL AND x.channel <> 'console') AS own, max(x.started_at) AS last
         FROM op.sessions x JOIN op.incidents m ON m.id = x.incident_id
-       WHERE x.phone_mac = ANY ($1::bytea[])
+       WHERE x.phone_mac = ANY ($1::bytea[]) AND (m.merged_into IS NULL OR x.channel <> 'console')
        GROUP BY 1) mine
 JOIN op.incidents i ON i.id = mine.id
 WHERE i.state NOT IN ('closed', 'merged')
@@ -1021,7 +1041,9 @@ type OpenReportsForCallerRow struct {
 // (ReportWaits), so whoever asks looks at each: one never stands for the others.
 // Dispatch begins before the last question, so a report can wait for a helper and
 // still be unfinished. It is finished for this caller too if theirs was merged
-// into it: they cannot go on with it (FindResumable), whatever its own caller does.
+// into it, or if 912 phoned it in with their number: they cannot go on with it
+// (FindResumable), whatever its own caller does. A case that 912 phoned in and
+// that was merged gives its number no report here (op.bridge_targets_for_caller).
 func (q *Queries) OpenReportsForCaller(ctx context.Context, macs [][]byte) ([]OpenReportsForCallerRow, error) {
 	rows, err := q.db.Query(ctx, openReportsForCaller, macs)
 	if err != nil {
@@ -1040,6 +1062,25 @@ func (q *Queries) OpenReportsForCaller(ctx context.Context, macs [][]byte) ([]Op
 		return nil, err
 	}
 	return items, nil
+}
+
+const openedAs = `-- name: OpenedAs :one
+SELECT EXISTS (SELECT 1 FROM op.incident_events e
+                WHERE e.incident_id = $1::uuid AND e.seq = 1
+                  AND e.idem_key = ANY ($2::text[]))
+`
+
+type OpenedAsParams struct {
+	IncidentID pgtype.UUID
+	IdemKeys   []string
+}
+
+// Whether the case was opened under one of these idempotency keys (ADR-0073).
+func (q *Queries) OpenedAs(ctx context.Context, arg OpenedAsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, openedAs, arg.IncidentID, arg.IdemKeys)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const registerResponder = `-- name: RegisterResponder :exec
@@ -1397,6 +1438,23 @@ func (q *Queries) StoreIdentifier(ctx context.Context, arg StoreIdentifierParams
 	return id, err
 }
 
+const toldOfRed = `-- name: ToldOfRed :one
+SELECT EXISTS (SELECT FROM op.incidents m JOIN op.incidents i ON i.id = coalesce(m.merged_into, m.id)
+                 JOIN op.incident_events e
+                   ON e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                WHERE m.id = $1::uuid AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+`
+
+// Whether the coordinator line has rung as red_report (ADR-0073) about the case of
+// this report: about the case itself, or about a report that has joined it. A
+// merge takes an acknowledged ring no further, so it stays with its report.
+func (q *Queries) ToldOfRed(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, toldOfRed, incidentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const unacknowledgedEscalation = `-- name: UnacknowledgedEscalation :many
 SELECT d.reason::text AS reason, d.role::text AS role FROM (
     SELECT DISTINCT ON (e.payload ->> 'reason', coalesce(e.payload ->> 'role', ''))
@@ -1438,7 +1496,7 @@ func (q *Queries) UnacknowledgedEscalation(ctx context.Context, id pgtype.UUID) 
 
 const unfinishedReports = `-- name: UnfinishedReports :many
 SELECT DISTINCT i.id FROM op.sessions s JOIN op.incidents i ON i.id = s.incident_id
-WHERE s.phone_mac = ANY ($1::bytea[])
+WHERE s.phone_mac = ANY ($1::bytea[]) AND s.channel <> 'console'
   AND i.state NOT IN ('closed', 'merged') AND (i.last_screen < 8 OR i.t2 IS NULL)
   AND i.updated_at >= clock_timestamp() - $2::int * interval '1 second'
 `
@@ -1451,9 +1509,56 @@ type UnfinishedReportsParams struct {
 // The unfinished reports of these numbers with something new in the window, from
 // the caller or from Sauti. Every caller waits for this query, and most have no
 // such report. So it leaves out op.incident_events (LastHeard): PostgreSQL plans
-// each month of it, and that takes longer every month.
+// each month of it, and that takes longer every month. A case that 912 phoned in
+// is not the caller's to go on with, even if 912 gave their number (ADR-0073).
 func (q *Queries) UnfinishedReports(ctx context.Context, arg UnfinishedReportsParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, unfinishedReports, arg.Macs, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const untoldRed = `-- name: UntoldRed :many
+SELECT i.id FROM op.incidents i
+WHERE i.state NOT IN ('closed', 'merged')
+  AND NOT EXISTS (SELECT FROM op.incident_events e
+                   WHERE e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                     AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+  AND EXISTS (SELECT FROM op.incidents r
+               WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                 AND r.landmark IS NOT NULL AND r.created_at >= clock_timestamp() - interval '1 day'
+                 AND (r.channel <> 'console'
+                      OR r.last_screen < 8
+                         AND NOT EXISTS (SELECT FROM op.incident_events h
+                                          WHERE h.incident_id = r.id AND h.actor_kind = 'caller'
+                                            AND h.recorded_at >= clock_timestamp() - $1::int * interval '1 second'))
+                 AND EXISTS (SELECT FROM op.incident_events c
+                              WHERE c.incident_id = r.id AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red'))
+ORDER BY i.created_at
+LIMIT 500
+`
+
+// Open cases with a red report of the last day whose place is known, and about
+// which the coordinator line has never been rung as red_report (ToldOfRed). The
+// report may be one that has joined the case. What counts is how each report was
+// classified itself: joining raises the severity of the case. One that a
+// coordinator entered counts only if it was left unfinished: no answer came from
+// the form for a while. What Sauti records about the case is no such answer.
+func (q *Queries) UntoldRed(ctx context.Context, idleSeconds int32) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, untoldRed, idleSeconds)
 	if err != nil {
 		return nil, err
 	}

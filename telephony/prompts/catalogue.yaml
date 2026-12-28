@@ -88,6 +88,7 @@ sounds:
     - sauti/en/escalation-reason-dispatch_not_started
     - sauti/en/escalation-reason-dispatch_stalled
     - sauti/en/escalation-reason-dispatch_suspended
+    - sauti/en/escalation-reason-ems_desk_unconfirmed
     - sauti/en/escalation-reason-forwarded_to_facility
     - sauti/en/escalation-reason-merged_call_escalated
     - sauti/en/escalation-reason-no_eligible_responder
@@ -96,6 +97,8 @@ sounds:
     - sauti/en/escalation-reason-other
     - sauti/en/escalation-reason-out_of_area_after_danger
     - sauti/en/escalation-reason-red_no_acceptance
+    - sauti/en/escalation-reason-red_report
+    - sauti/en/escalation-reason-silent_caller
     - sauti/en/escalation-reason-triage_rule_error
     - sauti/en/escalation-reason-voice_handed_over
     - sauti/en/first_aid-acute_medical
@@ -229,6 +232,7 @@ sounds:
     - sauti/lg/escalation-reason-dispatch_not_started
     - sauti/lg/escalation-reason-dispatch_stalled
     - sauti/lg/escalation-reason-dispatch_suspended
+    - sauti/lg/escalation-reason-ems_desk_unconfirmed
     - sauti/lg/escalation-reason-forwarded_to_facility
     - sauti/lg/escalation-reason-merged_call_escalated
     - sauti/lg/escalation-reason-no_eligible_responder
@@ -237,6 +241,8 @@ sounds:
     - sauti/lg/escalation-reason-other
     - sauti/lg/escalation-reason-out_of_area_after_danger
     - sauti/lg/escalation-reason-red_no_acceptance
+    - sauti/lg/escalation-reason-red_report
+    - sauti/lg/escalation-reason-silent_caller
     - sauti/lg/escalation-reason-triage_rule_error
     - sauti/lg/escalation-reason-voice_handed_over
     - sauti/lg/first_aid-acute_medical

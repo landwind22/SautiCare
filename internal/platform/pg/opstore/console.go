@@ -114,7 +114,7 @@ type ConsoleIncident struct {
 type ConsoleEMS struct {
 	DeskCalls                                         int
 	DeskLastCallAt, DeskConfirmedAt, DeskUnansweredAt *time.Time
-	AmbulanceAskedAt                                  *time.Time
+	AmbulanceAskedAt, PhonedInAt                      *time.Time
 	DeskCallsStopped                                  bool // nothing followed the last call, and the next is overdue
 }
 
@@ -139,7 +139,8 @@ func consoleEMS(ctx context.Context, q *opdb.Queries, ids []pgtype.UUID) (map[uu
 	out := make(map[uuid.UUID]*ConsoleEMS, len(rows))
 	for _, r := range rows {
 		out[uuid.UUID(r.IncidentID.Bytes)] = &ConsoleEMS{DeskCalls: int(r.DeskCalls), DeskLastCallAt: tsOpt(r.DeskLastCallAt),
-			DeskConfirmedAt: tsOpt(r.DeskConfirmedAt), DeskUnansweredAt: tsOpt(r.DeskUnansweredAt), AmbulanceAskedAt: tsOpt(r.AmbulanceAskedAt), DeskCallsStopped: r.DeskCallsStopped}
+			DeskConfirmedAt: tsOpt(r.DeskConfirmedAt), DeskUnansweredAt: tsOpt(r.DeskUnansweredAt), AmbulanceAskedAt: tsOpt(r.AmbulanceAskedAt), DeskCallsStopped: r.DeskCallsStopped,
+			PhonedInAt: tsOpt(r.PhonedInAt)}
 	}
 	return out, nil
 }
@@ -1165,6 +1166,12 @@ func (s *Store) ConsoleCloseIncident(ctx context.Context, incidentID uuid.UUID, 
 		return "", mapErr(err)
 	}
 	return state, nil
+}
+
+// ConsoleRecordPhonedIn records that a member of staff entered the case, which
+// 912 gave by telephone. Repeating it changes nothing.
+func (s *Store) ConsoleRecordPhonedIn(ctx context.Context, incidentID, staffID uuid.UUID) error {
+	return mapErr(s.q.ConsoleRecordPhonedIn(ctx, opdb.ConsoleRecordPhonedInParams{IncidentID: pgID(incidentID), StaffID: staffArg(staffID)}))
 }
 
 // ConsoleRecordBreach opens a breach record with server-derived 24h/48h/72h/7d timers (R12).

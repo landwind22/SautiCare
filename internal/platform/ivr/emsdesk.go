@@ -26,7 +26,13 @@ import (
 // DeskStore is the store as desk calls see it (op_ivr).
 type DeskStore interface {
 	DueDeskCalls(ctx context.Context, retry, maxAge time.Duration, limit int) ([]opstore.DeskCall, error)
+	// DeskSilences lists the incidents that nobody at the desk has confirmed in
+	// time, and of which no coordinator has been told.
+	DeskSilences(ctx context.Context, retry time.Duration, limit int) ([]opstore.DeskSilence, error)
 	FlagIncident(ctx context.Context, id uuid.UUID, version int64, flag, idem string) (bool, error)
+	// EscalateIf rings the coordinator line about the incident, once per scope, if
+	// the incident is as it was read (else incident.ErrVersionConflict).
+	EscalateIf(ctx context.Context, incidentID uuid.UUID, version int64, reason, scope string) error
 	// IncidentFlagged reports whether the incident has the flag.
 	IncidentFlagged(ctx context.Context, id uuid.UUID, flag string) (bool, error)
 	MessageFacts(ctx context.Context, incidentID uuid.UUID) (dispatch.MessageFacts, error)
@@ -53,6 +59,7 @@ type DeskCallsConfig struct {
 	Talk      time.Duration // how long an answered call may last in all (default DefaultDeskTalk)
 	Retry     time.Duration // from one call about an incident to the next (default DefaultDeskRetry)
 	MaxCalls  int           // then the desk counts as unanswered (default DefaultDeskCalls)
+	Lines     *OutgoingLines
 }
 
 // The defaults are PENDING agreement with 912.
@@ -62,8 +69,11 @@ const (
 	DefaultDeskCalls = 3
 	// deskMargin is for placing a call and hanging it up.
 	deskMargin = 30 * time.Second
-	// deskMaxAge keeps a start after a long stop from ringing about old incidents.
+	// deskMaxAge keeps a start after a long stop from ringing 912 about old
+	// incidents. A coordinator still hears of each (Tell).
 	deskMaxAge = time.Hour
+	// deskBatch is how many incidents one round takes from each list.
+	deskBatch = 50
 )
 
 // DeskCalls rings the 912 desk: press 1 to confirm, 3 to hear it again.
@@ -129,59 +139,91 @@ func NewDeskCalls(c DeskCallsConfig) (*DeskCalls, error) {
 	return d, nil
 }
 
-// RunOnce rings about every incident that is due. The flag is recorded before
-// the call, and only if the incident is as it was read. So two instances never
-// ring twice, and nobody is rung who has confirmed meanwhile. An incident that
-// has changed is looked at again in the next round.
+// RunOnce rings the desk about every incident that is due. The flag is recorded
+// before the call, and only if the incident is as it was read. So two instances
+// never ring twice, and nobody is rung who has confirmed meanwhile. One incident
+// that fails does not hold up the others: it is looked at again in the next round.
 func (d *DeskCalls) RunOnce(ctx context.Context) (int, error) {
 	due, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskCall, error) {
-		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, 50)
+		return d.c.Store.DueDeskCalls(c, d.c.Retry, deskMaxAge, deskBatch)
 	})
 	if err != nil {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, x := range due {
-		facts, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) {
-			return d.c.Store.MessageFacts(c, x.IncidentID)
-		})
+		rang, err := d.call(ctx, x)
+		if rang {
+			n++
+		}
 		if err != nil {
-			return n, err
-		}
-		if x.Calls > 0 && !d.over(ctx, x) {
-			continue
-		}
-		number, ok := d.number(facts.Ward)
-		if !ok || x.Calls >= d.c.MaxCalls {
-			fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
-			if err != nil {
-				return n, err
-			}
-			if fresh {
-				d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
-			}
-			continue
-		}
-		fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1))
-		if err != nil {
-			return n, err
-		}
-		if !fresh {
-			continue
-		}
-		n++
-		if _, err := bounded(ctx, originateTimeout, func(c context.Context) (struct{}, error) {
-			return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
-		}); err != nil {
-			d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
+			errs = append(errs, fmt.Errorf("incident %s: %w", x.IncidentID, err))
 		}
 	}
-	return n, nil
+	return n, errors.Join(errs...)
+}
+
+// call rings the desk about one incident, and reports whether it did.
+func (d *DeskCalls) call(ctx context.Context, x opstore.DeskCall) (bool, error) {
+	facts, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) (dispatch.MessageFacts, error) {
+		return d.c.Store.MessageFacts(c, x.IncidentID)
+	})
+	if err != nil {
+		return false, err
+	}
+	if x.Calls > 0 && !d.over(ctx, x) {
+		return false, nil
+	}
+	number, ok := d.number(facts.Ward)
+	if !ok || x.Calls >= d.c.MaxCalls {
+		fresh, err := d.claim(ctx, x, incident.FlagDeskUnanswered, "ems-desk:unanswered")
+		if fresh {
+			d.c.Log.Error("the 912 desk did not confirm an incident", "incident", x.IncidentID, "calls", x.Calls, "has_number", ok)
+		}
+		return false, err
+	}
+	done, free := d.c.Lines.take(ctx)
+	if !free {
+		return false, nil // not claimed, so it is due again in the next round
+	}
+	defer done()
+	if fresh, err := d.claim(ctx, x, incident.FlagDeskCalled, fmt.Sprintf("ems-desk:call:%d", x.Calls+1)); err != nil || !fresh {
+		return false, err
+	}
+	if _, err := bounded(ctx, originateTimeout, func(c context.Context) (struct{}, error) {
+		return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
+	}); err != nil {
+		d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
+	}
+	return true, nil
+}
+
+// Tell rings the coordinator line, once for each incident that nobody at 912 has
+// confirmed in time, so that a coordinator telephones 912 (ADR-0073). Sauti goes on
+// calling the desk, and a call that is under way postpones nothing.
+func (d *DeskCalls) Tell(ctx context.Context) error {
+	silent, err := bounded(ctx, d.c.OpTimeout, func(c context.Context) ([]opstore.DeskSilence, error) {
+		return d.c.Store.DeskSilences(c, d.c.Retry, deskBatch)
+	})
+	errs := []error{err}
+	for _, x := range silent {
+		_, err := bounded(context.WithoutCancel(ctx), d.c.OpTimeout, func(c context.Context) (struct{}, error) {
+			return struct{}{}, d.c.Store.EscalateIf(c, x.IncidentID, x.Version, incident.ReasonEMSDeskUnconfirmed, "ems-desk")
+		})
+		// Over, or changed since it was read: somebody may have confirmed it.
+		if err != nil && !errors.Is(err, incident.ErrVersionConflict) && !errors.Is(err, incident.ErrIllegalTransition) {
+			errs = append(errs, fmt.Errorf("incident %s: telling a coordinator: %w", x.IncidentID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // deskChannel is the ID of the n-th call about an incident. It is the same in
 // every process, so a later one can find a call that an earlier one placed.
-func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf("ems-desk-%s-%d", id, n) }
+func deskChannel(id uuid.UUID, n int) string { return fmt.Sprintf(deskPrefix+"%s-%d", id, n) }
+
+const deskPrefix = "ems-desk-"
 
 // over reports whether the call before is gone from the exchange. One that is
 // still open and that nobody serves is past its time: a crash lost its timer, or
@@ -229,8 +271,13 @@ func (d *DeskCalls) number(ward string) (string, bool) {
 	return p.E164(), err == nil
 }
 
-// Run rings at each interval until ctx ends.
+// Run rings the desk and tells the coordinators, every interval until ctx ends
+// (under leadership). Each has a loop of its own: a call that hangs keeps no
+// coordinator from hearing of a case.
 func (d *DeskCalls) Run(ctx context.Context, every time.Duration, onErr func(error)) error {
+	var telling sync.WaitGroup
+	defer telling.Wait()
+	telling.Go(func() { _ = every_(ctx, every, func() error { return d.Tell(ctx) }, onErr) })
 	return every_(ctx, every, func() error { _, err := d.RunOnce(ctx); return err }, onErr)
 }
 

@@ -81,6 +81,18 @@ func (s *Store) FindResumable(ctx context.Context, macs []crypto.MAC, window tim
 	return uuid.UUID(ids[0].Bytes), true, nil
 }
 
+// ClassifiedRed implements intake.Reader.
+func (s *Store) ClassifiedRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	red, err := s.q.ClassifiedRed(ctx, pgID(id))
+	return red, mapErr(err)
+}
+
+// ToldOfRed implements intake.Reader.
+func (s *Store) ToldOfRed(ctx context.Context, id uuid.UUID) (bool, error) {
+	told, err := s.q.ToldOfRed(ctx, pgID(id))
+	return told, mapErr(err)
+}
+
 // ReportWaits reports whether a report that OpenReportsForCaller found still
 // waits for somebody: nobody has accepted it, and its caller cannot go on with
 // it, having done nothing in it within window (FindResumable; op_ivr).
@@ -128,7 +140,41 @@ func (s *Store) IVRCallIncident(ctx context.Context, callID string) (uuid.UUID, 
 	if err != nil || len(ids) == 0 {
 		return uuid.UUID{}, false, mapErr(err)
 	}
-	return uuid.UUID(ids[0].Bytes), true, nil
+	return uuid.UUID(ids[0].IncidentID.Bytes), true, nil
+}
+
+// IVRCallReport is IVRCallIncident for the caller's own report, also when it has
+// joined another.
+func (s *Store) IVRCallReport(ctx context.Context, callID string) (uuid.UUID, bool, error) {
+	ids, err := s.q.IVRCallIncident(ctx, callID)
+	if err != nil || len(ids) == 0 {
+		return uuid.UUID{}, false, mapErr(err)
+	}
+	return uuid.UUID(ids[0].ReportID.Bytes), true, nil
+}
+
+// ListUntoldRed implements intake.IdleReader: open cases with a red report about
+// which the coordinator line has not been rung (ADR-0073).
+func (s *Store) ListUntoldRed(ctx context.Context, idleFor time.Duration) ([]uuid.UUID, error) {
+	secs := int64(idleFor.Seconds())
+	if secs < 1 || secs > math.MaxInt32 {
+		return nil, fmt.Errorf("opstore: idle time %v out of range", idleFor)
+	}
+	rows, err := s.q.UntoldRed(ctx, int32(secs))
+	if err != nil {
+		return nil, fmt.Errorf("opstore: list untold red reports: %w", err)
+	}
+	out := make([]uuid.UUID, len(rows))
+	for i, id := range rows {
+		out[i] = uuid.UUID(id.Bytes)
+	}
+	return out, nil
+}
+
+// OpenedAs implements intake.Reader.
+func (s *Store) OpenedAs(ctx context.Context, id uuid.UUID, idemKeys []string) (bool, error) {
+	same, err := s.q.OpenedAs(ctx, opdb.OpenedAsParams{IncidentID: pgID(id), IdemKeys: idemKeys})
+	return same, mapErr(err)
 }
 
 // SessionCount is how many sessions, on either channel, have worked on the

@@ -15,7 +15,7 @@ SELECT v.version, v.status FROM op.gazetteer_versions v WHERE v.version = sqlc.a
 
 -- name: DueDeskCalls :many
 -- Open red incidents that no person at the 912 desk has confirmed, whose last
--- call is long enough ago.
+-- call is long enough ago. 912 is not rung about a case that it phoned in.
 SELECT i.id, i.version, count(e.id)::int AS calls
 FROM op.incidents i
 LEFT JOIN op.incident_events e
@@ -23,9 +23,27 @@ LEFT JOIN op.incident_events e
 WHERE i.severity = 'red'
   AND i.t2 >= clock_timestamp() - sqlc.arg(max_age)::interval
   AND i.state NOT IN ('closed', 'merged')
-  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered']
+  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_desk_unanswered', 'ems_phoned_in']
 GROUP BY i.id, i.version, i.t2
 HAVING coalesce(max(e.recorded_at) <= clock_timestamp() - sqlc.arg(retry)::interval, true)
+ORDER BY i.t2
+LIMIT sqlc.arg(max_rows)::int;
+
+-- name: DeskSilences :many
+-- Open red incidents of the last day that no person at the 912 desk has
+-- confirmed, and of which no coordinator has been told (ADR-0073): retry after
+-- dispatch began, and at once if Sauti has stopped calling. It depends on no call:
+-- not on when the first one found a free line, not on whether one goes on, and not
+-- on the age at which Sauti stops ringing 912.
+SELECT i.id, i.version
+FROM op.incidents i
+WHERE i.severity = 'red'
+  AND i.t2 >= clock_timestamp() - interval '1 day'
+  AND i.state NOT IN ('closed', 'merged')
+  AND NOT i.flags && ARRAY['ems_desk_seen', 'ems_phoned_in']
+  AND ('ems_desk_unanswered' = ANY (i.flags) OR i.t2 <= clock_timestamp() - sqlc.arg(retry)::interval)
+  AND NOT EXISTS (SELECT FROM op.incident_events t
+                   WHERE t.incident_id = i.id AND t.type = 'incident.escalated' AND t.payload ->> 'reason' = 'ems_desk_unconfirmed')
 ORDER BY i.t2
 LIMIT sqlc.arg(max_rows)::int;
 

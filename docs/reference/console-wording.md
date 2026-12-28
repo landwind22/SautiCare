@@ -234,6 +234,58 @@ When the page lists no incident, it says one of these. The second is for an old 
 
 > This console is not connected to the 912 link, so it cannot show what 912 has answered.
 
+## A case that 912 phones in
+
+The section "912" shows these when `ems_phoned_cases` is on ([ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md)). The questions themselves are those of Tool 1, in the words of `config/gated/tool1.yaml`, so this page does not list them.
+
+> When 912 phones a case in
+
+> Take it down here. Sauti alerts responders at once, as for a caller.
+
+> Ask the person at 912 these questions while they are on the line.
+
+> If the place is in none of these, Sauti cannot send anybody. Say so to 912, and enter no case.
+
+> Ask 912 for the number of the person who rang them. Sauti cannot take the case without one. It is stored sealed, and does not show on the board.
+
+The button reads:
+
+> Enter the case
+
+**The case is entered.** The second line shows only when the case was open already, and the third only while dispatch is suspended.
+
+> Read this number to 912, and ask them to write it down. Both sides use it from now on.
+
+> Sauti already had this case, so the two are now one. This is its number.
+
+> Dispatch is suspended, so no responder has been alerted. A coordinator must handle this case.
+
+**The server did not say whether it has the case.** The answers can then no longer be changed.
+
+> Sauti may already have this case. Press the button again: Sauti does not enter it twice.
+
+**The coordinator closes a form that has answers.** The second line shows when the server did not say whether it has the case.
+
+> Leave this case?
+
+> The answers are lost, and Sauti alerts nobody.
+
+> Sauti may or may not have it. Look for it on the board.
+
+The button reads:
+
+> Leave the case
+
+**The questions could not be loaded.**
+
+> The console cannot tell whether a case that 912 phones in can be entered here.
+
+On the board and in an open incident, such a case reads:
+
+> Phoned in by 912
+
+> 912 phoned this case in, {time}.
+
 ## The chime
 
 The chime starts off. A button in the header turns it on for that browser until the page is reloaded, and sounds it once so that staff can hear it. It sounds once when new escalations arrive and does not repeat. It is two short tones, 880 Hz then 660 Hz, in a third of a second. `web/console/src/lib/chime.ts` makes the sound.
