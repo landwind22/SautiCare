@@ -126,7 +126,7 @@ The repository owner, by the team's usual chat. The demo holds no clinical matte
 2. Caller A: dial `*384*1#`, answer 1, 1, 1, 3, 2, 1, 2, 1. The last screen says "HELP IS COMING" with an incident number.
 3. Within seconds, VHT 1, VHT 2, VHT 3 and Transporters 1 and 2 have the alert SMS. VHT 1 dials `*384*1#` and presses 1: "Accepted". The other two VHTs get "no longer needed", and Caller A gets "help is on the way".
 4. The board shows the incident as red, "Help assigned", with T1–T4, the alerts with "alert by sms: sent (Success)", and the event timeline.
-5. **Verify audit ledger** reports "Audit ledger verified", 0 waiting for the relay, and the projections matching.
+5. **Verify audit ledger** reports "Audit ledger verified", the recorded actions compared up to a moment ago, each with its entry, and the projections matching. While it says that entries are still on their way, press it again.
 6. The map shows a red pin at Test Clinic 1 with solid green lines from VHT 1 and Transporter 1 once they accept, and the activity feed lists the events from `intake-gw`, `dispatch-worker` and `SMS`, each sealed by `outbox-relay`.
 6a. With the phones set to **Smartphone**: the caller reports with **Use this location**; VHT 1 accepts from the notification and records **I've arrived**; once Transporter 1's tab reads **Open alert** (more than 90 s), Transporter 1 still accepts, then records the pickup and the arrival at the facility. The incident closes, the queue shows it under **Done** with T1 to T7, and the next call alerts the same responders again.
 7. Click each **Play a scenario** button in turn. Each status line ends with "done" and a result read from the board.

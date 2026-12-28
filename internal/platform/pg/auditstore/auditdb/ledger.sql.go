@@ -68,6 +68,56 @@ func (q *Queries) AppendEntry(ctx context.Context, arg AppendEntryParams) (Appen
 	return i, err
 }
 
+const entriesByID = `-- name: EntriesByID :many
+SELECT seq, entry_id, occurred_at, event_type, incident_id, staff_id, logic_version, payload_sha256, prev_hash, hash
+FROM audit.entries
+WHERE entry_id = ANY ($1::uuid[])
+`
+
+type EntriesByIDRow struct {
+	Seq           int64
+	EntryID       pgtype.UUID
+	OccurredAt    pgtype.Timestamptz
+	EventType     string
+	IncidentID    pgtype.UUID
+	StaffID       pgtype.UUID
+	LogicVersion  *string
+	PayloadSha256 []byte
+	PrevHash      []byte
+	Hash          []byte
+}
+
+func (q *Queries) EntriesByID(ctx context.Context, ids []pgtype.UUID) ([]EntriesByIDRow, error) {
+	rows, err := q.db.Query(ctx, entriesByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntriesByIDRow
+	for rows.Next() {
+		var i EntriesByIDRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.EntryID,
+			&i.OccurredAt,
+			&i.EventType,
+			&i.IncidentID,
+			&i.StaffID,
+			&i.LogicVersion,
+			&i.PayloadSha256,
+			&i.PrevHash,
+			&i.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hashAt = `-- name: HashAt :one
 SELECT audit.hash_at($1::bigint)::bytea AS hash
 `

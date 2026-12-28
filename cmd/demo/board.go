@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
@@ -291,16 +293,58 @@ type auditResult struct {
 	WitnessesBad   int    `json:"witnessesBad"`
 	FirstBadSeq    int64  `json:"firstBadSeq"`
 	Problem        string `json:"problem,omitempty"`
-	Events         int64  `json:"events"`
-	Pending        int64  `json:"pending"` // outbox rows not yet relayed
+	Records        int64  `json:"records"`  // what must be in the ledger: incident events, and the actions that are none
+	Pending        int64  `json:"pending"`  // entries not yet relayed
+	Compared       string `json:"compared"` // records from before then were compared with the ledger; empty: not while some are on their way
+	Gaps           int64  `json:"gaps"`     // places where they do not agree
 	Projections    int    `json:"projections"`
 	Drift          int    `json:"drift"`
+}
+
+// lookAgain leaves out the entries that were missing from the ledger only because a
+// slow write committed them during the comparison, and counts them: they are still
+// queued, or the ledger has them by now, but nothing has compared them. Any other
+// gap stays. The queue is asked first: the relay writes to the ledger before it
+// marks an entry as delivered.
+func (st *stack) lookAgain(ctx context.Context, ledger audit.Entries, gaps []audit.Gap) (left []audit.Gap, late int64, err error) {
+	ids, text := make([]uuid.UUID, len(gaps)), make([]string, len(gaps))
+	for i, g := range gaps {
+		ids[i], text[i] = g.ID, g.ID.String()
+	}
+	rows, err := st.ro.Query(ctx, "SELECT id::text FROM op.outbox WHERE id = ANY ($1::text[]::uuid[]) AND delivered_at IS NULL", text)
+	if err != nil {
+		return nil, 0, err
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, 0, err
+	}
+	came := map[uuid.UUID]bool{}
+	for _, id := range waiting {
+		came[uuid.MustParse(id)] = true
+	}
+	entries, err := ledger.EntriesByID(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, e := range entries {
+		came[e.EntryID] = true
+	}
+	for _, g := range gaps {
+		if g.Problem == audit.GapNotInLog && came[g.ID] {
+			late++
+		} else {
+			left = append(left, g)
+		}
+	}
+	return left, late, nil
 }
 
 // verifyLedger signs a checkpoint of the ledger head, as `sautictl
 // checkpoint` does (anchored on the witness, so a rewritten history is
 // refused, never signed), then runs `sautictl verify-ledger` with the
-// witness and `verify-projections`: the same functions, in process.
+// witness, `verify-projections` and `verify-coverage`: the same functions, in
+// process.
 func (st *stack) verifyLedger(ctx context.Context) (auditResult, error) {
 	st.audit.Lock()
 	defer st.audit.Unlock()
@@ -352,10 +396,27 @@ func (st *stack) verifyLedger(ctx context.Context) (auditResult, error) {
 		return res, err
 	}
 	res.Projections, res.Drift = checked, len(drift)
-	if err := st.ro.QueryRow(ctx, `SELECT (SELECT count(*) FROM op.incident_events), (SELECT count(*) FROM op.outbox WHERE delivered_at IS NULL)`).
-		Scan(&res.Events, &res.Pending); err != nil {
+	// A record from a second before the count is nearly always queued by then.
+	var before time.Time
+	if err := st.ro.QueryRow(ctx, `SELECT op.audit_count(), count(*) FILTER (WHERE delivered_at IS NULL), statement_timestamp() - interval '1 second'
+		  FROM op.outbox WHERE topic = 'audit'`).Scan(&res.Records, &res.Pending, &before); err != nil {
 		return res, err
 	}
-	res.OK = rep.OK() && res.Problem == "" && len(drift) == 0
+	if res.Pending == 0 {
+		var gaps []audit.Gap
+		if _, err := audit.VerifyCoverage(ctx, opstore.New(st.ro), reader, before, func(g audit.Gap) { gaps = append(gaps, g) }); err != nil {
+			return res, err
+		}
+		if gaps, res.Pending, err = st.lookAgain(ctx, reader, gaps); err != nil {
+			return res, err
+		}
+		if res.Gaps = int64(len(gaps)); res.Gaps > 0 {
+			res.Problem = cmp.Or(res.Problem, gaps[0].String())
+		}
+		if res.Pending == 0 || res.Gaps > 0 {
+			res.Compared = before.UTC().Format(time.RFC3339)
+		}
+	}
+	res.OK = rep.OK() && res.Problem == "" && len(drift) == 0 && res.Gaps == 0
 	return res, nil
 }

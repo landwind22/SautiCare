@@ -1,13 +1,11 @@
 package audit
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"time"
@@ -25,7 +23,9 @@ var ErrInvalidPoll = errors.New("audit: relay poll interval must be positive")
 // TopicAudit is the outbox topic relayed into the ledger.
 const TopicAudit = "audit"
 
-// outboxPayload is exactly what op.enqueue_audit writes. Decoding is strict.
+// outboxPayload is exactly what op.enqueue_audit writes. Decoding is strict: a
+// name counts only as it is written here, as in PostgreSQL. A reader that also took
+// "payload_ſha256" could be shown another hash than op.audit_gaps.
 type outboxPayload struct {
 	EntryID       string  `json:"entry_id"`
 	EventID       string  `json:"event_id"`
@@ -37,11 +37,34 @@ type outboxPayload struct {
 	PayloadSHA256 string  `json:"payload_sha256"`
 }
 
+// Go reads more forms of an ID and of a time than PostgreSQL does. An entry in such a
+// form would be in the ledger, and op.audit_gaps would leave out what it cannot read.
+// So only the form in which PostgreSQL writes them counts. The error does not quote
+// what a hand wrote.
+var errForm = errors.New("not in the form that PostgreSQL writes")
+
+func parseID(s string) (uuid.UUID, error) {
+	u, err := uuid.Parse(s)
+	if err != nil || u.String() != s {
+		return u, errForm
+	}
+	return u, nil
+}
+
+func parseTime(s string) (time.Time, error) {
+	const form = "2006-01-02T15:04:05.999999-07:00"
+	t, err := time.Parse(form, s)
+	if _, east := t.Zone(); err != nil || t.Format(form) != s || t.Year() < 1 || max(east, -east) >= 16*60*60 {
+		return t, errForm
+	}
+	return t.UTC(), nil
+}
+
 func optUUID(s *string) (*uuid.UUID, error) {
 	if s == nil {
 		return nil, nil
 	}
-	u, err := uuid.Parse(*s)
+	u, err := parseID(*s)
 	if err != nil {
 		return nil, err
 	}
@@ -53,20 +76,15 @@ func ParseOutboxPayload(r OutboxRow) (AppendRequest, error) {
 	poison := func(why string, args ...any) (AppendRequest, error) {
 		return AppendRequest{}, fmt.Errorf("%w: row %s: %s", ErrPoisonRow, r.ID, fmt.Sprintf(why, args...))
 	}
-	dec := json.NewDecoder(bytes.NewReader(r.Payload))
-	dec.DisallowUnknownFields()
 	var p outboxPayload
-	if err := dec.Decode(&p); err != nil {
+	if err := json.Unmarshal(r.Payload, &p, json.RejectUnknownMembers(true)); err != nil {
 		return poison("decode: %v", err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return poison("trailing data after the payload")
-	}
-	entryID, err := uuid.Parse(p.EntryID)
+	entryID, err := parseID(p.EntryID)
 	if err != nil || entryID != r.ID {
 		return poison("entry_id does not match the outbox row")
 	}
-	at, err := time.Parse(time.RFC3339Nano, p.OccurredAt)
+	at, err := parseTime(p.OccurredAt)
 	if err != nil {
 		return poison("occurred_at: %v", err)
 	}
@@ -85,7 +103,7 @@ func ParseOutboxPayload(r OutboxRow) (AppendRequest, error) {
 	if err != nil {
 		return poison("staff_id: %v", err)
 	}
-	req := AppendRequest{EntryID: entryID, OccurredAt: at.UTC(), EventType: p.EventType, IncidentID: inc, StaffID: staff}
+	req := AppendRequest{EntryID: entryID, OccurredAt: at, EventType: p.EventType, IncidentID: inc, StaffID: staff}
 	if p.LogicVersion != nil {
 		req.LogicVersion = *p.LogicVersion
 	}

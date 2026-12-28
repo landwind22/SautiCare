@@ -201,6 +201,7 @@ func TestTheLargestReplyCanBeRead(t *testing.T) {
 	a := Answers{KeptSince: start, FeedReadAt: start}
 	a.Incidents, a.MoreIncidents = j.Threads()
 	r, body, _ := serveAnswers(t)
+	r.http.Timeout = time.Minute // this is about the size, not about how fast this machine is
 	reply := text(t, a)
 	body.Store(reply)
 	got, _, err := r.Answers(t.Context())

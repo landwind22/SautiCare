@@ -583,11 +583,12 @@ async function verify() {
     r.entries + " ledger entries in an unbroken SHA-256 hash chain" + (r.firstBadSeq ? ", broken at entry " + r.firstBadSeq : ""),
     r.checkpointSeq >= 0 ? "Checkpoint at entry " + r.checkpointSeq + " signed with ML-DSA-65 and written to the witness" : "Nothing to sign yet: the ledger is empty",
     r.checkpointsOk + " signed checkpoint(s) and " + r.witnessesOk + " witness note(s) verified" + (r.checkpointsBad + r.witnessesBad ? ", " + (r.checkpointsBad + r.witnessesBad) + " failed" : ""),
-    r.events + " incident events; " + r.pending + " waiting for the relay",
+    r.records + " recorded actions, " + (r.compared ? "compared up to " + new Date(r.compared).toLocaleTimeString() + ": " + (r.gaps ? r.gaps + " gap(s) between them and their entries" : "each with its entry") + (r.pending ? ", " + r.pending + " not compared yet" : "")
+      : "not compared yet: " + r.pending + " waiting for the relay"),
     r.projections + " incident projection(s) rebuilt from their events" + (r.drift ? ", " + r.drift + " differ" : ", all match"),
   ];
   if (r.problem) lines.push("Problem: " + r.problem);
-  out.replaceChildren(h("h3", { text: r.ok ? "Audit ledger verified" : "Audit ledger verification FAILED" }),
+  out.replaceChildren(h("h3", { text: r.ok ? (r.compared ? "Audit ledger verified" : "Audit ledger intact, entries still on their way") : "Audit ledger verification FAILED" }),
     h("ul", {}, lines.map((l) => h("li", { text: l }))));
 }
 

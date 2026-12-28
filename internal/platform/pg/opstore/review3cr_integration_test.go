@@ -66,7 +66,7 @@ func TestFlagEventNeedsAJSONStringFlag(t *testing.T) {
 	if _, err := owner.Exec(ctx, direct, o.IncidentID, 1001, "incident.flagged", `{"note":"no flag"}`, "direct-none"); pgCode(err) != "23514" {
 		t.Errorf("owner insert of a flag event without a flag: err = %v, want check violation 23514", err)
 	}
-	if _, err := owner.Exec(ctx, direct, o.IncidentID, 1002, "incident.escalated", `{"reason":"test","flag":123}`, "direct-other"); err != nil {
+	if _, err := pgtest.Rewrite(ctx, owner, direct, o.IncidentID, 1002, "incident.escalated", `{"reason":"test","flag":123}`, "direct-other"); err != nil {
 		t.Errorf("owner insert of another event type with a non-string flag key: %v", err)
 	}
 }
@@ -133,7 +133,7 @@ func TestOpstoreCallsHaveTheirOwnDeadline(t *testing.T) {
 func TestClaimedBatchOutlivesThePerCallDeadline(t *testing.T) {
 	c := pgtest.Cluster(t)
 	ctx := pgtest.Context(t)
-	defer opstore.SetOpTimeout(200 * time.Millisecond)()
+	defer opstore.SetOpTimeout(2 * time.Second)() // a busy machine takes its time too
 	if _, err := storeAs(t, c, "op_intake").OpenIncident(ctx, openParams(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestClaimedBatchOutlivesThePerCallDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Abort(ctx)
-	time.Sleep(500 * time.Millisecond) // well past the per-call bound
+	time.Sleep(3 * time.Second) // well past the per-call bound
 	ids := make([]uuid.UUID, 0, len(b.Rows()))
 	for _, r := range b.Rows() {
 		ids = append(ids, r.ID)

@@ -369,13 +369,22 @@ func TestClientSortsAnswersIntoDoneRefusedAndLater(t *testing.T) {
 		t.Error("the client followed a redirect with an incident in its body")
 	}
 	// With TLS 1.3 the partner turns our certificate down after the connection looks open.
+	// If the connection closes before its "no" is read, the client cannot know, and says so.
 	status = 200
+	clear := 0
 	stranger := must[TestCert](t)(must[*TestCA](t)(NewTestCA()).Issue("sauti"))
 	for range 20 {
 		c := must[*Client](t)(NewClient(partner.URL+"/in", []string{"127.0.0.1"}, r.conf(stranger.TLS), Pin(cert.TLS.Leaf)))
-		if err := c.Send(t.Context(), m); err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUncertain) {
+		err := c.Send(t.Context(), m)
+		if err == nil || errors.Is(err, emslink.ErrRefused) || errors.Is(err, emslink.ErrUncertain) && !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("a certificate that the partner turns down: err = %v, want a temporary failure, and no doubt that it has nothing", err)
 		}
+		if !errors.Is(err, emslink.ErrUncertain) {
+			clear++
+		}
+	}
+	if clear == 0 {
+		t.Error("the client never says that a partner which turns its certificate down has nothing")
 	}
 	partner.Close()
 	// On a connection from before, the message can go out before the close shows.

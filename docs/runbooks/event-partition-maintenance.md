@@ -16,7 +16,7 @@
 ## Triggers and detection
 
 * Monitoring query (role `op_readonly`): `SELECT op.default_partition_rows();` (alert when > 0).
-* The active outbox-relay (leader) runs `op.ensure_event_partitions(3)` at start and every 24 h as `op_relay`, and logs `event partitions ensured` with the number created. A logged failure retries at the next interval.
+* The active outbox-relay (leader) runs `op.ensure_event_partitions(3)` at start and every 24 h as `op_relay`, and logs `event partitions ensured` with the number created. A logged failure retries at the next interval. `canceling statement due to lock timeout` means that something was reading the log for a long time, such as `sautictl verify-coverage`: the relay gives way to it, so that no report waits. With three months in advance, one missed day does no harm. If it happens every day, run the check at another hour.
 
 ## Impact
 
@@ -31,15 +31,17 @@
 
 ## Mitigation
 
-1. As the store owner, run this script during low traffic. It is one transaction; save it to a file and run it with `psql -v ON_ERROR_STOP=1 -f <file>`, so any error stops it and the transaction rolls back.
+1. Run `sautictl verify-coverage --all` and keep what it prints. A gap that was investigated and is documented ([audit-ledger-verification-failure.md](audit-ledger-verification-failure.md)) can stay, and does not stop this work. If the command reports an undelivered entry that cannot be read, or if the outbox-relay is halted at a row, correct that row first ([outbox-poison-row.md](outbox-poison-row.md)). Its correction needs the transaction number of the event, and this script gives each event that it moves a new one.
+2. As the store owner, run this script during low traffic. It is one transaction; save it to a file and run it with `psql -v ON_ERROR_STOP=1 -f <file>`, so any error stops it and the transaction rolls back.
    - The DEFAULT partition is detached first, because PostgreSQL refuses to create a partition for a range that rows in the DEFAULT partition already hold.
    - Once detached, a row whose month has no partition has nowhere to go. The script therefore creates a partition for **every month that holds stray rows** (Diagnosis step 2), including past months and months beyond the three-month window of `op.ensure_event_partitions`. It uses the same name pattern and UTC month bounds as that function.
-   - `DETACH PARTITION` blocks every write to `op.incident_events` until `COMMIT`, and intake connections give up after their 5 s `statement_timeout`, so keep the transaction short.
+   - A new, empty DEFAULT partition replaces the old one. The old one is dropped, not emptied: nobody can `TRUNCATE` a table of the event log ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)). `op.ensure_event_partitions` runs last, because it also gives every new partition that protection.
+   - `DETACH PARTITION` blocks every write to `op.incident_events` until `COMMIT`, and intake connections give up after their 5 s `statement_timeout`, so keep the transaction short. While the script waits for that lock, every report waits behind it. It therefore gives up after half a second. If it ends with `canceling statement due to lock timeout`, nothing was changed: something reads or writes the log, such as `sautictl verify-coverage` or a report. Find it in `pg_stat_activity`, wait until it has ended, and run the script again.
 
    ```sql
    BEGIN;
+   SET LOCAL lock_timeout = '500ms';
    ALTER TABLE op.incident_events DETACH PARTITION op.incident_events_default;
-   SELECT op.ensure_event_partitions(3);
    DO $$
    DECLARE
        v_month date;
@@ -60,11 +62,12 @@
    END
    $$;
    INSERT INTO op.incident_events SELECT * FROM op.incident_events_default;
-   TRUNCATE op.incident_events_default;
-   ALTER TABLE op.incident_events ATTACH PARTITION op.incident_events_default DEFAULT;
+   DROP TABLE op.incident_events_default;
+   CREATE TABLE op.incident_events_default PARTITION OF op.incident_events DEFAULT;
+   SELECT op.ensure_event_partitions(3);
    COMMIT;
    ```
-2. This moves rows without changing them, so their IDs, timestamps and hashes are preserved. Record it as a maintenance deviation, listing the partitions the script created.
+3. This moves rows without changing them, so their IDs, timestamps and hashes are preserved. Record it as a maintenance deviation, listing the partitions the script created.
 
 ## Escalation
 
@@ -72,8 +75,12 @@ Platform lead.
 
 ## Verification
 
-`SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes.
+1. `SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. This also shows whether the script's `COMMIT` succeeded, if the session broke.
+2. As `op_readonly`, note both times that this gives: `SELECT clock_timestamp(), max(recorded_at) FROM op.incident_events;`. No event that was moved is later than the second one.
+3. Wait until the relay has delivered every entry from before the first time: `SELECT count(*) FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL AND created_at <= '<the first time>';` returns 0.
+4. Run `sautictl verify-coverage --all`. It leaves out the youngest records: the time after `records before` in its output must be later than the second time from step 2. If it is not, wait and run it again. It must report `coverage OK`, or only the documented gaps from Mitigation step 1. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.
+5. If the second time is too far ahead to wait for, do not close this work: no check has compared the events of a time that has not come. Follow the same runbook for them, and let the platform lead decide.
 
 ## References
 
-ADR-0003; `db/operational/migrations/0001_core.sql`; `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported`.
+ADR-0003; `db/operational/migrations/0001_core.sql`; `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported`; the script above runs in `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookMovesStrayEvents`.

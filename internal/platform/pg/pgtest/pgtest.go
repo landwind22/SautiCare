@@ -13,20 +13,24 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"sautihealth.com/sauti/db"
+	"sautihealth.com/sauti/internal/audit"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/bootstrap"
 	"sautihealth.com/sauti/internal/platform/pg/migrate"
@@ -264,7 +268,55 @@ func Cluster(tb testing.TB) *TestCluster {
 			tb.Fatalf("pgtest: migrate %s: %v", s, err)
 		}
 	}
+	tb.Cleanup(func() { c.noAuditGaps(tb) })
 	return c
+}
+
+// oddities are the records and entries that do not agree, but for those that a
+// test meant (Rewrite).
+const oddities = `SELECT g.event_id, g.problem || ' ' || g.event_type || ' ' || g.event_id AS says
+	  FROM op.audit_gaps('2000-01-01', now() + interval '1 day') g
+	 WHERE NOT EXISTS (SELECT 1 FROM op.pgtest_meant m WHERE m.id = g.event_id)`
+
+const meant = "CREATE TABLE IF NOT EXISTS op.pgtest_meant (id uuid PRIMARY KEY)"
+
+// noAuditGaps fails a test that left a record without its audit entry, or with
+// another (ADR-0071): whatever the test did, the ledger must be able to tell.
+func (c *TestCluster) noAuditGaps(tb testing.TB) {
+	if tb.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
+	defer cancel()
+	if err := pgx.BeginFunc(ctx, c.Owner(tb, pg.StoreOperational), func(tx pgx.Tx) error { return agree(ctx, tx) }); err != nil {
+		tb.Errorf("pgtest: %v", err)
+	}
+}
+
+func agree(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, meant); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, "SELECT says FROM ("+oddities+" LIMIT 10) o")
+	if err != nil {
+		return err
+	}
+	gaps, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	if len(gaps) > 0 {
+		return fmt.Errorf("records and audit entries that do not agree: %v", gaps)
+	}
+	rows, err = tx.Query(ctx, "SELECT DISTINCT type FROM op.audit_records r WHERE NOT EXISTS (SELECT 1 FROM op.pgtest_meant m WHERE m.id = r.id)")
+	if err != nil {
+		return err
+	}
+	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if i := slices.IndexFunc(types, func(t string) bool { return !audit.KnownType(t) }); err == nil && i >= 0 {
+		err = fmt.Errorf("internal/audit does not know the type %s, so sautictl verify-coverage would not show it", types[i])
+	}
+	return err
 }
 
 // Database returns the database name of a store.
@@ -279,6 +331,33 @@ func (c *TestCluster) DSN(s pg.Store, role string) string {
 func (c *TestCluster) Owner(tb testing.TB, s pg.Store) *pgx.Conn {
 	tb.Helper()
 	return connect(tb, c.DSN(s, s.Owner()))
+}
+
+// Rewrite changes the event log or the outbox as only their owner can: with the
+// triggers that protect them switched off. The records that it leaves without their entry, and only those,
+// are left out of the check at the end of the test. It fails if it changes nothing.
+func Rewrite(ctx context.Context, owner *pgx.Conn, sql string, args ...any) (pgconn.CommandTag, error) {
+	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	var tag pgconn.CommandTag
+	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+		if err := agree(ctx, tx); err != nil {
+			return fmt.Errorf("before the change: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "ALTER TABLE op.incident_events DISABLE TRIGGER append_only; ALTER TABLE op.outbox DISABLE TRIGGER USER"); err != nil {
+			return err
+		}
+		var err error
+		if tag, err = tx.Exec(ctx, sql, args...); err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errors.New("changed nothing")
+		}
+		_, err = tx.Exec(ctx, "ALTER TABLE op.incident_events ENABLE TRIGGER append_only; ALTER TABLE op.outbox ENABLE TRIGGER USER; INSERT INTO op.pgtest_meant SELECT DISTINCT event_id FROM ("+oddities+") o")
+		return err
+	})
+	return tag, err
 }
 
 // Superuser returns a superuser connection to the store's database, for

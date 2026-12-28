@@ -27,3 +27,8 @@ ORDER BY id;
 
 -- name: HashAt :one
 SELECT audit.hash_at(sqlc.arg(seq)::bigint)::bytea AS hash;
+
+-- name: EntriesByID :many
+SELECT seq, entry_id, occurred_at, event_type, incident_id, staff_id, logic_version, payload_sha256, prev_hash, hash
+FROM audit.entries
+WHERE entry_id = ANY (sqlc.arg(ids)::uuid[]);

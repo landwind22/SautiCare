@@ -56,7 +56,7 @@ func TestEveryOpenReportOfACallerIsFound(t *testing.T) {
 				t2 = CASE WHEN $2 = 'dispatching' THEN clock_timestamp() END WHERE id = $1`, o.IncidentID, r.state, r.screen); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := owner.Exec(pgtest.Context(t), `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
+			if _, err := pgtest.Rewrite(pgtest.Context(t), owner, `UPDATE op.incident_events SET recorded_at = clock_timestamp() - $2 * interval '1 second'
 				WHERE incident_id = $1 AND actor_kind = 'caller'`, o.IncidentID, r.heard.Seconds()); err != nil {
 				t.Fatal(err)
 			}

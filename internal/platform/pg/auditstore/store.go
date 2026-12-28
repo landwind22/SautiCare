@@ -200,6 +200,25 @@ func (s *Store) Range(ctx context.Context, fromSeq int64, fn func(audit.Entry) e
 	}
 }
 
+// EntriesByID implements audit.Entries.
+func (s *Store) EntriesByID(ctx context.Context, ids []uuid.UUID) ([]audit.Entry, error) {
+	asked := make([]pgtype.UUID, len(ids))
+	for i, id := range ids {
+		asked[i] = pgUUID(&id)
+	}
+	rows, err := s.q.EntriesByID(ctx, asked)
+	if err != nil {
+		return nil, fmt.Errorf("auditstore: entries by ID: %w", err)
+	}
+	out := make([]audit.Entry, len(rows))
+	for i, r := range rows {
+		if out[i], err = toEntry(row(r)); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // Checkpoints implements audit.LedgerReader.
 func (s *Store) Checkpoints(ctx context.Context) ([]audit.Checkpoint, error) {
 	rows, err := s.q.ListCheckpoints(ctx)

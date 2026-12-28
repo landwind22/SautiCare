@@ -36,7 +36,7 @@ No dispatch-path impact while the version in force stays loaded. A wrong landmar
      (
        ids=$(sed -n 's/^ *- //p' "$CATALOGUE") && test -n "$ids" && test -d "$SAUTI_SOUNDS_DIR" || exit 1
        for id in $ids; do
-         find "$SAUTI_SOUNDS_DIR/$(dirname "$id")" -name "$(basename "$id").*" -size +0 2>/dev/null | grep -q . || echo "$id"
+         find -L "$SAUTI_SOUNDS_DIR/$(dirname "$id")" -maxdepth 1 -type f -name "$(basename "$id").*" -size +0 2>/dev/null | grep -q . || echo "$id"
        done
        echo checked
      )

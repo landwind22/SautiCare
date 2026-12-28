@@ -97,6 +97,7 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | Phone-like string in an event payload | `internal/platform/pg/relay_integration_test.go::TestAuditEntryNeverCarriesPayloadContent` |
 | Audit store down for minutes | `internal/audit/relay_test.go::TestRelayCatchesUpAfterLedgerOutage` |
 | Missing monthly partition | `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported` |
+| A new partition gives up a lock that a long read of the event log keeps from it, after half a second, so a report behind it is written | `internal/platform/pg/opstore/audit_integration_test.go::TestAReportDoesNotWaitForAPartition` |
 
 ## Review focus (M2 plan, Part A)
 
@@ -367,3 +368,16 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | A place without a name leaves no gap, and a typed ŋ is kept as ng' and normalised like the stored names | `internal/respond/ussd_test.go::TestAnUnnamedPlaceLeavesNoGap`; `internal/platform/channels/sms_test.go::TestAnSMSHasNoGapForAnUnnamedPlace`; `internal/intake/machine_test.go::TestLugandaEngIsAcceptedAsNgApostrophe`; `internal/location/gazetteer_test.go::TestNormalise` |
 | A file in which two places of one ward share a name, as a caller's text is compared, is refused. A version that was loaded before this rule is not checked again | `internal/location/gazetteer_test.go::TestPlacesOfAWardHaveDifferentNames` |
 | The approved wording, the real code and number, and the recordings | none: they need the PI, the networks and the studio |
+
+## No record goes missing unseen (ADR-0071)
+
+| Capability / invariant | Proof |
+|---|---|
+| Nobody changes or removes an event or an outbox row. The relay marks a row as delivered, once. No role that a program uses can take a trigger off | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers` |
+| A record that an owner deleted, changed or wrote past the write path is named, before the relay had it or after, as long as the record or its entry is left. If somebody deletes both before the relay had them, or changes both so that they agree, nothing names it. Nor does a change to `actor_kind`, `seq` or `idem_key` of an event show, which are in no hash (ADR-0071). By default the check leaves out the records of the last 5 minutes. The record alone is enough to find it | `internal/platform/pg/opstore/audit_integration_test.go::TestAuditGapsFindsARewrittenRecord`, `::TestAnEntryFitsTheRecordThatItNames`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`; `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap` |
+| A store that cannot be read is no proof | `internal/audit/reconcile_test.go::TestCoverageFailsWhenAStoreCannotBeRead`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverageNeedsBothStores` |
+| The runbook's script moves stray events and keeps the protection | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookMovesStrayEvents` |
+| A poison row of the outbox can be corrected by the runbook's script, only from the record that a person has found to be the row's, and only if both have the transaction number that this person compared, and the row has that record's salted hash. The outbox is protected again. A database without the row passes the script | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookCorrectsAPoisonRow` |
+| A store with an event in the DEFAULT partition can still take the protection of its logs | `internal/platform/pg/schemas_integration_test.go::TestAStrayEventDoesNotStopTheUpgrade` |
+| The check shows IDs and Sauti's own event types only, also about a row that somebody wrote by hand | `internal/audit/reconcile_test.go::TestAGapShowsOnlySautisOwnTypes`; `internal/platform/pg/opstore/audit_integration_test.go::TestTheCheckKnowsEveryTypeThatSautiWrites`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage` |
+| An owner who deletes an event and its entry before the relay delivers it leaves a trace on another machine | none: it needs pgAudit on the real host (P0, R-16) |

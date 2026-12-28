@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -104,13 +105,26 @@ func HideDSN(err error) error {
 // path can hang indefinitely (spec §7.5), and an application_name for
 // pg_stat_activity.
 func Connect(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool.Pool, error) {
+	return connect(ctx, dsn, appName, maxConns, 5*time.Second)
+}
+
+// WholeStore is the limit of a statement that reads a whole store: a check at night
+// has to end on a large store too (sautictl verify-coverage).
+const WholeStore = 30 * time.Minute
+
+// ConnectWholeStore is Connect with that limit.
+func ConnectWholeStore(ctx context.Context, dsn, appName string, maxConns int32) (*pgxpool.Pool, error) {
+	return connect(ctx, dsn, appName, maxConns, WholeStore)
+}
+
+func connect(ctx context.Context, dsn, appName string, maxConns int32, statement time.Duration) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, HideDSN(err)
 	}
 	cfg.MaxConns = maxConns
 	cfg.ConnConfig.RuntimeParams["application_name"] = appName
-	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
+	cfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(statement.Milliseconds(), 10)
 	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "30000"
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverKeepalives)
 	cfg.HealthCheckPeriod = 10 * time.Second
