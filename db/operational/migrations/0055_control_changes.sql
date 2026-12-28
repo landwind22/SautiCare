@@ -82,8 +82,8 @@ $$;
 CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON op.responders
     FOR EACH ROW EXECUTE FUNCTION op.log_responder();
 
---    The configuration in force: a gazetteer that was loaded. Its kind and version
---    can be any text, also a name. So the row shows only the checksum of the file.
+--    The list of gazetteers that were loaded, not which one a program uses. The kind
+--    and the version can be any text, also a name. So only the checksum is shown.
 CREATE FUNCTION op.log_config_fingerprint(p text) RETURNS jsonb
 LANGUAGE sql IMMUTABLE
 AS $$ SELECT jsonb_build_object('fingerprint', CASE WHEN p ~ '^sha256:[0-9a-f]{64}$' THEN p ELSE '(no sha256)' END) $$;

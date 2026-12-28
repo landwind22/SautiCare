@@ -386,5 +386,5 @@ All are built and off. They close no requirement above, and nobody at the Minist
 
 | Capability / invariant | Proof |
 |---|---|
-| Each change of a responder's row or duty time and of the gazetteer in force, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
+| Each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
 | A new table needs a decision on how its changes reach the ledger | `internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot` |

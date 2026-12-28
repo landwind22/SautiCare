@@ -117,7 +117,7 @@ threats:
     mitigations:
       - No command picks a responder for an incident. Staff can suspend, resume, split and close, and can change one responder's duty or checks, which decides whether alerts reach them. Each is recorded with their identity
       - Every decision is an event mirrored into the hash-chained audit ledger
-      - "ADR-0072: each change of a responder's row or duty time and of the gazetteer in force, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has a ledger entry, written by a trigger on the table, so a change made at a terminal is logged too. The entry names the database role, not the person (F-46)"
+      - "ADR-0072: each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has a ledger entry, written by a trigger on the table, so a change made at a terminal is logged too. The entry names the database role, not the person (F-46)"
     verified_by:
       - internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged
       - internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot
