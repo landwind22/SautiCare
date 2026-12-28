@@ -85,6 +85,18 @@ func TestVerifyCoverage(t *testing.T) {
 	verify("0s", 0, "entries queued=3 in the ledger=3 gaps=0")
 
 	owner := c.Owner(t, pg.StoreOperational)
+	// A large store takes longer than the 5 s of a statement on the dispatch path.
+	slow, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slow.Exec(ctx, "LOCK TABLE op.incident_events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	free := time.AfterFunc(5500*time.Millisecond, func() { _ = slow.Commit(ctx) })
+	defer free.Stop()
+	verify("0s", 0)
+
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pgtest.Rewrite(ctx, owner, sql, args...); err != nil {
