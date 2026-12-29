@@ -280,7 +280,11 @@ tests:
         values: '1 1 0x12'
       - series: 'up{job="ivr-controller", instance="ivr-controller-a"}'
         values: '1x14'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-b"}'
+        values: '1x14'
       - series: 'up{job="outbox-relay", instance="outbox-relay-a"}'
+        values: '1x14'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-b"}'
         values: '1x14'
     alert_rule_test:
       - eval_time: 9m
@@ -291,7 +295,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warn, job: console-api }
             exp_annotations: &consoleGone
-              summary: console-api has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              summary: "console-api: Prometheus has had fewer than two instances to ask for 10 minutes; a second failure of this service may stop it."
               runbook: docs/runbooks/instance-down.md
       - eval_time: 12m # intake-gw-b since 1m, dispatch-worker-b since 2m
         alertname: SautiInstanceDown
@@ -300,11 +304,11 @@ tests:
             exp_annotations: *consoleGone
           - exp_labels: { severity: warn, job: intake-gw, instance: intake-gw-b }
             exp_annotations:
-              summary: intake-gw (intake-gw-b) has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              summary: "intake-gw: intake-gw-b has not answered Prometheus for 10 minutes; a second failure of this service may stop it."
               runbook: docs/runbooks/instance-down.md
           - exp_labels: { severity: warn, job: dispatch-worker, instance: dispatch-worker-b }
             exp_annotations:
-              summary: dispatch-worker (dispatch-worker-b) has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              summary: "dispatch-worker: dispatch-worker-b has not answered Prometheus for 10 minutes; a second failure of this service may stop it."
               runbook: docs/runbooks/instance-down.md
 
   - name: a restart, and a job that is not Sauti's, are quiet
@@ -315,11 +319,19 @@ tests:
         values: '1x14 0x8 1x6'
       - series: 'up{job="dispatch-worker", instance="dispatch-worker-a"}'
         values: '1x30'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-b"}'
+        values: '1x30'
       - series: 'up{job="ivr-controller", instance="ivr-controller-a"}'
+        values: '1x30'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-b"}'
         values: '1x30'
       - series: 'up{job="outbox-relay", instance="outbox-relay-a"}'
         values: '1x30'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-b"}'
+        values: '1x30'
       - series: 'up{job="console-api", instance="console-api-a"}'
+        values: '1x30'
+      - series: 'up{job="console-api", instance="console-api-b"}'
         values: '1x30'
       - series: 'up{job="node", instance="site-a"}'
         values: '0x30'
@@ -333,6 +345,41 @@ tests:
       - eval_time: 30m
         alertname: SautiInstanceDown
         exp_alerts: []
+
+  # The other target answers, so up is never 0 and the job is never absent.
+  - name: an instance that has left the scrape configuration warns
+    input_series:
+      - series: 'up{job="intake-gw", instance="intake-gw-a"}'
+        values: '1x30'
+      - series: 'up{job="intake-gw", instance="intake-gw-b"}'
+        values: '1x5 stale'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-a"}'
+        values: '1x30'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-b"}'
+        values: '1x30'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-a"}'
+        values: '1x30'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-b"}'
+        values: '1x30'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-a"}'
+        values: '1x30'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-b"}'
+        values: '1x30'
+      - series: 'up{job="console-api", instance="console-api-a"}'
+        values: '1x30'
+      - series: 'up{job="console-api", instance="console-api-b"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SautiInstanceDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SautiInstanceDown
+        exp_alerts:
+          - exp_labels: { severity: warn, job: intake-gw }
+            exp_annotations:
+              summary: "intake-gw: Prometheus has had fewer than two instances to ask for 10 minutes; a second failure of this service may stop it."
+              runbook: docs/runbooks/instance-down.md
 
   # console-api observability and security alerts.
   - name: console-api healthy target is quiet
@@ -799,6 +846,32 @@ tests:
       - eval_time: 10h
         alertname: SautiAuditCheckpointsStopped
         exp_alerts: []
+
+  # The runbook's last case: the leader changes before an interval ends. A minute
+  # without one, every 50 minutes, must not hold the page back for ever.
+  - name: checkpoints that stop page although the leader keeps changing
+    input_series:
+      - series: 'sauti_audit_checkpoints_total{instance="outbox-relay-a"}'
+        values: '0x300'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x49 0 1x49 0 1x49 0 1x49 0 1x49 0 1x49 0'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-a"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: The relay leads but has signed no audit checkpoint for over 2 hours, so a change to the ledger would go unseen.
+              runbook: docs/runbooks/audit-ledger-verification-failure.md
+      - eval_time: 1h15m # 25 minutes after the first gap
+        alertname: SautiEventPartitionsMissing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Events are in the DEFAULT partition, or the next 2 months have no partition or cannot be read; dispatch is unaffected.
+              runbook: docs/runbooks/event-partition-maintenance.md
 
   - name: three months of partitions ahead are quiet, also beside a standby and while the store cannot be read once
     input_series:

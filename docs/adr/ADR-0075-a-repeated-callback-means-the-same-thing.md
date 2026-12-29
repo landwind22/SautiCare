@@ -28,6 +28,8 @@ By the session. A final screen ends the session, and the next time that the resp
 
 So the same key press leads to the same step, is recorded once, and gets the same screen.
 
+Two sessions of one responder can send the same status at the same moment, and their keys differ. `op.record_field_status` therefore locks the incident before it looks for the event. The second session waits, finds the event of the first one, and gets the same answer.
+
 ## Considered Options
 
 * **Keys for each session, and a view from before its answer** (chosen).
@@ -44,4 +46,4 @@ So the same key press leads to the same step, is recorded once, and gets the sam
 
 ## Confirmation
 
-`internal/platform/pg/opstore/respond_integration_test.go::TestARepeatedMenuCallbackChangesNothing` sends each answer three times, from the acceptance to the health facility, on a real database. `internal/respond/ussd_test.go::TestARepeatedStatusCallbackRecordsOneStatus`, `::TestASecondReportOfAnUnsafeSceneIsRecorded` and `::TestARepeatedAcceptSaysAgainWhereToGo` do the same for each rule alone.
+`internal/platform/pg/opstore/respond_integration_test.go::TestARepeatedMenuCallbackChangesNothing` sends each answer three times, from the acceptance to the health facility, on a real database. `internal/respond/ussd_test.go::TestARepeatedStatusCallbackRecordsOneStatus`, `::TestASecondReportOfAnUnsafeSceneIsRecorded` and `::TestARepeatedAcceptSaysAgainWhereToGo` do the same for each rule alone. `internal/platform/pg/opstore/field_integration_test.go::TestTwoSessionsRecordOneStatus` sends one status from two sessions at once.

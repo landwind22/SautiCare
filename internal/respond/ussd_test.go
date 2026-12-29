@@ -581,6 +581,25 @@ func TestARepeatedAcceptSaysAgainWhereToGo(t *testing.T) {
 	}
 }
 
+// The alert was accepted by voice while the menu was open. In this session "1" is
+// the acceptance, so the screen must not offer it as the field menu.
+func TestTheMenuOffersOnlyWhatTheKeyDoes(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned, a.AcceptedInSession = dispatch.OutcomeAccepted, true, true
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true, accept: dispatch.Accepted}
+	s := service(t, f, false)
+	if sc := dial(t, s, "9"); sc.End || strings.Contains(sc.Text, "\n1 ") || !strings.Contains(sc.Text, "\n3 ") {
+		t.Errorf("accepted during the session, the menu is %q", sc.Text)
+	}
+	f.alert.AcceptedInSession = false
+	if sc := dialIn(t, s, "later", ""); !strings.Contains(sc.Text, "\n1 ") {
+		t.Errorf("a later session is not offered the field menu: %q", sc.Text)
+	}
+	if sc := dialIn(t, s, "later", "1"); sc.End {
+		t.Errorf("a later session does not reach the field menu: %q", sc.Text)
+	}
+}
+
 func TestAssignedMenuNeverShowsACallerNumber(t *testing.T) {
 	a := pending(responder.RoleVHT)
 	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true

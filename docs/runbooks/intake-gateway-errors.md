@@ -56,6 +56,29 @@ Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-a
 2. Token mismatch: update the callback URL at Africa's Talking, or roll back the token change. Rotate the token if it may have leaked.
 3. While responders have no menu, tell the coordinator lead by voice. Until it clears, the coordinators call the responders they need.
 4. While the watchdog or the sweeper fails, somebody must look in their place. As `op_readonly`, every 5 minutes: the backlog query of [dispatch-worker-down.md](dispatch-worker-down.md#diagnosis) (step 2) for the watchdog, and for the sweeper `SELECT reference, severity, danger, ward, updated_at FROM op.incidents WHERE t2 IS NULL AND state NOT IN ('closed', 'merged') AND NOT escalated AND (danger = 'yes' OR severity = 'red' OR ward IS NOT NULL) AND ward IS DISTINCT FROM 'elsewhere' AND updated_at < now() - interval '2 minutes' ORDER BY updated_at;`. Hand every line to the coordinator on duty.
+
+   With `red_to_coordinator` on, the sweeper also rings about each red report that the coordinator line has not rung about yet. The query above does not find them all, because dispatch may already be under way. Run this one too, as `op_readonly`, and tell the coordinator on duty of every line:
+
+   ```sql
+   SELECT i.reference, i.ward, i.landmark, i.created_at FROM op.incidents i
+    WHERE i.state NOT IN ('closed', 'merged')
+      AND NOT EXISTS (SELECT FROM op.incident_events e
+                       WHERE e.incident_id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                         AND e.type = 'incident.escalated' AND e.payload ->> 'reason' = 'red_report')
+      AND EXISTS (SELECT FROM op.incidents r
+                   WHERE r.id = ANY (array_append(ARRAY(SELECT k::uuid FROM jsonb_object_keys(i.absorbed) AS k), i.id))
+                     AND r.landmark IS NOT NULL AND r.created_at >= now() - interval '1 day'
+                     AND (r.channel <> 'console'
+                          OR r.last_screen < 8
+                             AND NOT EXISTS (SELECT FROM op.incident_events h
+                                              WHERE h.incident_id = r.id AND h.actor_kind = 'caller'
+                                                AND h.recorded_at >= now() - interval '2 minutes'))
+                     AND EXISTS (SELECT FROM op.incident_events c
+                                  WHERE c.incident_id = r.id AND c.type = 'incident.classified' AND c.payload ->> 'severity' = 'red'))
+    ORDER BY i.created_at;
+   ```
+
+   The query goes on naming a case that you have passed on, because only the ring is recorded. Keep a list of the references that the coordinator has.
 5. If USSD stays down, tell the coordinator to rely on the IVR line and the fallback procedure.
 
 ## Escalation

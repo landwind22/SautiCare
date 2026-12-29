@@ -157,6 +157,47 @@ func TestAnOldLeaderTakesItsGaugesDown(t *testing.T) {
 	})
 }
 
+// One process can lead twice in a row. A watcher of the first term that was still
+// reading when the term ended must not clear what the second term has set.
+func TestATermEndsWithItsWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		m := newRelayMetrics(reg)
+		log := slog.New(slog.DiscardHandler)
+		ctx, end := context.WithCancel(t.Context())
+		slow := slowPartitions{time.Minute}
+		first := make(chan error, 1)
+		untilEnd := func(c context.Context) error { <-c.Done(); return c.Err() }
+		go func() {
+			first <- during(ctx, untilEnd, func(c context.Context) { m.watchPartitions(c, log, 5*time.Minute, slow) })
+		}()
+		synctest.Wait()
+		end()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		ctx, end = context.WithCancel(t.Context())
+		defer end()
+		var store partitions
+		store.Store(&partitionState{ahead: 3})
+		go during(ctx, untilEnd, func(c context.Context) { m.watchPartitions(c, log, 5*time.Minute, &store) })
+		time.Sleep(2 * time.Minute) // longer than the read that the first term left
+		if ahead, _ := reg.Value("sauti_event_partitions_ahead"); ahead != 3 {
+			t.Errorf("%v months ahead in the second term, want 3", ahead)
+		}
+	})
+}
+
+// slowPartitions answers after a time, also when nobody waits any longer.
+type slowPartitions struct{ after time.Duration }
+
+func (s slowPartitions) DefaultPartitionRows(context.Context) (int64, error) {
+	time.Sleep(s.after)
+	return 0, nil
+}
+
+func (s slowPartitions) EventPartitionsAhead(context.Context) (int, error) { return 3, nil }
+
 // F-17: a deployment that still names the relay's address SAUTI_HTTP_ADDR keeps
 // it, with a warning; the one name every process uses wins when both are set.
 func TestTheRelayStillReadsItsOldAddressVariable(t *testing.T) {

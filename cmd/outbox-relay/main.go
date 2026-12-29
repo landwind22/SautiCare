@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"sautihealth.com/sauti/internal/audit"
@@ -116,6 +117,20 @@ func (m relayMetrics) checkpointEvery(ctx context.Context, log *slog.Logger, eve
 			m.checkpointed(log, c, err)
 		}
 	}
+}
+
+// during runs do for one leadership term with the workers beside it, and returns
+// when all of them have ended. A worker that outlived its term would set back a
+// gauge that the next term has already set.
+func during(ctx context.Context, do func(context.Context) error, workers ...func(context.Context)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	for _, w := range workers {
+		wg.Go(func() { w(ctx) })
+	}
+	return do(ctx)
 }
 
 // partitionStore is what watchPartitions reads.
@@ -259,18 +274,22 @@ func run(log *slog.Logger) error {
 		if anchor != nil {
 			log.Info("checkpointer anchored on witness", "seq", anchor.Seq)
 		}
-		// Monthly event partitions three months ahead, so no event lands in
-		// the default partition (runbook: event-partition-maintenance.md).
-		go func() {
-			if err := ops.MaintainEventPartitions(lctx, partitionMonthsAhead, 24*time.Hour, log); err != nil && !errors.Is(err, context.Canceled) {
-				log.Error("event partition maintenance stopped", "err", err)
-			}
-		}()
-		go m.watchPartitions(lctx, log, partitionWatch, ops)
-		go m.checkpointEvery(lctx, log, cfg.Platform.CheckpointInterval.Duration, cp.Checkpoint)
-		return m.relayPastPoison(lctx, log, poisonRetry, func(c context.Context) error {
-			return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
-		})
+		return during(lctx, func(c context.Context) error {
+			return m.relayPastPoison(c, log, poisonRetry, func(c context.Context) error {
+				return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
+			})
+		},
+			// Monthly event partitions three months ahead, so no event lands in
+			// the default partition (runbook: event-partition-maintenance.md).
+			func(c context.Context) {
+				if err := ops.MaintainEventPartitions(c, partitionMonthsAhead, 24*time.Hour, log); err != nil && !errors.Is(err, context.Canceled) {
+					log.Error("event partition maintenance stopped", "err", err)
+				}
+			},
+			func(c context.Context) { m.watchPartitions(c, log, partitionWatch, ops) },
+			func(c context.Context) {
+				m.checkpointEvery(c, log, cfg.Platform.CheckpointInterval.Duration, cp.Checkpoint)
+			})
 	}
 	leader := make(chan error, 1)
 	go func() { leader <- pg.RunAsLeader(ctx, opPool, leaderKey, 5*time.Second, term) }()
