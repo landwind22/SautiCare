@@ -5,7 +5,7 @@
 | Owner | Platform engineering on call |
 | Severity | SEV-3 (SEV-2 above 30 minutes) |
 | Alert / trigger | `SautiOutboxRelayLag`, `SautiOutboxLeaderMissing`; `sauti_outbox_lag_seconds` > 60 for 5 minutes on the active outbox-relay; the oldest pending audit outbox row, measured in the database, older than 60 s for 5 minutes; no session holding the relay leader lock for 1 minute |
-| Last reviewed: | 2026-12-23 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -17,7 +17,7 @@ Audit outbox rows are not reaching the ledger quickly. The outbox keeps every ro
 
 * `SautiOutboxRelayLag`: `max(sauti_outbox_lag_seconds) > 60` for 5 minutes. Dispatch is unaffected.
 * `SautiOutboxLeaderMissing`: `sum(sauti_outbox_leader) != 1` or the series is absent, for 2 minutes. Pair this with the lag alert: lag is trusted only while one relay leads.
-* Metric `sauti_outbox_lag_seconds` (outbox-relay `/metrics`), alert at > 60 s for 5 min. Only a running leader sets it, after a successful claim. It keeps its last value while claims fail, and it vanishes when the relay exits, so on its own it misses a stopped, leaderless or disconnected relay. The next two checks run against the operational database and do not depend on the relay.
+* Metric `sauti_outbox_lag_seconds` (outbox-relay `/metrics`), alert at > 60 s for 5 min. Only a running leader sets it, after a successful claim. It keeps its last value while claims fail, goes back to 0 when the instance stops leading, and vanishes when the relay exits, so on its own it misses a stopped, leaderless or disconnected relay. The next two checks run against the operational database and do not depend on the relay.
 * **Pending-row age** (role `op_readonly`); alert when above 60 for 5 min:
   `SELECT coalesce(extract(epoch FROM clock_timestamp() - min(created_at)), 0) AS oldest_pending_seconds FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL;`
 * **Leader present** (role `op_readonly`). The active relay holds the session advisory lock `7347002` (`leaderKey` in `cmd/outbox-relay/main.go`) on the operational database. Alert when this returns 0 for 1 min:

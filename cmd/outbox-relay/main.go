@@ -44,6 +44,9 @@ const leaderKey = 7347002
 // incident_events partitions.
 const partitionMonthsAhead = 3
 
+// partitionWatch is how often the leader looks at the partitions.
+const partitionWatch = 5 * time.Minute
+
 type relayMetrics struct {
 	relayed  *metrics.Counter
 	lag      *metrics.Gauge
@@ -52,6 +55,8 @@ type relayMetrics struct {
 	diverged *metrics.Gauge
 	leader   *metrics.Gauge
 	halted   *metrics.Gauge
+	stray    *metrics.Gauge
+	ahead    *metrics.Gauge
 }
 
 func newRelayMetrics(reg *metrics.Registry) relayMetrics {
@@ -63,6 +68,8 @@ func newRelayMetrics(reg *metrics.Registry) relayMetrics {
 		diverged: reg.Gauge("sauti_audit_chain_diverged", "1 when the ledger no longer matches the last witnessed checkpoint."),
 		leader:   reg.Gauge("sauti_outbox_leader", "1 while this instance holds the relay leader lock."),
 		halted:   reg.Gauge("sauti_outbox_halted", "1 while a poison row holds the audit relay."),
+		stray:    reg.Gauge("sauti_event_default_partition_rows", "Events in the DEFAULT partition, as the leader last read them."),
+		ahead:    reg.Gauge("sauti_event_partitions_ahead", "Coming months that have their event partition, up to the first that has none; 0 when the leader cannot read them, and on a standby."),
 	}
 }
 
@@ -88,6 +95,62 @@ func (m relayMetrics) checkpointed(log *slog.Logger, c audit.Checkpoint, err err
 		m.diverged.Set(0) // the witnessed history holds again
 		m.checkpts.Add(1)
 		log.Info("audit checkpoint signed", "seq", c.Seq)
+	}
+}
+
+// Each loop below runs for one leadership term and is the only one that sets its
+// gauges in it, so it is also the one that sets them back when the term ends: an
+// old leader must not go on reporting beside a healthy new one.
+
+// checkpointEvery signs a checkpoint at each interval until the term ends.
+func (m relayMetrics) checkpointEvery(ctx context.Context, log *slog.Logger, every time.Duration, sign func(context.Context) (audit.Checkpoint, error)) {
+	defer m.diverged.Set(0)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			c, err := sign(ctx)
+			m.checkpointed(log, c, err)
+		}
+	}
+}
+
+// partitionStore is what watchPartitions reads.
+type partitionStore interface {
+	DefaultPartitionRows(ctx context.Context) (int64, error)
+	EventPartitionsAhead(ctx context.Context) (int, error)
+}
+
+// watchPartitions exports the state of the event partitions, at once and then at
+// each interval, until the term ends. What it cannot read counts as no month
+// ahead, so that the alert also covers a watch that is blind.
+func (m relayMetrics) watchPartitions(ctx context.Context, log *slog.Logger, every time.Duration, s partitionStore) {
+	defer func() {
+		m.stray.Set(0)
+		m.ahead.Set(0)
+	}()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		stray, err := s.DefaultPartitionRows(ctx)
+		ahead, aerr := s.EventPartitionsAhead(ctx)
+		if err := errors.Join(err, aerr); err != nil {
+			m.ahead.Set(0)
+			if ctx.Err() == nil {
+				log.Warn("the event partitions cannot be read (runbook: docs/runbooks/event-partition-maintenance.md)", "err", err)
+			}
+		} else {
+			m.stray.Set(float64(stray))
+			m.ahead.Set(float64(ahead))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 
@@ -203,19 +266,8 @@ func run(log *slog.Logger) error {
 				log.Error("event partition maintenance stopped", "err", err)
 			}
 		}()
-		go func() {
-			t := time.NewTicker(cfg.Platform.CheckpointInterval.Duration)
-			defer t.Stop()
-			for {
-				select {
-				case <-lctx.Done():
-					return
-				case <-t.C:
-					c, err := cp.Checkpoint(lctx)
-					m.checkpointed(log, c, err)
-				}
-			}
-		}()
+		go m.watchPartitions(lctx, log, partitionWatch, ops)
+		go m.checkpointEvery(lctx, log, cfg.Platform.CheckpointInterval.Duration, cp.Checkpoint)
 		return m.relayPastPoison(lctx, log, poisonRetry, func(c context.Context) error {
 			return relay.Run(c, cfg.Platform.RelayPollInterval.Duration)
 		})
@@ -239,9 +291,13 @@ const poisonRetry = time.Minute
 // halted gauge can then be scraped, checkpoints and partitions are kept up,
 // and the relay goes on by itself once the row is corrected. An exit would do
 // none of that: a supervisor's restarts reset the counter before Prometheus
-// ever read it. When the term ends, the gauge is the next leader's to raise.
+// ever read it. When the term ends, this gauge and the lag are the next leader's
+// to raise.
 func (m *relayMetrics) relayPastPoison(ctx context.Context, log *slog.Logger, retry time.Duration, run func(context.Context) error) error {
-	defer m.halted.Set(0)
+	defer func() {
+		m.halted.Set(0)
+		m.lag.Set(0)
+	}()
 	for {
 		err := run(ctx)
 		if !errors.Is(err, audit.ErrPoisonRow) {
