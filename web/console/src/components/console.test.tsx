@@ -174,7 +174,14 @@ describe("Console component safety & workflow guarantees", () => {
     });
 
     await act(async () => {
-      root.render(<RevealDialog incidentId="inc-1" reference="SD-1001" onClose={() => {}} />);
+      root.render(
+        <RevealDialog
+          incidentId="inc-1"
+          reference="SD-1001"
+          callbackGiven={false}
+          onClose={() => {}}
+        />,
+      );
     });
 
     const revealBtn = Array.from(container.querySelectorAll("button")).find((b) =>
@@ -286,7 +293,14 @@ describe("Console component safety & workflow guarantees", () => {
     vi.useFakeTimers();
     mocks.revealCallerPhone.mockResolvedValueOnce({ phoneE164: "+256771000123", ttlSeconds: 60 });
     await act(async () => {
-      root.render(<RevealDialog incidentId="inc-1" reference="SD-1001" onClose={() => {}} />);
+      root.render(
+        <RevealDialog
+          incidentId="inc-1"
+          reference="SD-1001"
+          callbackGiven={false}
+          onClose={() => {}}
+        />,
+      );
     });
     await press(container.querySelector<HTMLInputElement>('input[type="radio"]'));
     await press(button(container, "Log & reveal"));

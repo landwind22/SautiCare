@@ -153,7 +153,9 @@ it("an action pressed while offline is refused at once, and is never sent later"
 });
 
 it("a caller's number asked for while offline is refused, and is never asked for later", async () => {
-  await show(<RevealDialog incidentId="i" reference="SD-1" onClose={() => {}} />);
+  await show(
+    <RevealDialog incidentId="i" reference="SD-1" callbackGiven={false} onClose={() => {}} />,
+  );
   await act(async () => container.querySelector<HTMLInputElement>("input[type=radio]")?.click());
   await go("offline");
   await press("Log & reveal");

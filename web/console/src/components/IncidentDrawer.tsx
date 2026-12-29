@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, Lock, Split } from "lucide-react";
+import { Check, Lock, PhoneCall, Split } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
+import type { ForwardView, IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "../lib/activity";
 import { type ConsoleRole, canControlDispatch, canRevealPhone } from "../lib/auth";
 import { consoleClient } from "../lib/client";
@@ -45,6 +45,11 @@ function payloadText(payloadJson: string, key: string): string {
   } catch {
     return "";
   }
+}
+
+/** The code stands in for a centre that has left the gazetteer. */
+function centreName(forward: ForwardView): string {
+  return forward.name || forward.facilityId;
 }
 
 function escalationSummary(payloadJson: string): string {
@@ -261,6 +266,14 @@ export function IncidentDrawer({
     onError: (err) => outcome.fail(err, "Close incident"),
   });
 
+  const forwardMut = useMutation({
+    mutationFn: async (forward: ForwardView) => {
+      await consoleClient.acknowledgeForward({ incidentId, facilityId: forward.facilityId });
+    },
+    onSuccess: (_data, forward) => done(`${centreName(forward)} is recorded as taking this case.`),
+    onError: (err) => outcome.fail(err, "Record the health centre's answer"),
+  });
+
   const splitMut = useMutation({
     mutationFn: async (vars: { memberId: string; expectedMergeSeq: bigint }) => {
       await consoleClient.splitIncident({ survivorId: incidentId, ...vars });
@@ -438,15 +451,37 @@ export function IncidentDrawer({
                 <Section title={`Facility forwards (${detail.forwards.length})`}>
                   <ul className="divide-y divide-line tabular-nums">
                     {detail.forwards.map((fw) => (
-                      <li key={`${fw.facilityId}-${fw.gazetteerVersion}`} className="py-2">
-                        <span className="font-mono font-semibold text-ink">{fw.facilityId}</span>
-                        <span className="block text-muted">
-                          {fw.acknowledgedAt
-                            ? `Acknowledged ${formatEAT(fw.acknowledgedAt)}`
-                            : fw.timedOutAt
-                              ? `Timed out ${formatEAT(fw.timedOutAt)}`
-                              : `Sent ${formatEAT(fw.sentAt)}`}
-                        </span>
+                      <li
+                        key={`${fw.facilityId}-${fw.gazetteerVersion}`}
+                        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2"
+                      >
+                        <div className="min-w-0 flex-1 basis-48">
+                          <span className="font-semibold text-ink">{centreName(fw)}</span>
+                          <span className="block text-muted">
+                            {fw.acknowledgedAt
+                              ? `Acknowledged ${formatEAT(fw.acknowledgedAt)}`
+                              : fw.timedOutAt
+                                ? `No answer by ${formatEAT(fw.timedOutAt)}`
+                                : `Sent ${formatEAT(fw.sentAt)}`}
+                          </span>
+                          {fw.phone ? (
+                            <span className="block text-ink">Phone {fw.phone}</span>
+                          ) : null}
+                        </div>
+                        {canControlDispatch(role) && open && !fw.acknowledgedAt ? (
+                          <ConfirmButton
+                            icon={PhoneCall}
+                            busy={forwardMut.isPending}
+                            subject={fw.facilityId}
+                            confirmTitle={`Did ${centreName(fw)} say by phone that it takes ${inc.reference}?`}
+                            consequence="Sauti calls no other health centre for this case, and tells the caller that this one has the request. The search for a responder goes on. This cannot be undone."
+                            confirmLabel="Record that it takes the case"
+                            onConfirm={() => forwardMut.mutate(fw)}
+                          >
+                            Took the case by phone
+                            <span className="sr-only"> {centreName(fw)}</span>
+                          </ConfirmButton>
+                        ) : null}
                       </li>
                     ))}
                   </ul>
@@ -496,6 +531,7 @@ export function IncidentDrawer({
           <RevealDialog
             incidentId={inc.id}
             reference={inc.reference}
+            callbackGiven={detail?.callbackNumberGiven ?? false}
             onClose={() => setRevealOpen(false)}
           />
         ) : null}

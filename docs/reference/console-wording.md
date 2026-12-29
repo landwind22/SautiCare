@@ -40,6 +40,18 @@ When the console cannot read how the call was merged, the button is off and this
 
 > Unable to check how this call was merged, so it cannot be split yet.
 
+## Record that a health centre took the case
+
+Asked by the coordinator and the Medical Director's role, from an open incident, for each health centre that has the request and has not acknowledged it. The coordinator presses "Took the case by phone" when somebody at the centre has said so on the telephone.
+
+> Did {health centre} say by phone that it takes {reference}?
+
+> Sauti calls no other health centre for this case, and tells the caller that this one has the request. The search for a responder goes on. This cannot be undone.
+
+The button reads:
+
+> Record that it takes the case
+
 ## Suspend dispatch
 
 > Suspend dispatch for every incident?

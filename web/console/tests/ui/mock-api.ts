@@ -335,10 +335,32 @@ const RPC: Record<string, Handler> = {
           },
         ],
         assignments: [{ role: "vht", responderId: uuid(502), acceptedAt: ago(3 * MIN) }],
-        forwards: [{ facilityId: "fac-mulago-nrh", gazetteerVersion: "g1", sentAt: ago(2 * MIN) }],
+        forwards: [
+          {
+            facilityId: "fac-kawempe-nrh",
+            gazetteerVersion: "g1",
+            sentAt: ago(4 * MIN),
+            timedOutAt: ago(3 * MIN),
+            name: "Kawempe National Referral Hospital",
+            phone: "+256700000001",
+          },
+          {
+            facilityId: "fac-mulago-nrh",
+            gazetteerVersion: "g1",
+            sentAt: ago(2 * MIN),
+            name: "Mulago National Referral Hospital",
+            phone: "+256700000002",
+          },
+        ],
+        callbackNumberGiven: n === 0,
       },
     };
   }),
+  // Case 77 is closed, so only this search finds it.
+  FindIncident: reply(pb.FindIncidentResponseSchema, (b) => ({
+    incidentId: b["reference"] === "1772047787" ? uuid(77) : "",
+  })),
+  AcknowledgeForward: reply(pb.AcknowledgeForwardResponseSchema, () => ({ recorded: true })),
   ListTasks: reply(pb.ListTasksResponseSchema, (_b, s) =>
     s === "empty"
       ? {}

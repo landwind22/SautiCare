@@ -683,3 +683,50 @@ test("the theme choice is kept, and controls keep an edge in forced colours", as
   expect(edges).not.toContain(canvas);
   expect(edges).not.toContain("rgba(0, 0, 0, 0)");
 });
+
+test("a coordinator finds a closed case, records a health centre's answer, and calls back the right number", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (/AcknowledgeForward|RevealCallerPhone/.test(r.url())) sent.push(r.postDataJSON());
+  });
+  const passesAxe = async (what: string) => {
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect.soft(violations.map((v) => `${what}: ${v.id}`)).toEqual([]);
+  };
+  await signIn(context, baseURL);
+  await openView(page, "board");
+  const search = page.getByRole("searchbox", { name: "Search incidents" });
+
+  await search.fill("177 204 7787");
+  await expect(page.getByText("Case 1772047787 is not in the list below")).toBeVisible();
+  await passesAxe("a found case");
+  await page.getByRole("button", { name: "Open case" }).click();
+  await expect(page.getByRole("dialog", { name: "177-204-7787" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await search.fill("177 204 7788");
+  await expect(page.getByText("No case has the reference 1772047788")).toBeVisible();
+
+  await search.fill("100 204 7710");
+  await page.getByRole("table").getByRole("button", { name: "100-204-7710" }).click();
+  await page.getByRole("button", { name: "Took the case by phone Mulago" }).click();
+  await expect(page.getByRole("alertdialog", { name: /^Did Mulago/ })).toBeVisible();
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: "Record that it takes the case" }).click();
+  await expect(page.getByText("Mulago National Referral Hospital is recorded")).toBeVisible();
+  await passesAxe("health centres");
+
+  await page.getByRole("button", { name: "Reveal caller phone" }).click();
+  await expect(page.getByRole("radio", { name: "The number to call back" })).toBeChecked();
+  await page.getByRole("radio", { name: /^Caller callback/ }).check();
+  await passesAxe("the choice of number");
+  await page.getByRole("button", { name: "Log & reveal" }).click();
+  await expect(page.getByText("+256700000000")).toBeVisible();
+  expect(sent).toMatchObject([
+    { facilityId: "fac-mulago-nrh" },
+    { number: "CALLER_NUMBER_CALLBACK" },
+  ]);
+});

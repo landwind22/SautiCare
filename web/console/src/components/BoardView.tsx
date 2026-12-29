@@ -18,6 +18,7 @@ import { Stat, StatGrid } from "../ui/Stat";
 import { EmsBadges } from "./EmsIncident";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FacilityMap } from "./FacilityMap";
+import { digitsOf, FindCase, typedReference } from "./FindCase";
 import { IncidentDrawer } from "./IncidentDrawer";
 
 interface BoardViewProps {
@@ -64,11 +65,13 @@ const NO_FILTERS: Filters = {
 
 function applyFilters(incidents: IncidentSummary[], f: Filters): IncidentSummary[] {
   const q = f.search.trim().toLowerCase();
+  const digits = digitsOf(q);
   const list = incidents.filter((i) => {
     if (f.severity !== "all" && i.severity !== f.severity) return false;
     if (f.category !== "all" && i.category !== f.category) return false;
     if (f.escalatedOnly && !i.escalated) return false;
     if (!q) return true;
+    if (digits && digitsOf(i.reference).includes(digits)) return true;
     const text = [i.reference, i.ward, i.landmark, labelFor(i.category), labelFor(i.state)];
     return text.join(" ").toLowerCase().includes(q);
   });
@@ -413,6 +416,10 @@ export function BoardView({
             {snapshot && filtersActive ? `Showing ${filtered.length} of ${incidents.length}` : ""}
           </p>
         </div>
+        <FindCase
+          reference={filtered.length === 0 ? typedReference(filters.search) : ""}
+          onOpen={setSelectedId}
+        />
 
         {snapshot === null ? (
           <Empty>

@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { PauseCircle, PlayCircle, ShieldCheck } from "lucide-react";
 import { useState } from "react";
-import type {
-  BoardSnapshot,
-  ListControlLogResponse,
-  ListRevealLogResponse,
+import {
+  type BoardSnapshot,
+  CallerNumber,
+  type ListControlLogResponse,
+  type ListRevealLogResponse,
 } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canControlDispatch, canViewRevealLog, ROLE_LABELS } from "../lib/auth";
 import { consoleClient } from "../lib/client";
@@ -44,6 +45,10 @@ const REVEAL_COLUMNS: Column<ListRevealLogResponse["entries"][number]>[] = [
     ),
   },
   { header: "Reason", cell: (e) => labelFor(e.reason) },
+  {
+    header: "Number",
+    cell: (e) => (e.number === CallerNumber.CALLBACK ? "To call back" : "Rang from"),
+  },
   { header: "Staff", cell: (e) => <span className="font-mono">{shortId(e.staffId)}</span> },
   { header: "Time (EAT)", cell: (e) => formatEAT(e.revealedAt) },
 ];
