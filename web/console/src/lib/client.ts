@@ -28,7 +28,8 @@ export const consoleClient = createClient(ConsoleService, transport);
 export const queryClient = new QueryClient({
   mutationCache: new MutationCache({ onMutate: refuseOffline }),
   defaultOptions: {
-    // The default holds an action pressed while offline, and sends it later without a word.
+    // The default holds an action until the device is online. If one ever gets past the
+    // check above, it must go out at once or fail, and not wait.
     mutations: { networkMode: "always" },
     queries: {
       staleTime: 10_000,
