@@ -205,8 +205,8 @@ it("a sign-in that is given up and done later still comes back", async () => {
 
 it("does not come back long after, nor over an address that somebody opened", async () => {
   await leaveFromCase();
-  await load("/#/responders");
-  expect([section()?.includes("Responders"), openCase()]).toEqual([true, undefined]);
+  await load("/#/board");
+  expect([section()?.includes("Live Board"), openCase()]).toEqual([true, undefined]);
 
   await leaveFromCase();
   vi.setSystemTime(Date.now() + 60 * 60_000);

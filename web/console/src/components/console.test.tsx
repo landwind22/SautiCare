@@ -567,8 +567,10 @@ describe("Console component safety & workflow guarantees", () => {
     it("does not turn a press for off shift into one for on shift", async () => {
       mocks.setResponderAvailability.mockResolvedValue({});
       mocks.listResponders.mockResolvedValue(list([a]));
-      await pass(29_000);
+      await pass(29_100);
+      expect(button(row(b), "Set on-shift")).toBeTruthy();
       await press(button(row(b), "Set on-shift"));
+      await pass(10);
       expect(mocks.setResponderAvailability).not.toHaveBeenCalled();
       await pass(700);
       await press(button(row(b), "Set on-shift"));

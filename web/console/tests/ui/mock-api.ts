@@ -614,6 +614,7 @@ function session(role: string, s: Scenario, extended: boolean) {
 
 const server = createServer(async (req, res) => {
   res.setHeader("Content-Security-Policy", CSP);
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   const url = new URL(req.url ?? "/", "http://localhost");
   const jar = cookies(req);
   const scenario = (jar["mock_scenario"] ?? process.env["MOCK_SCENARIO"] ?? "busy") as Scenario;
@@ -635,6 +636,19 @@ const server = createServer(async (req, res) => {
       "mock_opened=; Path=/; Max-Age=0",
     ]);
     return json(res, 200, session(next, scenario, false));
+  }
+  // A sign-in leaves for another site, and comes back to "/" as the server's callback does.
+  if (url.pathname === "/auth/login") {
+    res.writeHead(302, { Location: `http://localhost:${PORT}/sign-in-elsewhere` });
+    return res.end();
+  }
+  if (url.pathname === "/sign-in-elsewhere") {
+    res.writeHead(200, { "Content-Type": MIME[".html"] });
+    return res.end(`<a href="http://127.0.0.1:${PORT}/auth/callback">Continue</a>`);
+  }
+  if (url.pathname === "/auth/callback") {
+    res.writeHead(302, { Location: "/" });
+    return res.end();
   }
   if (url.pathname === "/auth/logout") {
     res.setHeader("Set-Cookie", "mock_role=; Path=/; Max-Age=0");

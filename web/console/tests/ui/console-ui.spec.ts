@@ -157,17 +157,12 @@ test("alerts over a drawer leave room for the incident on a short screen", async
   await signIn(context, baseURL, "expiring");
   await page.setViewportSize({ width: 640, height: 400 });
   await page.route(`${RPC}/WatchBoard`, (route) => route.abort());
-  await page.route(`${RPC}/GetBoardSnapshot`, async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.snapshot.generatedAt = new Date(Date.now() - 60_000).toISOString();
-    await route.fulfill({ response, json: body });
-  });
   await openView(page, "board");
   await page.getByRole("table").getByRole("button", { name: "102-204-7712" }).click();
   const drawer = page.getByRole("dialog", { name: /Incident details/ });
   const stale = drawer.getByRole("alert").filter({ hasText: "Live stream unavailable" });
-  await expect(stale).toBeAttached();
+  // It shows after the fourth stream that fails, about 14 s in.
+  await expect(stale).toBeAttached({ timeout: 25_000 });
   await expect(drawer.getByRole("button", { name: "Stay signed in" })).toBeAttached();
   const action = drawer.getByRole("button", { name: /^Acknowledge through/ });
   await action.scrollIntoViewIfNeeded();
@@ -465,6 +460,44 @@ test("a revealed number clears on Escape and never prints", async ({ page, conte
   await page.keyboard.press("Escape");
   await expect(page.getByText("+256700000000")).toHaveCount(0);
   await expect(drawer).toBeVisible();
+});
+
+test("a sign-in on another site comes back to the open incident", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await signIn(context, baseURL);
+  await page.route(`${RPC}/RevealCallerPhone`, (route) =>
+    route.fulfill({
+      status: 400,
+      json: { code: "failed_precondition", message: "step-up authentication required" },
+    }),
+  );
+  await openView(page, "board");
+  await page.getByRole("table").getByRole("button", { name: "102-204-7712" }).click();
+  const drawer = page.getByRole("dialog", { name: /Incident details/ });
+  await drawer.getByRole("button", { name: "Reveal caller phone" }).click();
+  const reveal = page.getByRole("dialog", { name: "Audited caller reveal" });
+  await reveal.getByRole("radio", { name: /Caller callback/ }).check();
+  await reveal.getByRole("button", { name: "Log & reveal" }).click();
+  await expect(reveal.getByRole("link", { name: "Re-authenticate via SSO" })).toBeInViewport();
+  await expect(reveal.getByText("You come back to this incident.")).toBeInViewport();
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map((v) => v.id)).toEqual([]);
+
+  await reveal.getByRole("link", { name: "Re-authenticate via SSO" }).click();
+  await page.waitForURL(/^http:\/\/localhost/);
+  await page.getByRole("link", { name: "Continue" }).click();
+  await expect(drawer).toContainText("102-204-7712");
+  await expect(page).toHaveURL(/#\/board$/);
+  // Focus is in the dialog, and Escape still leads out of it.
+  await expect(drawer.locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toBeAttached();
+  await expect(drawer).toHaveCount(0);
 });
 
 test("a failed action says what happened and what to do", async ({ page, context, baseURL }) => {

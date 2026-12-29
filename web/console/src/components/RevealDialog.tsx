@@ -129,6 +129,12 @@ export function RevealDialog({ incidentId, reference, callbackGiven, onClose }: 
     if (cleared && (!focused || focused === document.body)) clearedRef.current?.focus();
   }, [cleared]);
 
+  // The reasons fill a short screen, and the button that was pressed is below them.
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
+
   const reveal = async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -234,7 +240,7 @@ export function RevealDialog({ incidentId, reference, callbackGiven, onClose }: 
         </>
       )}
 
-      <div role="alert">
+      <div role="alert" ref={errorRef}>
         {error ? (
           <Notice tone="danger">
             <p className="font-semibold">{error.message}</p>
