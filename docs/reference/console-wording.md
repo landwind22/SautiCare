@@ -168,6 +168,12 @@ A screen reader announces it once, without the age:
 
 > The board shows the last data received.
 
+## Incidents without an exact place
+
+"Tasks & Tool 4" lists the incidents that Sauti placed only by their ward. Dispatch has started on every one of them ([source](../../internal/intake/service.go)).
+
+> Sauti knows only the ward of these incidents. Dispatch does not wait for the exact place: it searches the whole ward. Call the caller back to ask for a landmark.
+
 ## 912
 
 The section "912", the board and an open incident show these ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)). None tells the coordinator what to do, because it is not agreed who telephones 912.

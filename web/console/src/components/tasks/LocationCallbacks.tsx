@@ -16,7 +16,7 @@ export function LocationCallbacks({
       title="Location callbacks needed"
       icon={PhoneCall}
       urgent={(items?.length ?? 0) > 0}
-      description="These incidents need an audited coordinator callback to confirm the ward or landmark before dispatch."
+      description="Sauti knows only the ward of these incidents. Dispatch does not wait for the exact place: it searches the whole ward. Call the caller back to ask for a landmark."
       aside={
         <span className="font-semibold text-muted tabular-nums">
           {countLabel(items?.length, "unlocated")}

@@ -834,6 +834,9 @@ describe("Console component safety & workflow guarantees", () => {
     await flush();
 
     expect(container.textContent).toContain("Location callbacks needed");
+    // Dispatch never waits for the place, so nobody may read here that it does.
+    expect(container.textContent).toContain("Dispatch does not wait for the exact place");
+    expect(container.textContent).not.toContain("before dispatch");
     expect(container.textContent).toContain("SD-9001");
     expect(container.textContent).toContain("Form 7: PDPO-F7-2026-01");
 
