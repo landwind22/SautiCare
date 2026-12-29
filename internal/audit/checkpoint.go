@@ -57,11 +57,18 @@ func NewCheckpointer(l Ledger, s crypto.Signer, w WitnessStore, origin string, n
 // Checkpoint signs and records the current head, after refreshing the
 // anchor from the witness and checking that the ledger still holds it.
 func (c *Checkpointer) Checkpoint(ctx context.Context) (Checkpoint, error) {
+	// The witness first, then the head. The ledger only grows, so its head is
+	// never behind a note that was there before it. The other way round, a note
+	// that another writer added between the two reads looks like a truncation.
+	notes, err := c.witness.ReadAll()
+	if err != nil {
+		return Checkpoint{}, fmt.Errorf("checkpoint: read witness: %w", err)
+	}
 	seq, head, err := c.ledger.Head(ctx)
 	if err != nil {
 		return Checkpoint{}, fmt.Errorf("checkpoint: head: %w", err)
 	}
-	if err := c.refresh(ctx, seq); err != nil {
+	if err := c.verify(ctx, notes, seq); err != nil {
 		return Checkpoint{}, err
 	}
 	if a := c.anchor; a != nil {
@@ -96,15 +103,11 @@ func (c *Checkpointer) Checkpoint(ctx context.Context) (Checkpoint, error) {
 	return cp, nil
 }
 
-// refresh reads the witness and verifies every note not seen before: its
-// signature (a note that does not parse or verify is an error, fail closed)
-// and that the ledger, whose head is at headSeq, still holds its head. The
-// anchor moves to the latest note.
-func (c *Checkpointer) refresh(ctx context.Context, headSeq int64) error {
-	notes, err := c.witness.ReadAll()
-	if err != nil {
-		return fmt.Errorf("checkpoint: read witness: %w", err)
-	}
+// verify checks every note not seen before: its signature (a note that does
+// not parse or verify is an error, fail closed) and that the ledger, whose
+// head is at headSeq, still holds its head. The anchor moves to the latest
+// note.
+func (c *Checkpointer) verify(ctx context.Context, notes [][]byte, headSeq int64) error {
 	for i, n := range notes {
 		d := sha256.Sum256(n)
 		if _, ok := c.seen[d]; ok {

@@ -4,8 +4,8 @@
 |---|---|
 | Owner | Platform engineering |
 | Severity | SEV-3 |
-| Alert / trigger | `SELECT op.default_partition_rows()` > 0, or fewer than 2 future monthly partitions exist |
-| Last reviewed: | 2026-11-13 |
+| Alert / trigger | `SautiEventPartitionsMissing`: `SELECT op.default_partition_rows();` is above 0, or `SELECT op.event_partitions_ahead();` is below 2 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -15,8 +15,9 @@
 
 ## Triggers and detection
 
-* Monitoring query (role `op_readonly`): `SELECT op.default_partition_rows();` (alert when > 0).
-* The active outbox-relay (leader) runs `op.ensure_event_partitions(3)` at start and every 24 h as `op_relay`, and logs `event partitions ensured` with the number created. A logged failure retries at the next interval. `canceling statement due to lock timeout` means that something was reading the log for a long time, such as `sautictl verify-coverage`: the relay gives way to it, so that no report waits. With three months in advance, one missed day does no harm. If it happens every day, run the check at another hour.
+* `SautiEventPartitionsMissing`: for 30 minutes, `max(sauti_event_default_partition_rows)` was above 0, or `max(sauti_event_partitions_ahead)` was below 2 while a relay led. The leader reads both every 5 minutes. If it cannot read them, it logs `the event partitions cannot be read` and exports 0 months ahead, so the alert also covers that. A standby exports 0 for both.
+* The same two values, as `op_readonly`: `SELECT op.default_partition_rows(), op.event_partitions_ahead();`. The second is the number of coming months that have their partition, up to the first that has none. A later month behind a gap does not count.
+* The active outbox-relay (leader) runs `op.ensure_event_partitions(3)` at start and every 24 h as `op_relay`, and logs `event partitions ensured` with the number created. A month that fails does not keep the later months from their partitions. The log line `event partition maintenance failed` names each such month with the reason, and the run is repeated at the next interval. `canceling statement due to lock timeout` means that something was reading the log for a long time, such as `sautictl verify-coverage`: the relay gives way to it, so that no report waits. With three months in advance, one missed day does no harm. If it happens every day, run the check at another hour.
 
 ## Impact
 
@@ -75,7 +76,7 @@ Platform lead.
 
 ## Verification
 
-1. `SELECT op.default_partition_rows();` returns 0, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. This also shows whether the script's `COMMIT` succeeded, if the session broke.
+1. `SELECT op.default_partition_rows();` returns 0, `SELECT op.event_partitions_ahead();` returns 3 or more, `SELECT count(*) FROM op.incident_events;` is no lower than the total from Diagnosis step 3 (new events may have arrived since), and `sautictl verify-projections` passes. This also shows whether the script's `COMMIT` succeeded, if the session broke.
 2. As `op_readonly`, note both times that this gives: `SELECT clock_timestamp(), max(recorded_at) FROM op.incident_events;`. No event that was moved is later than the second one.
 3. Wait until the relay has delivered every entry from before the first time: `SELECT count(*) FROM op.outbox WHERE topic = 'audit' AND delivered_at IS NULL AND created_at <= '<the first time>';` returns 0.
 4. Run `sautictl verify-coverage --all`. It leaves out the youngest records: the time after `records before` in its output must be later than the second time from step 2. If it is not, wait and run it again. It must report `coverage OK`, or only the documented gaps from Mitigation step 1. If it names any other gap, follow [audit-ledger-verification-failure.md](audit-ledger-verification-failure.md), Diagnosis step 5.

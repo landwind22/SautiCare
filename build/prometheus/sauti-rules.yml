@@ -374,6 +374,31 @@ groups:
           summary: The audit ledger no longer matches the last witnessed checkpoint.
           runbook: docs/runbooks/audit-ledger-verification-failure.md
 
+      # Each checkpoint compares the ledger with the witness, so without one the
+      # rule above is blind. The window holds a checkpoint at the longest interval
+      # that the relay accepts, 1 hour. No leader is SautiOutboxLeaderMissing's.
+      - alert: SautiAuditCheckpointsStopped
+        expr: sum(increase(sauti_audit_checkpoints_total[2h])) == 0 and sum(sauti_outbox_leader) >= 1
+        for: 1h
+        labels:
+          severity: page
+        annotations:
+          summary: The relay leads but has signed no audit checkpoint for over 2 hours, so a change to the ledger would go unseen.
+          runbook: docs/runbooks/audit-ledger-verification-failure.md
+
+      # A leader that cannot read the partitions exports 0 months ahead.
+      - alert: SautiEventPartitionsMissing
+        expr: |
+          max(sauti_event_default_partition_rows) > 0
+          or
+          (max(sauti_event_partitions_ahead) < 2 and sum(sauti_outbox_leader) >= 1)
+        for: 30m
+        labels:
+          severity: warn
+        annotations:
+          summary: Events are in the DEFAULT partition, or the next 2 months have no partition or cannot be read; dispatch is unaffected.
+          runbook: docs/runbooks/event-partition-maintenance.md
+
   - name: sauti-ivr
     rules:
       - alert: SautiVoiceLineDown
