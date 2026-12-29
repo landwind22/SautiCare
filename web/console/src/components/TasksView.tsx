@@ -31,7 +31,6 @@ const RECHECK_MS = 30_000;
 
 export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }: TasksViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const outcome = useOutcome();
   const { query, follow } = useFollowedQuery(["tasks", role], async (options) =>
     consoleClient.listTasks({}, options),
   );
@@ -63,6 +62,7 @@ export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }:
     onMutated();
     void refetch();
   }, [onMutated, refetch]);
+  const outcome = useOutcome(onChanged);
 
   const known = useMemo(
     () => [

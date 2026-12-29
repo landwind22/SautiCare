@@ -29,7 +29,8 @@ export function useBoardStream(
   status: StreamStatus;
   error: string | null;
   lastReceivedMs: number | null;
-  refreshNow: () => Promise<void>;
+  /** Resolves to false when the board could not be read. */
+  refreshNow: () => Promise<boolean>;
   reconnectNow: () => void;
 } {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
@@ -50,19 +51,21 @@ export function useBoardStream(
     refreshSeqRef.current = seq;
     try {
       const res = await consoleClient.getBoardSnapshot({ includeTerminal });
-      if (refreshSeqRef.current !== seq) return;
+      // Something newer is on the screen already.
+      if (refreshSeqRef.current !== seq) return true;
       if (res.snapshot) {
         setSnapshot(res.snapshot);
         setLastReceivedMs(snapshotFreshnessMs(res.snapshot));
         setError(null);
       }
+      return res.snapshot !== undefined;
     } catch (err) {
-      if (refreshSeqRef.current !== seq) return;
-      if (err instanceof ConnectError && err.code === Code.Unauthenticated) {
-        authExpiredRef.current?.();
-        return;
+      if (refreshSeqRef.current === seq) {
+        if (err instanceof ConnectError && err.code === Code.Unauthenticated) {
+          authExpiredRef.current?.();
+        } else setError(err instanceof Error ? err.message : "Board refresh failed");
       }
-      setError(err instanceof Error ? err.message : "Board refresh failed");
+      return false;
     }
   }, [includeTerminal]);
 
@@ -84,7 +87,8 @@ export function useBoardStream(
       try {
         for await (const msg of consoleClient.watchBoard(
           { includeTerminal },
-          { signal: myController.signal },
+          // Zero means no deadline: this call is meant to last.
+          { signal: myController.signal, timeoutMs: 0 },
         )) {
           if (!active || myController.signal.aborted) return;
           if (msg.snapshot) {

@@ -865,7 +865,7 @@ describe("Console component safety & workflow guarantees", () => {
             role={coordRole}
             includeTerminal={false}
             onToggleTerminal={() => {}}
-            onRefresh={async () => {}}
+            onRefresh={async () => true}
           />,
         ),
       );
@@ -897,7 +897,7 @@ describe("Console component safety & workflow guarantees", () => {
           role={role}
           includeTerminal={false}
           onToggleTerminal={() => {}}
-          onRefresh={async () => {}}
+          onRefresh={async () => true}
         />,
       );
     const settle = () => act(async () => vi.advanceTimersByTimeAsync(700));

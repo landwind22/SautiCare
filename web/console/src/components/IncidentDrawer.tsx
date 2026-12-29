@@ -202,7 +202,6 @@ export function IncidentDrawer({
   onMutated,
 }: IncidentDrawerProps) {
   const [revealOpen, setRevealOpen] = useState(false);
-  const outcome = useOutcome();
 
   const { query, follow } = useFollowedQuery(
     ["incident", incidentId, role],
@@ -227,10 +226,14 @@ export function IncidentDrawer({
     return () => clearInterval(timer);
   }, [loadedVersion, liveVersion, open, follow]);
 
-  const done = (message: string) => {
-    outcome.succeed(message);
+  const reread = () => {
     void query.refetch();
     onMutated();
+  };
+  const outcome = useOutcome(reread);
+  const done = (message: string) => {
+    outcome.succeed(message);
+    reread();
   };
 
   const ackMut = useMutation({

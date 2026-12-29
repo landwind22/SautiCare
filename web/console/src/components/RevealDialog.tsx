@@ -2,7 +2,7 @@ import { Eye, Lock } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RevealReason } from "../gen/sauti/v1/console_pb";
 import { consoleClient } from "../lib/client";
-import { type ActionError, describeActionError } from "../lib/errors";
+import { type ActionError, describeActionError, refuseOffline } from "../lib/errors";
 import { useNow } from "../lib/useNow";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -124,6 +124,7 @@ export function RevealDialog({ incidentId, reference, onClose }: RevealDialogPro
     setError(null);
     setCleared(false);
     try {
+      refuseOffline();
       const res = await consoleClient.revealCallerPhone(
         { incidentId, reason },
         { signal: controller.signal },

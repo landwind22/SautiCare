@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { type ActionError, describeActionError } from "../lib/errors";
 import { buttonClass, IconButton } from "./Button";
 
@@ -50,22 +50,23 @@ export interface OutcomeControls {
   clear: () => void;
 }
 
-/** The result of the last action. It stays until dismissed or replaced. */
-export function useOutcome(): OutcomeControls {
+/**
+ * The result of the last action. It stays until dismissed or replaced. `reread` loads the
+ * record again when the server did not say whether an action took effect.
+ */
+export function useOutcome(reread?: () => unknown): OutcomeControls {
   const [outcome, setOutcome] = useState<Outcome>(null);
+  const rereadRef = useRef(reread);
+  rereadRef.current = reread;
   const succeed = useCallback(
     (message: string) => setOutcome((prev) => ({ id: (prev?.id ?? 0) + 1, ok: true, message })),
     [],
   );
-  const fail = useCallback(
-    (err: unknown, action: string) =>
-      setOutcome((prev) => ({
-        id: (prev?.id ?? 0) + 1,
-        ok: false,
-        ...describeActionError(err, action),
-      })),
-    [],
-  );
+  const fail = useCallback((err: unknown, action: string) => {
+    const failure = describeActionError(err, action);
+    setOutcome((prev) => ({ id: (prev?.id ?? 0) + 1, ok: false, ...failure }));
+    if (failure.unconfirmed) rereadRef.current?.();
+  }, []);
   const clear = useCallback(() => setOutcome(null), []);
   return { outcome, succeed, fail, clear };
 }

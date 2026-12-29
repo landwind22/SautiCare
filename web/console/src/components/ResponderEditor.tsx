@@ -51,7 +51,7 @@ export function ResponderEditor({ responder, onClose, onSaved }: ResponderEditor
   const [scope, setScope] = useState(responder.scopeOfPractice);
   const [cadre, setCadre] = useState(responder.cadreAffiliation);
   const [confirming, setConfirming] = useState(false);
-  const outcome = useOutcome();
+  const outcome = useOutcome(onSaved);
   const name = `${labelFor(responder.role)} ${shortId(responder.id)}`;
 
   const gatesMut = useMutation({
