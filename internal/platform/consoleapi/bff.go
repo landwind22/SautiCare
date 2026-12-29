@@ -182,7 +182,7 @@ func NewHandler(cfg ServerConfig) (*Handler, error) {
 	browserMux.HandleFunc("POST /api/v1/csp-report", b.handleCSPReport)
 
 	rpcMux := http.NewServeMux()
-	connectServer := connect.NewServer(authInterceptor(b.revealLimiter, cfg.StepUpMaxAge, m))
+	connectServer := connect.NewServer(authInterceptor(b.revealLimiter, cfg.StepUpMaxAge, m, cfg.Logger))
 	sautiv1connect.RegisterConsoleServiceHandler(connectServer, svc)
 	connecthttp.Mount(rpcMux, connectServer, connecthttp.WithReadMaxBytes(maxRequestBodyBytes))
 	browserMux.Handle("/sauti.v1.ConsoleService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -748,11 +748,18 @@ func (b *bff) handleMoHCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := b.svc.buildMoHReport(r.Context(), fyStr, qStr, minCell)
 	if err != nil {
-		if errors.Is(err, errReportingUnavailable) {
+		var input *reporting.InputError
+		switch {
+		case errors.As(err, &input):
+			http.Error(w, input.Error(), http.StatusBadRequest)
+		case errors.Is(err, errReportingUnavailable):
 			http.Error(w, "reporting store unavailable", http.StatusServiceUnavailable)
-			return
+		default:
+			if r.Context().Err() == nil {
+				b.cfg.Logger.ErrorContext(r.Context(), "report export failed", "err", err)
+			}
+			http.Error(w, "report failed", http.StatusInternalServerError)
 		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var buf bytes.Buffer

@@ -131,10 +131,15 @@ func (s *Service) Close() {
 	s.hub.close()
 }
 
+// mapConnectErr gives the browser a code, and no text of the store. The cause of
+// an unexpected error stays with it for the log (authInterceptor).
 func mapConnectErr(err error) error {
+	var input *reporting.InputError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &input):
+		return connect.NewError(connect.CodeInvalidArgument, input.Error())
 	case errors.Is(err, incident.ErrNotFound):
 		return connect.NewError(connect.CodeNotFound, err.Error())
 	case errors.Is(err, incident.ErrForbidden):
@@ -146,7 +151,7 @@ func mapConnectErr(err error) error {
 	case errors.Is(err, errReportingUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err.Error())
 	default:
-		return connect.NewError(connect.CodeInternal, "internal console error")
+		return connect.NewError(connect.CodeInternal, "internal console error").WithCause(err)
 	}
 }
 
@@ -1067,10 +1072,7 @@ func (s *Service) buildMoHReport(ctx context.Context, fyStr, qStr string, minCel
 func (s *Service) GetMoHReport(ctx context.Context, req *v1.GetMoHReportRequest) (*v1.GetMoHReportResponse, error) {
 	rep, err := s.buildMoHReport(ctx, req.GetFiscalYear(), req.GetQuarter(), int(req.GetMinCellSize()))
 	if err != nil {
-		if errors.Is(err, errReportingUnavailable) {
-			return nil, mapConnectErr(err)
-		}
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	var csvBuf bytes.Buffer
 	if err := rep.WriteDHIS2CSV(&csvBuf); err != nil {
@@ -1133,16 +1135,16 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 	if raw := strings.TrimSpace(req.GetFiscalYear()); raw != "" {
 		fy, err = reporting.ParseFY(raw)
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+			return nil, mapConnectErr(err)
 		}
 	}
 	q, err := reporting.ParseQuarter(strings.TrimSpace(req.GetQuarter()))
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	from, to, err := fy.Window(q)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	recs, _, err := s.cfg.ReportingStore.ReportingFacts(ctx, from, to)
 	if err != nil {
@@ -1178,11 +1180,11 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 	}
 	ev, err := financing.EvaluateUnitCosts(inputs, s.cfg.CostRates, months, trained)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	rbf, err := financing.BuildRBFClaimPack(inputs, s.cfg.Gazetteer, fy, q)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	slicesPB := make([]*v1.FundingSliceView, 0, len(ev.ByFundingSource))
 	for src, sl := range ev.ByFundingSource {

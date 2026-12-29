@@ -2,7 +2,9 @@ package consoleapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -108,7 +110,7 @@ func requiresStepUp(procedure string) bool {
 		procedure == sautiv1connect.ConsoleServiceSuspendDispatchProcedure
 }
 
-func authInterceptor(revealLimiter *rateLimiter, stepUpMaxAge time.Duration, m *consoleMetrics) connect.ServerInterceptor {
+func authInterceptor(revealLimiter *rateLimiter, stepUpMaxAge time.Duration, m *consoleMetrics, log *slog.Logger) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			if m != nil {
@@ -154,15 +156,32 @@ func authInterceptor(revealLimiter *rateLimiter, stepUpMaxAge time.Duration, m *
 				}
 			}
 			err := next(ctx, spec, stream)
-			if err != nil && m != nil {
-				code := connect.CodeOf(err)
-				if code == connect.CodeInternal || code == connect.CodeUnavailable || code == connect.CodeUnknown {
+			if err == nil {
+				return nil
+			}
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+				return connect.NewError(connect.CodeCanceled, "the call was cancelled").WithCause(err)
+			}
+			if code := connect.CodeOf(err); code == connect.CodeInternal || code == connect.CodeUnavailable || code == connect.CodeUnknown {
+				if m != nil {
 					m.rpcErrors.Add(1)
 				}
+				// The browser gets no cause, so the log must have it. The logger adds
+				// the request ID.
+				log.ErrorContext(ctx, "console call failed", "procedure", spec.Procedure, "code", code.String(), "err", cause(err))
 			}
 			return err
 		}
 	}
+}
+
+// cause is what an error that the browser sees was made from, or that error if it
+// says all there is.
+func cause(err error) error {
+	if e, ok := errors.AsType[*connect.Error](err); ok && e.Unwrap() != nil {
+		return e.Unwrap()
+	}
+	return err
 }
 
 func buildCSP(tileOrigin string) string {
