@@ -36,7 +36,7 @@ def ok(value, **extra):
 def pr(head=HEAD, **over):
     v = {"number": 9999, "state": "OPEN", "isDraft": False, "baseRefName": "main",
          "headRefOid": head, "headRefName": "feature", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "title": "T",
-         "author": {"login": "dev"}}
+         "author": {"login": "dev"}, "changedFiles": 1}
     v.update(over)
     return v
 
@@ -174,6 +174,7 @@ def clean():
                       **resolved_answer("unresolveReviewThread", False)},
         "resolve": {"argv": ["api", "graphql", " resolveReviewThread("], **resolved_answer("resolveReviewThread")},
         "threads": {"argv": ["api", "graphql", "reviewThreads"], **ok(threads_page(SETTLED))},
+        "files": {"argv": ["api", "pulls/9999/files"], **ok([[{"filename": "docs/README.md"}]])},
         "issue": {"argv": ["issue", "view", "16"], **ok({"number": 16, "state": "OPEN"})},
         "merge": {"argv": ["pr", "merge", "--match-head-commit"], "stdout": ""},
         "comment": {"argv": ["pr", "comment", "9999"], "stdout": "https://github.com/o/r/pull/9999#issuecomment-1\n"},
@@ -263,6 +264,33 @@ class MergeGateTest(unittest.TestCase):
             with self.subTest(name):
                 g = self.gate({"pr": {"argv": ["pr", "view"], **answer}}, env={"MERGEGATE_TIMEOUT": "1"})
                 self.assertRefused(g, reason)
+
+    def test_a_high_stakes_path_is_named_wherever_it_is_in_the_list(self):
+        plain = [{"filename": f"docs/page-{i}.md"} for i in range(100)]
+        cases = {
+            "on the second page": ([plain, [{"filename": "db/operational/migrations/0099_x.sql"}]],
+                                   "db/operational/migrations/0099_x.sql"),
+            "moved out of a high-stakes folder": ([[{"filename": "docs/tool1.yaml", "status": "renamed",
+                                                     "previous_filename": "triage-rules/tool1.yaml"}]],
+                                                  "triage-rules/tool1.yaml"),
+        }
+        for name, (pages, path) in cases.items():
+            with self.subTest(name):
+                g = self.gate({"pr": {"argv": ["pr", "view"], **ok(pr(changedFiles=sum(map(len, pages))))},
+                               "files": {"argv": ["api", "pulls/9999/files"], **ok(pages)}}, "--dry-run")
+                self.assertEqual(g.code, 0, g.err + g.out)
+                self.assertRegex(g.out, f"WARNING: high-stakes paths changed.*{re.escape(path)}")
+        self.assertNotIn("high-stakes", self.gate().out)
+
+    def test_an_unreadable_or_short_file_list_refuses(self):
+        cases = {
+            "an error": ({"exit": 1, "stderr": "HTTP 500"}, "HTTP 500"),
+            "a file without a name": (ok([[{"status": "added"}]]), "`filename` is missing"),
+            "fewer files than the PR has": (ok([[]]), "0 of 1"),
+        }
+        for name, (answer, reason) in cases.items():
+            with self.subTest(name):
+                self.assertRefused(self.gate({"files": {"argv": ["api", "pulls/9999/files"], **answer}}), reason)
 
     def test_an_unreadable_check_list_refuses(self):
         g = self.gate({"check-runs": {"argv": ["api", "check-runs"], "exit": 1,
