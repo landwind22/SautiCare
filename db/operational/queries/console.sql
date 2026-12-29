@@ -116,10 +116,25 @@ WHERE incident_id = sqlc.arg(incident_id)::uuid
 ORDER BY accepted_at ASC, role ASC;
 
 -- name: ConsoleListForwardsByIncident :many
-SELECT facility_id, gazetteer_version, sent_at, acknowledged_at, timed_out_at
-FROM op.forwards
-WHERE incident_id = sqlc.arg(incident_id)::uuid
-ORDER BY sent_at ASC, facility_id ASC;
+SELECT f.facility_id, f.gazetteer_version, f.sent_at, f.acknowledged_at, f.timed_out_at, c.name_en, c.phone
+FROM op.forwards f
+JOIN op.facilities c ON c.version = f.gazetteer_version AND c.id = f.facility_id
+WHERE f.incident_id = sqlc.arg(incident_id)::uuid
+ORDER BY f.sent_at ASC, f.facility_id ASC;
+
+-- name: ConsoleAcknowledgeForward :one
+SELECT op.acknowledge_forward_console(sqlc.arg(incident_id)::uuid, sqlc.arg(facility_id)::text, sqlc.arg(staff_id)::uuid)::boolean AS recorded;
+
+-- The case with this reference, open or closed, for the search.
+-- name: ConsoleFindIncident :many
+SELECT id FROM op.incidents WHERE reference = sqlc.arg(reference)::text;
+
+-- Whether the caller gave another number to be called back on: the newest
+-- answer to screen 8 counts, as in op.caller_contact (0019).
+-- name: ConsoleCallbackGiven :one
+SELECT coalesce((SELECT e.payload ->> 'value' = 'provided' FROM op.incident_events e
+                  WHERE e.incident_id = sqlc.arg(incident_id)::uuid AND e.type = 'screen.answered' AND e.payload ->> 'field' = 'callback'
+                  ORDER BY e.seq DESC LIMIT 1), false)::boolean AS given;
 
 -- name: ConsoleListUnackedEscalations :many
 SELECT i.id AS incident_id,
@@ -166,7 +181,7 @@ ORDER BY recorded_at DESC, id DESC
 LIMIT sqlc.arg(max_rows)::int;
 
 -- name: ConsoleListRevealLog :many
-SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.revealed_at
+SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.number, rl.revealed_at
 FROM op.reveal_log rl
 JOIN op.incidents i ON i.id = rl.incident_id
 ORDER BY rl.revealed_at DESC, rl.id DESC
@@ -235,11 +250,11 @@ SELECT op.close_incident_console(
 SELECT op.record_phoned_in(sqlc.arg(incident_id)::uuid, sqlc.arg(staff_id)::uuid);
 
 -- name: ConsoleRevealCallerPhone :one
-SELECT r.session_id::uuid AS session_id, r.phone_ct::bytea AS phone_ct,
+SELECT r.source::text AS source, r.row_id::uuid AS row_id, r.phone_ct::bytea AS phone_ct,
        r.phone_key_id::text AS phone_key_id, r.revealed_at::timestamptz AS revealed_at
 FROM op.reveal_caller_phone(
-    sqlc.arg(incident_id)::uuid, sqlc.arg(reason)::text, sqlc.arg(staff_id)::uuid
-) AS r(session_id, phone_ct, phone_key_id, revealed_at);
+    sqlc.arg(incident_id)::uuid, sqlc.arg(number)::text, sqlc.arg(reason)::text, sqlc.arg(staff_id)::uuid
+) AS r(source, row_id, phone_ct, phone_key_id, revealed_at);
 
 -- name: ConsoleAcknowledgeEscalation :exec
 SELECT op.acknowledge_escalation_console(

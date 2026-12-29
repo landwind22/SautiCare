@@ -61,7 +61,7 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
 			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language",
-			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in", "0057_a_repeated_callback"},
+			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in", "0057_a_repeated_callback", "0060_console_gaps"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},

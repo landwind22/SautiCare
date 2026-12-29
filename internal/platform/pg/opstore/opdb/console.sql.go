@@ -28,6 +28,23 @@ func (q *Queries) ConsoleAcknowledgeEscalation(ctx context.Context, arg ConsoleA
 	return err
 }
 
+const consoleAcknowledgeForward = `-- name: ConsoleAcknowledgeForward :one
+SELECT op.acknowledge_forward_console($1::uuid, $2::text, $3::uuid)::boolean AS recorded
+`
+
+type ConsoleAcknowledgeForwardParams struct {
+	IncidentID pgtype.UUID
+	FacilityID string
+	StaffID    pgtype.UUID
+}
+
+func (q *Queries) ConsoleAcknowledgeForward(ctx context.Context, arg ConsoleAcknowledgeForwardParams) (bool, error) {
+	row := q.db.QueryRow(ctx, consoleAcknowledgeForward, arg.IncidentID, arg.FacilityID, arg.StaffID)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
+}
+
 const consoleAdvanceDSR = `-- name: ConsoleAdvanceDSR :one
 SELECT id, request_type, status, incident_id, subject_ref, resolution_code,
        received_at, due_at, resolved_at, staff_id, updated_at
@@ -142,6 +159,21 @@ func (q *Queries) ConsoleBoardCursor(ctx context.Context) (ConsoleBoardCursorRow
 		&i.IncidentCount,
 	)
 	return i, err
+}
+
+const consoleCallbackGiven = `-- name: ConsoleCallbackGiven :one
+SELECT coalesce((SELECT e.payload ->> 'value' = 'provided' FROM op.incident_events e
+                  WHERE e.incident_id = $1::uuid AND e.type = 'screen.answered' AND e.payload ->> 'field' = 'callback'
+                  ORDER BY e.seq DESC LIMIT 1), false)::boolean AS given
+`
+
+// Whether the caller gave another number to be called back on: the newest
+// answer to screen 8 counts, as in op.caller_contact (0019).
+func (q *Queries) ConsoleCallbackGiven(ctx context.Context, incidentID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, consoleCallbackGiven, incidentID)
+	var given bool
+	err := row.Scan(&given)
+	return given, err
 }
 
 const consoleCloseIncident = `-- name: ConsoleCloseIncident :one
@@ -340,6 +372,31 @@ func (q *Queries) ConsoleEMSRecords(ctx context.Context, arg ConsoleEMSRecordsPa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const consoleFindIncident = `-- name: ConsoleFindIncident :many
+SELECT id FROM op.incidents WHERE reference = $1::text
+`
+
+// The case with this reference, open or closed, for the search.
+func (q *Queries) ConsoleFindIncident(ctx context.Context, reference string) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, consoleFindIncident, reference)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -827,10 +884,11 @@ func (q *Queries) ConsoleListFollowUps(ctx context.Context, maxRows int32) ([]Co
 }
 
 const consoleListForwardsByIncident = `-- name: ConsoleListForwardsByIncident :many
-SELECT facility_id, gazetteer_version, sent_at, acknowledged_at, timed_out_at
-FROM op.forwards
-WHERE incident_id = $1::uuid
-ORDER BY sent_at ASC, facility_id ASC
+SELECT f.facility_id, f.gazetteer_version, f.sent_at, f.acknowledged_at, f.timed_out_at, c.name_en, c.phone
+FROM op.forwards f
+JOIN op.facilities c ON c.version = f.gazetteer_version AND c.id = f.facility_id
+WHERE f.incident_id = $1::uuid
+ORDER BY f.sent_at ASC, f.facility_id ASC
 `
 
 type ConsoleListForwardsByIncidentRow struct {
@@ -839,6 +897,8 @@ type ConsoleListForwardsByIncidentRow struct {
 	SentAt           pgtype.Timestamptz
 	AcknowledgedAt   pgtype.Timestamptz
 	TimedOutAt       pgtype.Timestamptz
+	NameEn           string
+	Phone            string
 }
 
 func (q *Queries) ConsoleListForwardsByIncident(ctx context.Context, incidentID pgtype.UUID) ([]ConsoleListForwardsByIncidentRow, error) {
@@ -856,6 +916,8 @@ func (q *Queries) ConsoleListForwardsByIncident(ctx context.Context, incidentID 
 			&i.SentAt,
 			&i.AcknowledgedAt,
 			&i.TimedOutAt,
+			&i.NameEn,
+			&i.Phone,
 		); err != nil {
 			return nil, err
 		}
@@ -1180,7 +1242,7 @@ func (q *Queries) ConsoleListResponders(ctx context.Context) ([]ConsoleListRespo
 }
 
 const consoleListRevealLog = `-- name: ConsoleListRevealLog :many
-SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.revealed_at
+SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.number, rl.revealed_at
 FROM op.reveal_log rl
 JOIN op.incidents i ON i.id = rl.incident_id
 ORDER BY rl.revealed_at DESC, rl.id DESC
@@ -1193,6 +1255,7 @@ type ConsoleListRevealLogRow struct {
 	Reference  string
 	StaffID    pgtype.UUID
 	Reason     string
+	Number     string
 	RevealedAt pgtype.Timestamptz
 }
 
@@ -1211,6 +1274,7 @@ func (q *Queries) ConsoleListRevealLog(ctx context.Context, maxRows int32) ([]Co
 			&i.Reference,
 			&i.StaffID,
 			&i.Reason,
+			&i.Number,
 			&i.RevealedAt,
 		); err != nil {
 			return nil, err
@@ -1554,31 +1618,39 @@ func (q *Queries) ConsoleRecordPhonedIn(ctx context.Context, arg ConsoleRecordPh
 }
 
 const consoleRevealCallerPhone = `-- name: ConsoleRevealCallerPhone :one
-SELECT r.session_id::uuid AS session_id, r.phone_ct::bytea AS phone_ct,
+SELECT r.source::text AS source, r.row_id::uuid AS row_id, r.phone_ct::bytea AS phone_ct,
        r.phone_key_id::text AS phone_key_id, r.revealed_at::timestamptz AS revealed_at
 FROM op.reveal_caller_phone(
-    $1::uuid, $2::text, $3::uuid
-) AS r(session_id, phone_ct, phone_key_id, revealed_at)
+    $1::uuid, $2::text, $3::text, $4::uuid
+) AS r(source, row_id, phone_ct, phone_key_id, revealed_at)
 `
 
 type ConsoleRevealCallerPhoneParams struct {
 	IncidentID pgtype.UUID
+	Number     string
 	Reason     string
 	StaffID    pgtype.UUID
 }
 
 type ConsoleRevealCallerPhoneRow struct {
-	SessionID  pgtype.UUID
+	Source     string
+	RowID      pgtype.UUID
 	PhoneCt    []byte
 	PhoneKeyID string
 	RevealedAt pgtype.Timestamptz
 }
 
 func (q *Queries) ConsoleRevealCallerPhone(ctx context.Context, arg ConsoleRevealCallerPhoneParams) (ConsoleRevealCallerPhoneRow, error) {
-	row := q.db.QueryRow(ctx, consoleRevealCallerPhone, arg.IncidentID, arg.Reason, arg.StaffID)
+	row := q.db.QueryRow(ctx, consoleRevealCallerPhone,
+		arg.IncidentID,
+		arg.Number,
+		arg.Reason,
+		arg.StaffID,
+	)
 	var i ConsoleRevealCallerPhoneRow
 	err := row.Scan(
-		&i.SessionID,
+		&i.Source,
+		&i.RowID,
 		&i.PhoneCt,
 		&i.PhoneKeyID,
 		&i.RevealedAt,

@@ -471,6 +471,7 @@ type OpRevealLog struct {
 	Reason      string
 	RevealedAt  pgtype.Timestamptz
 	PayloadSalt []byte
+	Number      string
 }
 
 type OpSession struct {

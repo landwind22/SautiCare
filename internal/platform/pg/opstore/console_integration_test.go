@@ -73,13 +73,11 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 		t.Fatal("op_console must not have direct SELECT on op.sessions")
 	}
 
-	rev, err := console.ConsoleRevealCallerPhone(ctx, opened.IncidentID, "callback", staff)
+	rev, err := console.ConsoleRevealCallerPhone(ctx, opened.IncidentID, opstore.NumberRangFrom, "callback", staff)
 	if err != nil {
 		t.Fatalf("reveal caller phone: %v", err)
 	}
-	plain, err := ids.Env.Open(ctx, rev.Sealed, crypto.AAD{
-		Store: "operational", Table: "sessions", Column: "phone", RowID: rev.SessionID.String(),
-	})
+	plain, err := ids.Env.Open(ctx, rev.Contact.Sealed, rev.Contact.AAD)
 	if err != nil {
 		t.Fatalf("open revealed phone ciphertext: %v", err)
 	}
@@ -90,7 +88,7 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(revLog) != 1 || revLog[0].Reason != "callback" || revLog[0].StaffID != staff {
+	if len(revLog) != 1 || revLog[0].Reason != "callback" || revLog[0].Number != opstore.NumberRangFrom || revLog[0].StaffID != staff {
 		t.Fatalf("unexpected reveal log: %+v", revLog)
 	}
 

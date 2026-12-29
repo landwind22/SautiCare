@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"sautihealth.com/sauti/internal/consent"
-	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/dsr"
 	"sautihealth.com/sauti/internal/followup"
@@ -174,6 +173,7 @@ type ConsoleForward struct {
 	SentAt           time.Time
 	AcknowledgedAt   *time.Time
 	TimedOutAt       *time.Time
+	Name, Phone      string // of the health centre: reference data, not personal
 }
 
 // ConsoleEscalation is an unacknowledged coordinator escalation.
@@ -215,13 +215,21 @@ type ConsoleRevealEntry struct {
 	Reference  incident.Reference
 	StaffID    uuid.UUID
 	Reason     string
+	Number     CallerNumber
 	RevealedAt time.Time
 }
 
+// CallerNumber says which of a caller's numbers a reveal shows.
+type CallerNumber string
+
+const (
+	NumberRangFrom CallerNumber = "rang_from" // the newest one that the case was reported from
+	NumberCallback CallerNumber = "callback"  // the one that they gave on screen 8
+)
+
 // ConsoleRevealedPhone holds the ciphertext returned only after op.reveal_log commits.
 type ConsoleRevealedPhone struct {
-	SessionID  uuid.UUID
-	Sealed     crypto.Sealed
+	Contact    incident.SealedContact
 	RevealedAt time.Time
 }
 
@@ -340,6 +348,8 @@ type ConsoleIncidentDetail struct {
 	Assignments []ConsoleAssignment
 	Forwards    []ConsoleForward
 	Events      []incident.Event
+	// CallbackGiven: the caller gave another number to be called back on.
+	CallbackGiven bool
 }
 
 // ConsoleGazetteer bundles the latest active gazetteer reference data.
@@ -681,6 +691,10 @@ func (s *Store) ConsoleIncidentDetail(ctx context.Context, incidentID uuid.UUID)
 	if err != nil {
 		return ConsoleIncidentDetail{}, fmt.Errorf("opstore: incident forwards: %w", err)
 	}
+	callback, err := ts.q.ConsoleCallbackGiven(ctx, id)
+	if err != nil {
+		return ConsoleIncidentDetail{}, fmt.Errorf("opstore: incident call-back number: %w", err)
+	}
 	var ems map[uuid.UUID]*ConsoleEMS
 	if aboutEMS(p.Flags) {
 		if ems, err = consoleEMS(ctx, ts.q, []pgtype.UUID{id}); err != nil {
@@ -760,14 +774,17 @@ func (s *Store) ConsoleIncidentDetail(ctx context.Context, incidentID uuid.UUID)
 			SentAt:           f.SentAt.Time.UTC(),
 			AcknowledgedAt:   tsOpt(f.AcknowledgedAt),
 			TimedOutAt:       tsOpt(f.TimedOutAt),
+			Name:             f.NameEn,
+			Phone:            f.Phone,
 		})
 	}
 	return ConsoleIncidentDetail{
-		Incident:    ci,
-		Alerts:      alerts,
-		Assignments: assignments,
-		Forwards:    forwards,
-		Events:      events,
+		Incident:      ci,
+		Alerts:        alerts,
+		Assignments:   assignments,
+		Forwards:      forwards,
+		Events:        events,
+		CallbackGiven: callback,
 	}, nil
 }
 
@@ -817,6 +834,7 @@ func (s *Store) ConsoleListRevealLog(ctx context.Context, limit int) ([]ConsoleR
 			Reference:  ref,
 			StaffID:    uuid.UUID(r.StaffID.Bytes),
 			Reason:     r.Reason,
+			Number:     CallerNumber(r.Number),
 			RevealedAt: r.RevealedAt.Time.UTC(),
 		})
 	}
@@ -943,24 +961,40 @@ func (s *Store) ConsoleSplitIncidentChecked(ctx context.Context, survivor, membe
 }
 
 // ConsoleRevealCallerPhone atomically writes op.reveal_log and op.outbox
-// before returning the caller's sealed phone ciphertext.
-func (s *Store) ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UUID, reason string, staffID uuid.UUID) (ConsoleRevealedPhone, error) {
+// before returning the sealed number. incident.ErrNotFound: the case has none.
+func (s *Store) ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UUID, number CallerNumber, reason string, staffID uuid.UUID) (ConsoleRevealedPhone, error) {
 	r, err := s.q.ConsoleRevealCallerPhone(ctx, opdb.ConsoleRevealCallerPhoneParams{
 		IncidentID: pgID(incidentID),
+		Number:     string(number),
 		Reason:     reason,
 		StaffID:    staffArg(staffID),
 	})
 	if err != nil {
 		return ConsoleRevealedPhone{}, mapErr(err)
 	}
-	return ConsoleRevealedPhone{
-		SessionID: uuid.UUID(r.SessionID.Bytes),
-		Sealed: crypto.Sealed{
-			Ciphertext: r.PhoneCt,
-			KeyID:      r.PhoneKeyID,
-		},
-		RevealedAt: r.RevealedAt.Time.UTC(),
-	}, nil
+	return ConsoleRevealedPhone{Contact: contactOf(r.Source, r.RowID, r.PhoneKeyID, r.PhoneCt), RevealedAt: r.RevealedAt.Time.UTC()}, nil
+}
+
+// ConsoleAcknowledgeForward records that a health centre took the case by
+// phone, with the staff ID of the coordinator whom it told; false when it was
+// recorded already (0060).
+func (s *Store) ConsoleAcknowledgeForward(ctx context.Context, incidentID uuid.UUID, facility string, staffID uuid.UUID) (bool, error) {
+	recorded, err := s.q.ConsoleAcknowledgeForward(ctx, opdb.ConsoleAcknowledgeForwardParams{
+		IncidentID: pgID(incidentID), FacilityID: facility, StaffID: staffArg(staffID)})
+	return recorded, mapErr(err)
+}
+
+// ConsoleFindIncident returns the case with the reference, open or closed;
+// false when there is none.
+func (s *Store) ConsoleFindIncident(ctx context.Context, ref incident.Reference) (uuid.UUID, bool, error) {
+	rows, err := s.q.ConsoleFindIncident(ctx, string(ref))
+	if err != nil {
+		return uuid.UUID{}, false, fmt.Errorf("opstore: find incident: %w", err)
+	}
+	if len(rows) == 0 {
+		return uuid.UUID{}, false, nil
+	}
+	return uuid.UUID(rows[0].Bytes), true, nil
 }
 
 // ConsoleAcknowledgeEscalation acknowledges an escalation sequence and writes an audit row.
