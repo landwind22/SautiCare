@@ -5,7 +5,7 @@
 | Owner | coordinator lead, with the Medical Director and PI |
 | Severity | SEV-1 when the stopping rule fires; SEV-2 for a planned suspension |
 | Alert / trigger | the page `SautiDispatchSuspended`; log line `DISPATCH SUSPENDED by the stopping rule`; a `stopping_rule_breached` row in the register; `sautictl dispatch status` shows `SUSPENDED` |
-| Last reviewed: | 2026-12-27 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -15,7 +15,7 @@ While dispatch is suspended, intake continues and records are kept, but no respo
 ## Triggers and detection
 - `SautiDispatchSuspended`: `max(sauti_dispatch_suspended) >= 1` for 1 minute. It fires for a planned suspension too, and stays until dispatch is resumed: it is the reminder that no responder is being alerted.
 - Automatic suspension: dispatch-worker logs `DISPATCH SUSPENDED by the stopping rule`, and the register gains a `stopping_rule_breached` row with its numbers, followed by `suspended stopping_rule`.
-- Manual suspension: a coordinator ran `sautictl dispatch suspend` (later, the console).
+- Manual suspension: a coordinator ran `sautictl dispatch suspend`, or pressed "Suspend dispatch" on the console's "Audit & Control" tab.
 - Check with `sautictl dispatch status --dsn <op_readonly DSN>`. It shows the state and the last ten register rows, each dated, with the staff identity or "automatic".
 
 ## Impact
@@ -48,6 +48,8 @@ A caller whose call ended while the suspension was being committed may have hear
    ```
 
    It shows the suspension that you are about to end, and asks you to type `resume`. If another decision comes while you type, nothing changes: read the new reason first, then decide again. A resumption always carries the staff identity. Incidents still open are re-planned at once.
+
+   The console's "Audit & Control" tab has the same two actions. It asks for a reason as a code, such as `network_outage`, and then asks you to confirm. If another decision came after the one that your page showed, it says "another decision came first", names the decision that stands, and changes nothing: read it, then decide again.
 6. Never update `op.dispatch_control` or the register by hand: the register is append-only and the database refuses edits.
 
 ## Escalation

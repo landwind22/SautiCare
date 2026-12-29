@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -76,8 +77,7 @@ type Store interface {
 	ConsoleRecordBreach(ctx context.Context, summaryCode string, severity dsr.BreachSeverity, staffID uuid.UUID) (opstore.ConsoleBreach, error)
 	ConsoleUpdateBreachStage(ctx context.Context, id uuid.UUID, status dsr.BreachStatus, pdpoForm7Ref string, directive dsr.SubjectNoticeDirective, staffID uuid.UUID) (opstore.ConsoleBreach, error)
 	ConsoleGazetteerSnapshot(ctx context.Context) (opstore.ConsoleGazetteer, error)
-	SuspendDispatch(ctx context.Context, reason string, staff uuid.UUID) (bool, error)
-	ResumeDispatch(ctx context.Context, reason string, staff uuid.UUID) (bool, error)
+	DecideDispatch(ctx context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error)
 	AlertHistoryFor(ctx context.Context, responderID uuid.UUID, n int) ([]dispatch.AlertHistory, error)
 }
 
@@ -209,12 +209,7 @@ func (s *Service) buildRawSnapshot(ctx context.Context, includeTerminal bool) (*
 	out := &v1.BoardSnapshot{
 		Sequence:    s.seq.Add(1),
 		GeneratedAt: tsPB(snap.ServerTime),
-		Control: &v1.DispatchControlState{
-			Suspended: snap.Control.Suspended,
-			Reason:    snap.Control.Reason,
-			StaffId:   idStr(snap.Control.StaffID),
-			ChangedAt: tsPB(snap.Control.ChangedAt),
-		},
+		Control:     toControlPB(snap.Control),
 		Surge: &v1.SurgeState{
 			Waiting:   toInt32(snap.Surge.Waiting),
 			Available: toInt32(snap.Surge.Available),
@@ -487,50 +482,75 @@ func (s *Service) ListRevealLog(ctx context.Context, req *v1.ListRevealLogReques
 
 // SuspendDispatch triggers the manual coordinator kill switch.
 func (s *Service) SuspendDispatch(ctx context.Context, req *v1.SuspendDispatchRequest) (*v1.SuspendDispatchResponse, error) {
-	p, err := requirePrincipal(ctx)
+	control, err := s.decideDispatch(ctx, true, req.GetReason(), req.GetSeenChangedAt())
 	if err != nil {
 		return nil, err
 	}
-	reason := strings.TrimSpace(req.GetReason())
-	if reason == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "reason is required")
-	}
-	if _, err := s.cfg.Store.SuspendDispatch(ctx, reason, p.StaffID); err != nil {
-		return nil, mapConnectErr(err)
-	}
-	s.hub.notifyChanged()
-	ctrl, err := s.cfg.Store.ConsoleDispatchControl(ctx)
-	if err != nil {
-		return nil, mapConnectErr(err)
-	}
-	return &v1.SuspendDispatchResponse{Control: &v1.DispatchControlState{
-		Suspended: ctrl.Suspended, Reason: ctrl.Reason,
-		StaffId: idStr(ctrl.StaffID), ChangedAt: tsPB(ctrl.ChangedAt),
-	}}, nil
+	return &v1.SuspendDispatchResponse{Control: control}, nil
 }
 
-// ResumeDispatch lifts the manual dispatch suspension.
+// ResumeDispatch lifts the dispatch suspension.
 func (s *Service) ResumeDispatch(ctx context.Context, req *v1.ResumeDispatchRequest) (*v1.ResumeDispatchResponse, error) {
+	control, err := s.decideDispatch(ctx, false, req.GetReason(), req.GetSeenChangedAt())
+	if err != nil {
+		return nil, err
+	}
+	return &v1.ResumeDispatchResponse{Control: control}, nil
+}
+
+// controlReason is the rule of op.dispatch_control: a code, so that the register
+// never holds free text about a person.
+var controlReason = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+
+// decideDispatch suspends or resumes dispatch for a person who was shown the
+// decision made at seen. Once another decision stands it changes nothing and
+// says so, as sautictl does: an approval never clears a later suspension
+// (ADR-0070).
+func (s *Service) decideDispatch(ctx context.Context, suspend bool, reason string, seen *timestamppb.Timestamp) (*v1.DispatchControlState, error) {
 	p, err := requirePrincipal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	reason := strings.TrimSpace(req.GetReason())
-	if reason == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "reason is required")
+	reason = strings.TrimSpace(reason)
+	if !controlReason.MatchString(reason) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "the reason must be a code: lowercase letters, numbers and . _ - only, starting with a letter, up to 64 characters")
 	}
-	if _, err := s.cfg.Store.ResumeDispatch(ctx, reason, p.StaffID); err != nil {
-		return nil, mapConnectErr(err)
+	if !seen.IsValid() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "this page does not say which decision you were shown: reload it, then decide again")
 	}
-	s.hub.notifyChanged()
-	ctrl, err := s.cfg.Store.ConsoleDispatchControl(ctx)
+	changed, err := s.cfg.Store.DecideDispatch(ctx, suspend, reason, p.StaffID, dispatch.Control{At: seen.AsTime()})
 	if err != nil {
 		return nil, mapConnectErr(err)
 	}
-	return &v1.ResumeDispatchResponse{Control: &v1.DispatchControlState{
-		Suspended: ctrl.Suspended, Reason: ctrl.Reason,
-		StaffId: idStr(ctrl.StaffID), ChangedAt: tsPB(ctrl.ChangedAt),
-	}}, nil
+	s.hub.notifyChanged()
+	stands, err := s.cfg.Store.ConsoleDispatchControl(ctx)
+	if err != nil {
+		return nil, mapConnectErr(err)
+	}
+	if !changed {
+		return nil, connect.NewError(connect.CodeAborted, overtaken(stands, suspend, p.StaffID))
+	}
+	return toControlPB(stands), nil
+}
+
+// overtaken tells a person whose decision came too late what stands instead.
+func overtaken(stands opstore.ConsoleDispatchControl, suspend bool, staff uuid.UUID) string {
+	state, by := "active", "by somebody else"
+	if stands.Suspended {
+		state = "suspended"
+	}
+	switch {
+	case stands.StaffID == nil:
+		by = "automatic"
+	case *stands.StaffID == staff:
+		by = "by you"
+	}
+	msg := fmt.Sprintf("another decision came first: dispatch is %s since %s EAT (%s, %s). Nothing changed, and this decision is not in the register",
+		state, stands.ChangedAt.In(reporting.UgandaEAT).Format("02 Jan 2006, 15:04:05"), stands.Reason, by)
+	if stands.Suspended != suspend {
+		msg += ". If it still applies, decide again"
+	}
+	return msg
 }
 
 // SplitIncident splits a wrongly merged member incident off its survivor,
@@ -1205,6 +1225,10 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 		RbfExcludedIncompleteArrival:     toInt32(rbf.Excluded.IncompleteFacilityArrival),
 		RbfClaims:                        claims,
 	}, nil
+}
+
+func toControlPB(c opstore.ConsoleDispatchControl) *v1.DispatchControlState {
+	return &v1.DispatchControlState{Suspended: c.Suspended, Reason: c.Reason, StaffId: idStr(c.StaffID), ChangedAt: tsPB(c.ChangedAt)}
 }
 
 func toIncidentPB(in opstore.ConsoleIncident) *v1.IncidentSummary {

@@ -303,16 +303,15 @@ func (f *fakeStore) ConsoleApplyBackchannelLogout(_ context.Context, issuer, jti
 func (f *fakeStore) ConsoleGazetteerSnapshot(_ context.Context) (opstore.ConsoleGazetteer, error) {
 	return opstore.ConsoleGazetteer{Version: "test-v1", Status: "placeholder"}, nil
 }
-func (f *fakeStore) SuspendDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
+
+// DecideDispatch keeps the rule of op.decide_dispatch.
+func (f *fakeStore) DecideDispatch(_ context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error) {
 	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: true, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
-	return true, nil
-}
-func (f *fakeStore) ResumeDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
-	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: false, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	if !f.control.ChangedAt.Equal(seen.At) || f.control.Suspended == suspend {
+		return false, nil
+	}
+	f.control = opstore.ConsoleDispatchControl{Suspended: suspend, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
 	return true, nil
 }
 func (f *fakeStore) AlertHistoryFor(_ context.Context, _ uuid.UUID, _ int) ([]dispatch.AlertHistory, error) {

@@ -1,6 +1,6 @@
 # Console wording for sign-off
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
 
 This page lists the words that a coordinator reads before an action that cannot be undone, when the console, its connection or a session has a problem, and about [912](#912). Engineers wrote them. The people who run dispatch have not approved them.
 
@@ -53,6 +53,20 @@ When the console cannot read how the call was merged, the button is off and this
 The button reads:
 
 > Suspend dispatch now
+
+## Resume dispatch
+
+> Resume dispatch for every incident?
+
+> Responders are alerted at once about every incident that is still open.
+
+> Dispatch was suspended at {time}: {reason}. Check first that the cause is gone.
+
+> Recorded reason: {reason}
+
+The button reads:
+
+> Resume dispatch now
 
 ## Take a responder off active duty
 
