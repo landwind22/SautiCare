@@ -6,6 +6,7 @@ wrong place. A call-back to the caller needs the audited reveal of the M5
 console, so a step that asks for one, or a line that promises one, must say
 so (R-3).
 """
+import re
 import unittest
 
 import yaml
@@ -13,7 +14,11 @@ import yaml
 from governance.tests.helpers import ROOT
 
 STALE = ("only a recorded event", "arrives with M2 Part B", "escalation voice call (M2)",
-         "(M5", ", M5)", "before M5", "until M5")
+         "(M5", ", M5)", "before M5", "until M5", "until M2 Part B", "until the M2 Part B")
+# A step that names the last migration of its day is wrong after the next one.
+UP_TO_A_MIGRATION = re.compile(r"(?:through|up to|until) `?\d{4}(?:_\w+)?`? ")
+# A message that a runbook quotes from a program, as `dispatch-worker: ...`.
+QUOTED = re.compile(r"`((?:console-api|dispatch-worker|intake-gw|ivr-controller|outbox-relay): [^`]+)`")
 
 
 def calls_back_without_the_reveal(line):
@@ -29,6 +34,8 @@ class StaleEscalationPhrasesTest(unittest.TestCase):
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 where = f"{path.relative_to(ROOT)}:{n}"
                 problems += [f"{where}: stale phrase {p!r}" for p in STALE if p in line]
+                if UP_TO_A_MIGRATION.search(line):
+                    problems.append(f"{where}: names the last migration, so the next one makes it wrong")
                 if calls_back_without_the_reveal(line):
                     problems.append(f"{where}: a call-back to the caller without the audited reveal")
         self.assertEqual(problems, [])
@@ -40,6 +47,21 @@ class StaleEscalationPhrasesTest(unittest.TestCase):
             "Call the caller back without an audited reveal.": True,
         }.items():
             self.assertEqual(calls_back_without_the_reveal(line), wrong, line)
+
+
+class QuotedMessagesTest(unittest.TestCase):
+    """An operator searches for the words that the runbook quotes."""
+
+    def test_a_quoted_message_is_in_the_program(self):
+        quoted, problems = 0, []
+        for path in sorted((ROOT / "docs" / "runbooks").glob("*.md")):
+            for message in QUOTED.findall(path.read_text()):
+                quoted += 1
+                program = ROOT / "cmd" / message.split(":", 1)[0]
+                if not any(message in f.read_text() for f in program.glob("*.go") if not f.name.endswith("_test.go")):
+                    problems.append(f"{path.relative_to(ROOT)}: {message!r} is not in {program.relative_to(ROOT)}")
+        self.assertTrue(quoted, "nothing to look for: the pattern is wrong")
+        self.assertEqual(problems, [])
 
 
 SENTENCE = (

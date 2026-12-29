@@ -34,6 +34,7 @@ type alertARI struct {
 	stopped    []string
 	failPlay   bool
 	failAnswer bool
+	failDial   error // Originate fails, as when the trunk is not registered
 	// onOriginate runs before Originate returns the new channel (an answer
 	// event handled before the caller stores it).
 	onOriginate func(channelID string)
@@ -92,8 +93,11 @@ func (a *alertARI) Originate(ctx context.Context, endpoint, _ string, args []str
 	a.originated = append(a.originated, endpoint)
 	a.args = append(a.args, args)
 	id := fmt.Sprintf("out-%d", len(a.originated))
-	hook := a.onOriginate
+	hook, fail := a.onOriginate, a.failDial
 	a.mu.Unlock()
+	if fail != nil {
+		return "", fail
+	}
 	if hook != nil {
 		hook(id)
 	}

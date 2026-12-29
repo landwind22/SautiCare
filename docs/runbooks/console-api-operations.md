@@ -4,7 +4,7 @@
 |---|---|
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (dispatch continues on USSD and voice if console is down) |
-| Alert / trigger | `SautiConsoleAPIDown`, `SautiConsoleAPIErrorBudgetFastBurn`, `SautiConsoleAPILatencyHigh`, `SautiConsolePhoneRevealBurst`, or `/readyz` failure |
+| Alert / trigger | `SautiConsoleAPIDown`, `SautiConsoleAPIErrorBudgetFastBurn`, `SautiConsoleAPIRequestsFailing`, `SautiConsoleAPILatencyHigh`, `SautiConsolePhoneRevealBurst`, or `/readyz` failure |
 | Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
@@ -15,6 +15,7 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 ## Triggers and detection
 - `SautiConsoleAPIDown`: no healthy `console-api` metrics scrape target is up for 2 minutes (`up{job="console-api"} < 1` or absent). For database readiness failures, probe `GET http://<admin-addr>/readyz` (returns `503` on `op_db` or `op_session_db`).
 - `SautiConsoleAPIErrorBudgetFastBurn`: Connect RPC server error rate exceeded 5% over 5 minutes (`sauti_console_rpc_errors_total` / `sauti_console_rpc_requests_total`).
+- `SautiConsoleAPIRequestsFailing`: more than 5% of all HTTP requests, and at least 3, were answered with a server error in 5 minutes (`sauti_http_errors_total` / `sauti_http_requests_total` of the job `console-api`). If it fires without `SautiConsoleAPIErrorBudgetFastBurn`, requests fail before they reach an RPC: the session store does not answer, and the console may refuse everyone. See `503 session store unavailable` below.
 - `SautiConsoleAPILatencyHigh`: console-api HTTP p95 (`sauti_http_request_duration_seconds`) exceeded 2 seconds over 5 minutes. `WatchBoard` streams and static assets are excluded from that histogram.
 - `SautiConsolePhoneRevealBurst`: audited caller phone reveal attempts (`sauti_console_phone_reveals_total`) exceeded 20 in 15 minutes; requires immediate DPO review of `op.reveal_log`.
 - Reliability tab (`GET /api/v1/ops/snapshot`): observed console counters only. `readonly_observer` sees dispatch freshness, not study reports or security counters. No caller number appears in metrics or this snapshot.
@@ -30,16 +31,19 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 Coordinators lose browser visibility, audited phone reveal, and M5 task/report UI while the console is unavailable. Core USSD/IVR intake and automated dispatch do not depend on `console-api` (Rule 14). They do depend on the operational store. If `/readyz` fails on `op_db`, do not assume that dispatch is working: follow [If the operational store is down](dispatch-worker-down.md#if-the-operational-store-is-down) as well. Its steps do not need the store.
 
 ## Diagnosis
-1. Check `curl -sSf --max-time 5 http://127.0.0.1:9104/livez`, then `/readyz` with `--max-time 10` (it asks up to three stores in turn, each for at most 2 seconds), and `/metrics` (verify `sauti_console_active_streams`, `sauti_console_rpc_errors_total`, `sauti_console_auth_failures_total`, `sauti_console_phone_reveals_total`, `sauti_http_request_duration_seconds`, `sauti_http_errors_total`).
+1. Check `curl -sSf --max-time 5 http://127.0.0.1:9104/livez`, then `/readyz` with `--max-time 10` (it asks up to three stores in turn, each for at most 2 seconds), and `/metrics` (in the container image, 9104 answers only inside the container: see "Metrics of the container image" below; verify `sauti_console_active_streams`, `sauti_console_rpc_errors_total`, `sauti_console_auth_failures_total`, `sauti_console_phone_reveals_total`, `sauti_http_request_duration_seconds`, `sauti_http_errors_total`).
 2. Verify both `op_console` (`SAUTI_OP_DSN`) and `op_session` (`SAUTI_OP_SESSION_DSN`) PostgreSQL connectivity (plus optional `op_readonly`).
 3. Inspect structured JSON logs (redacted by `internal/platform/logging`) for OIDC discovery errors, expired JWKS, `SAUTI_TRUSTED_PROXY_CIDRS` mismatches, back-channel logout revocations, or rate-limit rejections. Logs carry `trace_id`, `span_id` and `request_id` from W3C Trace Context; they must not carry a caller number or a callback path token.
 4. Confirm `SAUTI_CONSOLE_DEV_AUTH` is unset or `false` outside `dev`/`test`, and confirm the reverse proxy disables buffering (`proxy_buffering off; gzip off;`) on `/sauti.v1.ConsoleService/WatchBoard` per `deploy/console-api/nginx-console.conf`.
 
 ## Mitigation
-1. If PostgreSQL restarted, verify operational migrations through `0046_console_m5_hardening` are applied, verify `op_session` role credentials from OpenBao, and restart `console-api`.
+1. If PostgreSQL restarted, verify that every operational migration is applied (as the store owner, `SELECT max(version) FROM public.schema_migrations;` names the last file in `db/operational/migrations` of the release that runs), verify `op_session` role credentials from OpenBao, and restart `console-api`.
 2. If `SautiConsolePhoneRevealBurst` fires, inspect `op.reveal_log` and `op.console_audit_events` with the DPO, revoke compromised sessions via IdP Back-Channel Logout (`POST /auth/backchannel-logout`) or `op.revoke_console_sessions_by_subject`, and log an R12 breach (PDPO Form 7) if unauthorized disclosure occurred.
 3. If OIDC discovery fails transiently, verify IdP reachability and `SAUTI_OIDC_ISSUER` HTTPS certificate validity.
 4. Never grant `op_console` direct `SELECT` on `op.sessions` or session-table write access, and never edit `op.reveal_log`, `op.console_audit_events`, `op.incident_events`, or audit rows by hand.
+
+### Metrics of the container image
+The image (`deploy/console-api/Dockerfile`) publishes port 8081 only. Health and metrics listen on `127.0.0.1:9104` inside the container, so a Prometheus outside it cannot read them. Either run the scraper in the same network namespace (one pod), or set `SAUTI_ADMIN_ADDR=:9104` and publish the port on a private address of the host: `-p <private address>:9104:9104`. Never publish it on a public interface: `/metrics` has no sign-in.
 
 ## Escalation
 Escalate persistent `op.reveal_log` failures, `SautiConsolePhoneRevealBurst`, suspected unauthorized reveal attempts, or breached R12/R13 timers immediately to the Data Protection Officer and Principal Investigator (voice for urgent safety/clinical escalations — ISP §5.6).

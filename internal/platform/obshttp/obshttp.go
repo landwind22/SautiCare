@@ -33,9 +33,8 @@ type Options struct {
 type instruments struct {
 	requests *metrics.Counter
 	errors   *metrics.Counter
-	inflight *metrics.Gauge
 	duration *metrics.Histogram
-	n        atomic.Int64
+	open     atomic.Int64 // requests in flight, read at each scrape
 }
 
 func newInstruments(reg *metrics.Registry, service string) *instruments {
@@ -45,12 +44,13 @@ func newInstruments(reg *metrics.Registry, service string) *instruments {
 	if service == "" {
 		service = "process"
 	}
-	return &instruments{
+	inst := &instruments{
 		requests: reg.Counter("sauti_http_requests_total", "HTTP requests handled by "+service+"."),
 		errors:   reg.Counter("sauti_http_errors_total", "HTTP requests that returned a 5xx status from "+service+"."),
-		inflight: reg.Gauge("sauti_http_inflight", "HTTP requests currently in flight on "+service+"."),
 		duration: reg.Histogram("sauti_http_request_duration_seconds", "HTTP request duration in seconds on "+service+"."),
 	}
+	reg.GaugeFunc("sauti_http_inflight", "HTTP requests currently in flight on "+service+".", func() float64 { return float64(inst.open.Load()) })
+	return inst
 }
 
 // Wrap adds correlation IDs, RED counters and a latency histogram. Long-lived
@@ -69,8 +69,8 @@ func Wrap(next http.Handler, opt Options) http.Handler {
 		start := time.Now()
 		if inst != nil {
 			inst.requests.Add(1)
-			inst.inflight.Set(float64(inst.n.Add(1)))
-			defer inst.inflight.Set(float64(inst.n.Add(-1)))
+			inst.open.Add(1)
+			defer inst.open.Add(-1)
 		}
 		next.ServeHTTP(rec, r)
 		// Trace line: method, status, duration and correlation IDs only.

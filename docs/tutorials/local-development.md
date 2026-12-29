@@ -50,9 +50,12 @@ go run ./cmd/sautictl dev-bootstrap --admin-dsn "$SAUTI_TEST_PG_DSN" --migrate
 go run ./cmd/sautictl dev-keygen --dir .devkeys
 cp .env.example .env   # adjust the host and port in the DSNs to your server
 set -a; . ./.env; set +a
+go run ./cmd/sautictl gazetteer load --file config/gated/gazetteer.yaml --dsn "${SAUTI_OP_DSN/op_intake:/op_owner:}"
 go run ./cmd/intake-gw &
 SAUTI_OP_DSN="${SAUTI_OP_DSN/op_intake:/op_relay:}" SAUTI_ADMIN_ADDR=127.0.0.1:9103 go run ./cmd/outbox-relay &
 ```
+
+intake-gw does not start without a gazetteer, the list of wards and landmarks that a caller chooses from. The `gazetteer load` line stores the one of this repository. Only the owner of the store, `op_owner`, may do that. You can repeat the line: the same version changes nothing.
 
 `.env` is written for intake-gw. The relay needs its own operational role, `op_relay`, to claim and mark outbox rows (`op_intake` cannot). It also needs its own health and metrics address, because `SAUTI_ADMIN_ADDR=127.0.0.1:9100` is intake-gw's and a second process cannot bind it. The last line overrides both for the relay only. `127.0.0.1:9103` is the relay's default.
 

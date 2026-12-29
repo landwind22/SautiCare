@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -140,6 +141,49 @@ func TestTheLeaderGaugeFollowsTheTerm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A leader whose every pass fails has no last pass. Its age counts from the
+// start of the term, so SautiDispatchPassStale still fires, and a pass of an
+// earlier term does not make a new one look stale at once.
+func TestThePassAgeCountsFromTheStartOfTheTerm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		g := newDispatchGauges(reg)
+		var last atomic.Pointer[time.Time]
+		g.exportPassAge(reg, func() time.Time {
+			if at := last.Load(); at != nil {
+				return *at
+			}
+			return time.Time{}
+		})
+		shows := func(when, want string) {
+			t.Helper()
+			if body := scrape(reg); !hasSample(body, "sauti_dispatch_last_pass_age_seconds "+want) {
+				t.Errorf("%s: want an age of %s s:\n%s", when, want, body)
+			}
+		}
+		for _, term := range []string{"the first term", "a later term"} {
+			shows("before "+term, "0")
+			ctx, end := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				done <- lead(ctx, g, time.Now, func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+			}()
+			synctest.Wait()
+			shows("at the start of "+term, "0")
+			time.Sleep(3 * time.Minute)
+			shows("no pass in "+term, "180")
+			passed := time.Now()
+			last.Store(&passed)
+			time.Sleep(5 * time.Second)
+			shows("after a pass in "+term, "5")
+			end()
+			<-done
+			time.Sleep(time.Hour)
+		}
+		shows("on a standby", "0")
+	})
 }
 
 // F-20: the term of a loop that hangs ends, even when the loop cannot be

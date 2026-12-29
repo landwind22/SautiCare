@@ -148,6 +148,7 @@ type call struct {
 	timerGen  int
 	begun     bool
 	ended     bool
+	refused   time.Time          // when Asterisk first refused to hang up this call, whose end has come (end)
 	silent    bool               // put through because the caller never pressed a key
 	pending   *pendingEscalation // its escalation, registered before its hand-over began (adoption)
 }
@@ -559,9 +560,13 @@ func (c *Controller) run(ctx context.Context, w *worker) {
 	for !st.ended {
 		it, ok := w.pop(ctx)
 		if !ok {
-			// Stopping with the call live: a coordinator takes it. Each step
-			// has its own OpTimeout, outliving ctx (c.op).
-			c.handOver(ctx, st)
+			// Stopping with the call live: a coordinator takes it, unless its
+			// end had come. Each step has its own OpTimeout, outliving ctx (c.op).
+			if st.refused.IsZero() {
+				c.handOver(ctx, st)
+			} else {
+				c.silentHangup(ctx, st)
+			}
 			break
 		}
 		c.step(ctx, st, it)
@@ -639,6 +644,8 @@ func (c *Controller) step(ctx context.Context, st *call, it item) {
 	case evNoInput:
 		switch {
 		case it.gen != st.timerGen:
+		case !st.refused.IsZero():
+			c.silentHangup(ctx, st)
 		case st.turn.Prompt.End:
 			if !c.gone(ctx, st) { // the closing prompt's end was never reported
 				c.afterClosing(ctx, st)
@@ -689,6 +696,7 @@ func (c *Controller) dtmf(ctx context.Context, st *call, digit string) {
 		// caller has not heard.
 		return
 	}
+	st.refused = time.Time{} // somebody is there: the call goes on
 	if st.playing {
 		c.stopPlayback(ctx, st) // barge-in: the first key ends the prompt
 	}
@@ -799,7 +807,7 @@ func (c *Controller) afterClosing(ctx context.Context, st *call) {
 		c.transfer(ctx, st)
 		return
 	}
-	c.hangup(ctx, st)
+	c.end(ctx, st)
 }
 
 // unanswered says the closing message to a caller whom no coordinator answered.
@@ -923,6 +931,7 @@ func (c *Controller) transfer(ctx context.Context, st *call) bool {
 	} else if err != nil {
 		c.log.Error("ivr hand-over to the fallback failed; hanging up", "channel", st.ch, "err", err)
 		if !c.hangup(ctx, st) {
+			st.ended = true
 			c.readopt(ctx) // still in the application, with no worker
 			return false
 		}
@@ -997,7 +1006,7 @@ func (c *Controller) present(ctx context.Context, st *call) {
 // asked, the call is hung up as before.
 func (c *Controller) silentHangup(ctx context.Context, st *call) {
 	if !c.gone(ctx, st) {
-		c.hangup(ctx, st)
+		c.end(ctx, st)
 	}
 }
 
@@ -1015,13 +1024,36 @@ func (c *Controller) gone(ctx context.Context, st *call) bool {
 	return true
 }
 
+// endGiveUp is how long the controller tries to end a call that Asterisk does
+// not hang up.
+const endGiveUp = 10 * time.Minute
+
+// end hangs up a call for which nothing is left to do. While Asterisk refuses,
+// the caller waits in silence on a line that stays in use, so it is tried again
+// every hangupRetry until endGiveUp has passed. The worker stays meanwhile: an
+// adoption would put this caller through to a coordinator.
+func (c *Controller) end(ctx context.Context, st *call) {
+	if c.hangup(ctx, st) {
+		return
+	}
+	if st.refused.IsZero() {
+		st.refused = time.Now()
+	}
+	if time.Since(st.refused) >= endGiveUp {
+		c.log.Error("ivr hang-up refused; giving up", "channel", st.ch)
+		st.ended = true
+		return
+	}
+	c.startTimer(st, hangupRetry)
+}
+
+// hangup asks Asterisk once, and reports whether the call has ended.
 func (c *Controller) hangup(ctx context.Context, st *call) bool {
 	c.stopTimer(st)
 	octx, cancel := c.op(ctx)
 	defer cancel()
-	if err := c.ari.Hangup(octx, st.ch); err != nil {
+	if err := c.ari.Hangup(octx, st.ch); err != nil && !errors.Is(err, ari.ErrNotInStasis) {
 		c.log.Error("ivr hangup failed", "channel", st.ch, "err", err)
-		st.ended = true
 		return false
 	}
 	st.ended = true

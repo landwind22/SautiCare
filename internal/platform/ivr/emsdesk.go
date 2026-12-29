@@ -15,6 +15,7 @@ import (
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 )
 
@@ -60,6 +61,7 @@ type DeskCallsConfig struct {
 	Retry     time.Duration // from one call about an incident to the next (default DefaultDeskRetry)
 	MaxCalls  int           // then the desk counts as unanswered (default DefaultDeskCalls)
 	Lines     *OutgoingLines
+	NotPlaced *metrics.Counter
 }
 
 // The defaults are PENDING agreement with 912.
@@ -195,6 +197,7 @@ func (d *DeskCalls) call(ctx context.Context, x opstore.DeskCall) (bool, error) 
 		return struct{}{}, d.c.ARI.OriginateAs(c, deskChannel(x.IncidentID, x.Calls+1), strings.ReplaceAll(d.c.Dial, "{number}", number), d.c.CallerID, []string{"ems-desk", x.IncidentID.String()}, d.c.Ring)
 	}); err != nil {
 		d.c.Log.Error("desk call not placed", "incident", x.IncidentID, "err", err) // the next one is due after Retry
+		countNotPlaced(d.c.NotPlaced, err)
 	}
 	return true, nil
 }

@@ -1,12 +1,14 @@
 package ivr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
+	"sautihealth.com/sauti/internal/intake"
 	"sautihealth.com/sauti/internal/platform/ari"
 	"sautihealth.com/sauti/internal/platform/metrics"
 	"sautihealth.com/sauti/internal/responder"
@@ -971,6 +974,139 @@ func TestTheVoiceLineCountsWhatItCouldNotServe(t *testing.T) {
 		synctest.Wait()
 		if n := c.UnrecordedHandOvers(); n != 0 {
 			t.Fatalf("%d hand-overs still counted after they were stored", n)
+		}
+	})
+}
+
+// refusedHangup starts a call that Sauti ends and that Asterisk refuses to hang
+// up, for a minute: a caller who never pressed a key, or one who has heard the
+// closing message. test goes on from there.
+func refusedHangup(t *testing.T, test func(t *testing.T, r refusedCall)) {
+	for name, asks := range map[string][]intake.Prompt{"silent from the start": prompts(), "after the closing message": prompts()[2:]} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := refusedCall{in: &scripted{prompts: asks}, logs: &bytes.Buffer{}, tries: new(atomic.Int64),
+					ari: &fakeARI{failHangup: true, channels: []ari.Channel{{ID: "ch1", App: "sauti-ivr"}}}}
+				r.ari.onHangup = func() { r.tries.Add(1) }
+				r.c = New(r.ari, r.in, slog.New(slog.NewTextHandler(&syncWriter{w: r.logs}, nil)), Options{NoInput: 10 * time.Second, MaxReprompts: 1})
+				r.ari.ctrl = r.c
+				ctx, stop := context.WithCancel(t.Context())
+				r.stop = func() { stop(); r.c.Wait() }
+				defer r.stop()
+				r.c.Handle(ctx, Event{Type: EventStasisStart, ChannelID: "ch1", CallerNumber: "+256772123456"})
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if r.tries.Load() < 2 || r.c.OpenCalls() != 1 {
+					t.Fatalf("%d hang-ups tried and %d calls open: nobody ends the call", r.tries.Load(), r.c.OpenCalls())
+				}
+				test(t, r)
+			})
+		})
+	}
+}
+
+type refusedCall struct {
+	c     *Controller
+	in    *scripted
+	ari   *fakeARI
+	logs  *bytes.Buffer
+	tries *atomic.Int64
+	stop  func()
+}
+
+// ends checks how the call ended: hung up so many times, and never put through.
+func (r refusedCall) ends(t *testing.T, hangups int) {
+	t.Helper()
+	synctest.Wait()
+	if n := r.ari.count(&r.ari.hangups); n != hangups || r.c.OpenCalls() != 0 {
+		t.Errorf("hung up %d times with %d calls open, want %d and none", n, r.c.OpenCalls(), hangups)
+	}
+	if n := r.ari.count(&r.ari.continues); n != 0 || len(r.in.handedOver()) != 0 {
+		t.Errorf("a caller with nothing to say was put through: %d transfers, escalations %v", n, r.in.handedOver())
+	}
+}
+
+func (r refusedCall) allowHangup() {
+	r.ari.mu.Lock()
+	defer r.ari.mu.Unlock()
+	r.ari.failHangup = false
+}
+
+// The caller hears nothing and holds one of few lines until somebody ends the
+// call. A new event stream meanwhile must not give them to a coordinator.
+func TestARefusedHangUpIsTriedAgain(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		if err := r.c.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r.allowHangup()
+		time.Sleep(hangupRetry)
+		r.ends(t, 1)
+		time.Sleep(time.Hour)
+		r.ends(t, 1)
+	})
+}
+
+func TestARefusedHangUpIsNotTriedOnACallThatHasLeft(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		r.allowHangup()
+		r.ari.mu.Lock()
+		r.ari.channels = []ari.Channel{} // the dialplan or another instance has it now
+		r.ari.mu.Unlock()
+		time.Sleep(hangupRetry)
+		r.ends(t, 0)
+	})
+}
+
+func TestACallThatIsGoneIsNotHungUpAgain(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		r.ari.mu.Lock()
+		r.ari.hangupErr = ari.ErrNotInStasis
+		r.ari.mu.Unlock()
+		time.Sleep(hangupRetry)
+		r.ends(t, 0)
+	})
+}
+
+func TestARefusedHangUpIsGivenUpInTheEnd(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		time.Sleep(10 * time.Minute)
+		r.ends(t, 0)
+		tries := r.tries.Load()
+		time.Sleep(time.Hour)
+		if r.tries.Load() != tries || strings.Count(r.logs.String(), "giving up") != 1 {
+			t.Errorf("%d more hang-ups tried after the last; log:\n%s", r.tries.Load()-tries, r.logs)
+		}
+	})
+}
+
+func TestAStopHangsUpACallThatWasEnding(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		r.allowHangup()
+		r.stop()
+		r.ends(t, 1)
+	})
+}
+
+// Somebody is there after all: they are served, and the end of their call has
+// the whole time again.
+func TestAKeyDuringTheRetriesIsAnswered(t *testing.T) {
+	refusedHangup(t, func(t *testing.T, r refusedCall) {
+		if r.in.prompts[0].End {
+			return // nothing is asked any more
+		}
+		r.allowHangup()
+		r.c.Handle(t.Context(), Event{Type: EventDTMF, ChannelID: "ch1", Digit: "1"})
+		time.Sleep(hangupRetry + time.Second)
+		synctest.Wait()
+		if n := r.ari.count(&r.ari.hangups); n != 0 || !slices.Equal(r.in.answered(), []string{"1"}) || r.c.OpenCalls() != 1 {
+			t.Errorf("answers %v, hung up %d times, %d calls open", r.in.answered(), n, r.c.OpenCalls())
+		}
+		// An answered call that falls silent goes to a coordinator, as ever.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if n := r.ari.count(&r.ari.continues); n != 1 {
+			t.Errorf("put through %d times, want once", n)
 		}
 	})
 }
