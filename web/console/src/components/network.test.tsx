@@ -3,15 +3,17 @@
 import { create, type MessageInitShape, toJson } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BoardSnapshotSchema, WatchBoardResponseSchema } from "../gen/sauti/v1/console_pb";
 import { queryClient } from "../lib/client";
 import { useBoardStream } from "../lib/stream";
+import { Elapsed } from "../ui/Elapsed";
 import { AuditView } from "./AuditView";
 import { BoardView } from "./BoardView";
 import { RevealDialog } from "./RevealDialog";
+import { Shell } from "./Shell";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -194,20 +196,41 @@ it("a refresh that fails says so", async () => {
   expect(alerts()).toContain("Board refresh failed. The board shows the last data received.");
 });
 
-function Stream({ report }: { report: (status: string) => void }) {
-  report(useBoardStream(true, false).status);
-  return null;
+/** The frame of the console, on a live board with one incident of three minutes. */
+function LiveConsole() {
+  const { snapshot, status, receivedAt, reconnectNow } = useBoardStream(true, false);
+  const started = useRef(timestampFromDate(new Date(Date.now() + serverAheadMs - 3 * 60_000)));
+  return (
+    <Shell
+      session={{ authenticated: true, role: "coordinator", dev_auth: false, oidc: true }}
+      snapshot={snapshot}
+      streamStatus={status}
+      receivedAt={receivedAt}
+      onRefresh={reconnectNow}
+      activeTab="audit"
+      onLogout={() => {}}
+      sessionWarning={null}
+      onExtendSession={async () => {}}
+    >
+      {snapshot ? <Elapsed since={started.current} /> : null}
+    </Shell>
+  );
 }
 
-it("the live stream has no deadline", async () => {
-  let status = "";
-  await show(
-    <Stream
-      report={(now) => {
-        status = now;
-      }}
-    />,
-  );
-  await pass(10 * 60_000);
-  expect([status, count("WatchBoard")]).toEqual(["live", 1]);
-});
+it.each([-3 * 3_600_000, -60_000, 0, 60_000, 3 * 3_600_000])(
+  "a live stream that beats for 10 minutes raises no alarm, and ages are right, %d ms off the server",
+  async (ahead) => {
+    serverAheadMs = ahead;
+    await show(<LiveConsole />);
+    for (let i = 0; i < 120; i++) {
+      await pass(5_000);
+      expect(alerts()).toBe("");
+    }
+    expect(container.querySelector("main time")?.textContent).toBe("13m 1s");
+    // Nor does the stream have the deadline of a call.
+    expect([container.textContent?.includes("Live stream"), count("WatchBoard")]).toEqual([
+      true,
+      1,
+    ]);
+  },
+);

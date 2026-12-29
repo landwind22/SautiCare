@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { BreachRecord } from "../../gen/sauti/v1/console_pb";
 import { canManageBreach } from "../../lib/auth";
 import { consoleClient } from "../../lib/client";
+import { serverNow } from "../../lib/clock";
 import { codeProblem } from "../../lib/codes";
 import { formatCountdown, formatEATDate } from "../../lib/format";
 import { labelFor, labelInline } from "../../lib/labels";
@@ -39,7 +40,7 @@ const NEXT_STAGE: Record<string, string> = {
 type ItemProps = Pick<TaskPanelProps, "role" | "outcome" | "onChanged"> & { record: BreachRecord };
 
 function Deadlines({ record }: { record: BreachRecord }) {
-  const now = useNow(30_000);
+  const now = useNow(30_000, serverNow);
   const authorityWaiting = record.status === "open" || record.status === "contained";
   const closed = record.status === "closed";
   const rows = [

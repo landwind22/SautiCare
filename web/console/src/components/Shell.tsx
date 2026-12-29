@@ -20,6 +20,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot, EscalationItem } from "../gen/sauti/v1/console_pb";
 import { type AuthSession, ROLE_LABELS } from "../lib/auth";
 import { playChime } from "../lib/chime";
+import { elapsedSince, type Moment } from "../lib/clock";
 import { formatEAT, formatEATClock } from "../lib/format";
 import { labelInline } from "../lib/labels";
 import type { SessionWarning } from "../lib/session";
@@ -36,7 +37,8 @@ interface ShellProps {
   session: AuthSession;
   snapshot: BoardSnapshot | null;
   streamStatus: StreamStatus;
-  lastReceivedMs: number | null;
+  /** When this device last got a board. */
+  receivedAt: Moment | null;
   onRefresh: () => void;
   activeTab: ConsoleTab;
   onLogout: () => void;
@@ -112,13 +114,12 @@ function ThemeButton() {
  * region, or every tick would interrupt with the whole alert again.
  */
 function StaleBar({
-  lastReceivedMs,
+  receivedAt,
   streamStatus,
   onRefresh,
-}: Pick<ShellProps, "lastReceivedMs" | "streamStatus" | "onRefresh">) {
-  const now = useNow(5_000);
-  const age = lastReceivedMs ? Math.max(0, Math.floor((now - lastReceivedMs) / 1000)) : 0;
-  const stale = streamStatus === "error" || (lastReceivedMs !== null && age >= STALE_AFTER_SEC);
+}: Pick<ShellProps, "receivedAt" | "streamStatus" | "onRefresh">) {
+  const age = useNow(5_000, () => (receivedAt ? elapsedSince(receivedAt) : 0)) / 1_000;
+  const stale = streamStatus === "error" || age >= STALE_AFTER_SEC;
   return (
     <>
       <div role="alert" className="sr-only">
@@ -130,7 +131,7 @@ function StaleBar({
         <div className="console-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-t-red bg-red-tint py-2 font-semibold text-t-red">
           <p className="tabular-nums">
             Live stream unavailable: board data may be stale
-            {lastReceivedMs ? ` (last synced ${age}s ago)` : ""}. Dispatch runs separately, and this
+            {receivedAt ? ` (last synced ${age}s ago)` : ""}. Dispatch runs separately, and this
             console cannot confirm that it is working.
           </p>
           <Button variant="danger" icon={RefreshCw} onClick={onRefresh}>
@@ -242,7 +243,7 @@ export function Shell({
   session,
   snapshot,
   streamStatus,
-  lastReceivedMs,
+  receivedAt,
   onRefresh,
   activeTab,
   onLogout,
@@ -280,7 +281,7 @@ export function Shell({
   ) : null;
   const standingAlerts = (
     <>
-      <StaleBar lastReceivedMs={lastReceivedMs} streamStatus={streamStatus} onRefresh={onRefresh} />
+      <StaleBar receivedAt={receivedAt} streamStatus={streamStatus} onRefresh={onRefresh} />
       {suspended ? (
         <div role="alert" className={urgentBar}>
           Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}

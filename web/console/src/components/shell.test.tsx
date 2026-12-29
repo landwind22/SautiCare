@@ -11,6 +11,7 @@ import {
 } from "../gen/sauti/v1/console_pb";
 import { noteAnswer } from "../lib/activity";
 import type { AuthSession } from "../lib/auth";
+import { moment } from "../lib/clock";
 import { useSessionGuard, WARN_BEFORE_MS } from "../lib/session";
 import { Dialog } from "../ui/Dialog";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -71,7 +72,7 @@ function escalation(reference: string, seq: bigint) {
 
 function shell(
   snapshot: MessageInitShape<typeof BoardSnapshotSchema> | null,
-  lastReceivedMs = Date.now(),
+  receivedAt = moment(),
   children: ReactNode = "content",
 ) {
   return (
@@ -79,7 +80,7 @@ function shell(
       session={session}
       snapshot={snapshot ? create(BoardSnapshotSchema, snapshot) : null}
       streamStatus="live"
-      lastReceivedMs={lastReceivedMs}
+      receivedAt={receivedAt}
       onRefresh={() => {}}
       activeTab="audit"
       onLogout={() => {}}
@@ -128,7 +129,7 @@ describe("Shell alerts", () => {
       </Dialog>
     );
     const board = (snapshot: MessageInitShape<typeof BoardSnapshotSchema>) =>
-      render(shell(snapshot, Date.now(), drawer));
+      render(shell(snapshot, moment(), drawer));
     const text = () => container.querySelector("dialog")?.textContent;
     const [a, b] = [escalation("100-204-7710", 1n), escalation("101-204-7711", 4n)];
 
@@ -147,7 +148,7 @@ describe("Shell alerts", () => {
   });
 
   it("announces stale data once while the visible age keeps counting", async () => {
-    await render(shell({}, Date.now()));
+    await render(shell({}));
     const region = container.querySelector(".alert-bar [role=alert]");
     expect(region?.textContent).toBe("");
     await act(async () => vi.advanceTimersByTime(35_000));

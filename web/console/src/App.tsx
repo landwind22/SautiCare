@@ -165,7 +165,7 @@ export function App() {
       session={session}
       snapshot={stream.snapshot}
       streamStatus={stream.status}
-      lastReceivedMs={stream.lastReceivedMs}
+      receivedAt={stream.receivedAt}
       onRefresh={stream.reconnectNow}
       activeTab={activeTab}
       onLogout={() => void handleLogout()}
