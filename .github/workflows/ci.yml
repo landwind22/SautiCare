@@ -1,7 +1,8 @@
 # CI for Sauti Dispatch. Every job is a thin wrapper around scripts/ci/*.sh so
 # Forgejo Actions in Uganda (P0) runs the same logic (ADR-0008). Every action
 # is pinned by full commit SHA (trivy-action tag hijack, CVE-2026-33634) and
-# the database image by digest.
+# the database image by digest. Every job has a time limit of about three times
+# what it takes, because GitHub's own is 6 hours and a hung job blocks each merge.
 name: ci
 
 on:
@@ -20,6 +21,7 @@ jobs:
   fmt-arch-sqlc:
     name: format, vet, boundaries, sqlc
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +36,7 @@ jobs:
   lint:
     name: golangci-lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +51,7 @@ jobs:
   unit:
     name: unit tests (race)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +79,7 @@ jobs:
     # The merge ruleset requires this exact name. The image below sets the version.
     name: integration + e2e (PostgreSQL 18.6)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
@@ -101,6 +106,7 @@ jobs:
   fuzz-smoke:
     name: fuzz smoke
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +119,7 @@ jobs:
   vuln:
     name: vulnerabilities and licences
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +132,7 @@ jobs:
   secrets:
     name: secret scan (full history)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,6 +143,7 @@ jobs:
   promtool:
     name: alert rules (promtool)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,6 +153,7 @@ jobs:
   sbom:
     name: CycloneDX SBOM
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,6 +171,7 @@ jobs:
   a11y:
     name: console WCAG 2.2 AA
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
@@ -197,6 +208,7 @@ jobs:
   governance:
     name: governance and living docs
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

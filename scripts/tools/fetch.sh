@@ -11,7 +11,7 @@ fi
 mkdir -p bin
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL -o "$tmp/download" "$url"
+curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 -o "$tmp/download" "$url"
 echo "${sha}  $tmp/download" | sha256sum -c - >/dev/null
 if [ -n "$member" ]; then
   tar -xzf "$tmp/download" -C "$tmp" "$member"

@@ -14,7 +14,7 @@ fi
 mkdir -p bin
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL -o "$tmp/sqlc.tgz" "$URL"
+curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 -o "$tmp/sqlc.tgz" "$URL"
 echo "${SHA256}  $tmp/sqlc.tgz" | sha256sum -c - >/dev/null
 tar -xzf "$tmp/sqlc.tgz" -C "$tmp" sqlc
 install -m 0755 "$tmp/sqlc" bin/sqlc
