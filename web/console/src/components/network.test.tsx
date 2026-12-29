@@ -139,6 +139,7 @@ it("an action pressed while offline is refused at once, and is never sent later"
   });
   await go("offline");
   await press("Resume dispatch");
+  await press("Resume dispatch now");
   expect(alerts()).toContain("Resume dispatch was not sent, because this device is offline.");
   expect(alerts()).not.toContain("may or may not");
   // It can be pressed again, and the reason is still there.
@@ -149,6 +150,7 @@ it("an action pressed while offline is refused at once, and is never sent later"
   await pass(60_000);
   expect(count("ResumeDispatch")).toBe(0);
   await press("Resume dispatch");
+  await press("Resume dispatch now");
   expect(count("ResumeDispatch")).toBe(1);
 });
 

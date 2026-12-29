@@ -282,10 +282,13 @@ func (f *fakeStore) ConsoleRevokeSessionsBySubject(_ context.Context, subject st
 	}
 	return n, nil
 }
-func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, _ int32) error {
+func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.pending) >= int(maxRows) {
+		return opstore.ErrTooManyPendingAuths
+	}
 	f.pending[string(stateHash)] = pa
-	f.mu.Unlock()
 	return nil
 }
 func (f *fakeStore) ConsoleConsumePendingAuth(_ context.Context, stateHash []byte) (opstore.ConsolePendingAuth, bool, error) {
@@ -316,16 +319,15 @@ func (f *fakeStore) ConsoleApplyBackchannelLogout(_ context.Context, issuer, jti
 func (f *fakeStore) ConsoleGazetteerSnapshot(_ context.Context) (opstore.ConsoleGazetteer, error) {
 	return opstore.ConsoleGazetteer{Version: "test-v1", Status: "placeholder"}, nil
 }
-func (f *fakeStore) SuspendDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
+
+// DecideDispatch keeps the rule of op.decide_dispatch.
+func (f *fakeStore) DecideDispatch(_ context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error) {
 	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: true, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
-	return true, nil
-}
-func (f *fakeStore) ResumeDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
-	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: false, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	if !f.control.ChangedAt.Equal(seen.At) || f.control.Suspended == suspend {
+		return false, nil
+	}
+	f.control = opstore.ConsoleDispatchControl{Suspended: suspend, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
 	return true, nil
 }
 func (f *fakeStore) AlertHistoryFor(_ context.Context, _ uuid.UUID, _ int) ([]dispatch.AlertHistory, error) {
@@ -618,9 +620,16 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = logoutResp.Body.Close()
-	_, err = stream.Receive()
-	var ce *connect.Error
-	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnauthenticated {
+	// The board ends without an error, because the browser may hold a new session.
+	// This one does not, and opens no other.
+	if _, err = stream.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected WatchBoard to end after logout, got %v", err)
+	}
+	again, err := coordClient.WatchBoard(context.Background(), &v1.WatchBoardRequest{})
+	if err == nil {
+		_, err = again.Receive()
+	}
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("expected WatchBoard Unauthenticated after logout, got %v", err)
 	}
 

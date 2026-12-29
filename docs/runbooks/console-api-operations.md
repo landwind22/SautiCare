@@ -5,7 +5,7 @@
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (dispatch continues on USSD and voice if console is down) |
 | Alert / trigger | `SautiConsoleAPIDown`, `SautiConsoleAPIErrorBudgetFastBurn`, `SautiConsoleAPILatencyHigh`, `SautiConsolePhoneRevealBurst`, or `/readyz` failure |
-| Last reviewed: | 2026-12-28 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -24,6 +24,9 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 - `a case that 912 phoned in is not complete` in the log, with the request ID, the member of staff and the cause: the store failed while a case was entered (only with `ems_phoned_cases` on). The coordinator was told to press the button again, which completes the same case. Ask them whether the console gave them a reference. If it did not, they must enter the case again: Sauti may have nothing. If the first write failed, nothing is stored. If a later one failed, the abandonment sweeper takes up what is stored under the same rules as a caller's report ([Tool 1 flow](../reference/tool1-flow.md)): one that is neither dangerous nor red and has no ward alerts nobody.
 - `/readyz` names `op_intake_db`: the login of `SAUTI_OP_INTAKE_DSN` does not reach the store. Cases from 912 cannot be entered. Everything else works.
 - Section 912 says that Sauti has stopped ringing, and no `ems_desk_unanswered` event followed: `ivr-controller` stopped between two calls. Check that process.
+- `console call failed` in the log, with the procedure, the request ID and the cause: the console showed `internal console error` or that a store is unavailable. The answer that the browser got has the same ID in its `X-Request-Id` header. `report export failed` is the same for the CSV export.
+- `the session from before a sign-in was not ended` in the log: the new sign-in works, but the old session holds until it runs out. Check the store of `op_session`.
+- The console polls the board instead of showing `Live stream`: one sign-in has more than 8 live boards, or the process has 64 (`sauti_console_active_streams`). Close tabs.
 - Reporting tab displays `Reporting store is unavailable` (`SAUTI_OP_READONLY_DSN` unset or unreachable).
 
 ## Impact

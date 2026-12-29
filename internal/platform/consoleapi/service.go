@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"uuid"
@@ -40,6 +42,7 @@ const (
 	defaultStreamKA        = 15 * time.Second
 	defaultSessionCheckInt = 5 * time.Second
 	defaultMaxStreams      = 64
+	maxStreamsPerSession   = 8
 	defaultListLimit       = 200
 	defaultHistoryLimit    = 50
 	capabilityForwarding   = false
@@ -78,8 +81,7 @@ type Store interface {
 	ConsoleRecordBreach(ctx context.Context, summaryCode string, severity dsr.BreachSeverity, staffID uuid.UUID) (opstore.ConsoleBreach, error)
 	ConsoleUpdateBreachStage(ctx context.Context, id uuid.UUID, status dsr.BreachStatus, pdpoForm7Ref string, directive dsr.SubjectNoticeDirective, staffID uuid.UUID) (opstore.ConsoleBreach, error)
 	ConsoleGazetteerSnapshot(ctx context.Context) (opstore.ConsoleGazetteer, error)
-	SuspendDispatch(ctx context.Context, reason string, staff uuid.UUID) (bool, error)
-	ResumeDispatch(ctx context.Context, reason string, staff uuid.UUID) (bool, error)
+	DecideDispatch(ctx context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error)
 	AlertHistoryFor(ctx context.Context, responderID uuid.UUID, n int) ([]dispatch.AlertHistory, error)
 }
 
@@ -95,12 +97,14 @@ type PhoneOpener interface {
 
 // Service implements sautiv1connect.ConsoleServiceHandler.
 type Service struct {
-	cfg           ServerConfig
-	seq           atomic.Int64
-	activeStreams atomic.Int64
-	hub           *boardHub
-	metrics       *consoleMetrics
-	emsDown       atomic.Bool // so that a lost link is logged once
+	cfg       ServerConfig
+	seq       atomic.Int64
+	streams   streamSlots
+	hub       *boardHub
+	metrics   *consoleMetrics
+	emsDown   atomic.Bool // so that a lost link is logged once
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewService constructs a Service with safe streaming defaults and a shared BoardHub.
@@ -117,22 +121,27 @@ func NewService(cfg ServerConfig) *Service {
 	if cfg.MaxConcurrentStreams <= 0 {
 		cfg.MaxConcurrentStreams = defaultMaxStreams
 	}
-	s := &Service{cfg: cfg}
+	s := &Service{cfg: cfg, closed: make(chan struct{}), streams: streamSlots{bySession: map[string]int{}}}
 	s.hub = newBoardHub(s)
 	return s
 }
 
-// Close releases background BoardHub goroutines during graceful shutdown.
+// Close ends every open board and the work behind them. An orderly stop waits
+// for each open call, and a board never ends by itself.
 func (s *Service) Close() {
-	if s.hub != nil {
-		s.hub.close()
-	}
+	s.closeOnce.Do(func() { close(s.closed) })
+	s.hub.close()
 }
 
+// mapConnectErr gives the browser a code, and no text of the store. The cause of
+// an unexpected error stays with it for the log (authInterceptor).
 func mapConnectErr(err error) error {
+	var input *reporting.InputError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &input):
+		return connect.NewError(connect.CodeInvalidArgument, input.Error())
 	case errors.Is(err, incident.ErrNotFound):
 		return connect.NewError(connect.CodeNotFound, err.Error())
 	case errors.Is(err, incident.ErrForbidden):
@@ -144,7 +153,7 @@ func mapConnectErr(err error) error {
 	case errors.Is(err, errReportingUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err.Error())
 	default:
-		return connect.NewError(connect.CodeInternal, "internal console error")
+		return connect.NewError(connect.CodeInternal, "internal console error").WithCause(err)
 	}
 }
 
@@ -211,12 +220,7 @@ func (s *Service) buildRawSnapshot(ctx context.Context, includeTerminal bool) (*
 	out := &v1.BoardSnapshot{
 		Sequence:    s.seq.Add(1),
 		GeneratedAt: tsPB(snap.ServerTime),
-		Control: &v1.DispatchControlState{
-			Suspended: snap.Control.Suspended,
-			Reason:    snap.Control.Reason,
-			StaffId:   idStr(snap.Control.StaffID),
-			ChangedAt: tsPB(snap.Control.ChangedAt),
-		},
+		Control:     toControlPB(snap.Control),
 		Surge: &v1.SurgeState{
 			Waiting:   toInt32(snap.Surge.Waiting),
 			Available: toInt32(snap.Surge.Available),
@@ -512,50 +516,75 @@ func (s *Service) ListRevealLog(ctx context.Context, req *v1.ListRevealLogReques
 
 // SuspendDispatch triggers the manual coordinator kill switch.
 func (s *Service) SuspendDispatch(ctx context.Context, req *v1.SuspendDispatchRequest) (*v1.SuspendDispatchResponse, error) {
-	p, err := requirePrincipal(ctx)
+	control, err := s.decideDispatch(ctx, true, req.GetReason(), req.GetSeenChangedAt())
 	if err != nil {
 		return nil, err
 	}
-	reason := strings.TrimSpace(req.GetReason())
-	if reason == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "reason is required")
-	}
-	if _, err := s.cfg.Store.SuspendDispatch(ctx, reason, p.StaffID); err != nil {
-		return nil, mapConnectErr(err)
-	}
-	s.hub.notifyChanged()
-	ctrl, err := s.cfg.Store.ConsoleDispatchControl(ctx)
-	if err != nil {
-		return nil, mapConnectErr(err)
-	}
-	return &v1.SuspendDispatchResponse{Control: &v1.DispatchControlState{
-		Suspended: ctrl.Suspended, Reason: ctrl.Reason,
-		StaffId: idStr(ctrl.StaffID), ChangedAt: tsPB(ctrl.ChangedAt),
-	}}, nil
+	return &v1.SuspendDispatchResponse{Control: control}, nil
 }
 
-// ResumeDispatch lifts the manual dispatch suspension.
+// ResumeDispatch lifts the dispatch suspension.
 func (s *Service) ResumeDispatch(ctx context.Context, req *v1.ResumeDispatchRequest) (*v1.ResumeDispatchResponse, error) {
+	control, err := s.decideDispatch(ctx, false, req.GetReason(), req.GetSeenChangedAt())
+	if err != nil {
+		return nil, err
+	}
+	return &v1.ResumeDispatchResponse{Control: control}, nil
+}
+
+// controlReason is the rule of op.dispatch_control: a code, so that the register
+// never holds free text about a person.
+var controlReason = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+
+// decideDispatch suspends or resumes dispatch for a person who was shown the
+// decision made at seen. Once another decision stands it changes nothing and
+// says so, as sautictl does: an approval never clears a later suspension
+// (ADR-0070).
+func (s *Service) decideDispatch(ctx context.Context, suspend bool, reason string, seen *timestamppb.Timestamp) (*v1.DispatchControlState, error) {
 	p, err := requirePrincipal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	reason := strings.TrimSpace(req.GetReason())
-	if reason == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "reason is required")
+	reason = strings.TrimSpace(reason)
+	if !controlReason.MatchString(reason) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "the reason must be a code: lowercase letters, numbers and . _ - only, starting with a letter, up to 64 characters")
 	}
-	if _, err := s.cfg.Store.ResumeDispatch(ctx, reason, p.StaffID); err != nil {
-		return nil, mapConnectErr(err)
+	if !seen.IsValid() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "this page does not say which decision you were shown: reload it, then decide again")
 	}
-	s.hub.notifyChanged()
-	ctrl, err := s.cfg.Store.ConsoleDispatchControl(ctx)
+	changed, err := s.cfg.Store.DecideDispatch(ctx, suspend, reason, p.StaffID, dispatch.Control{At: seen.AsTime()})
 	if err != nil {
 		return nil, mapConnectErr(err)
 	}
-	return &v1.ResumeDispatchResponse{Control: &v1.DispatchControlState{
-		Suspended: ctrl.Suspended, Reason: ctrl.Reason,
-		StaffId: idStr(ctrl.StaffID), ChangedAt: tsPB(ctrl.ChangedAt),
-	}}, nil
+	s.hub.notifyChanged()
+	stands, err := s.cfg.Store.ConsoleDispatchControl(ctx)
+	if err != nil {
+		return nil, mapConnectErr(err)
+	}
+	if !changed {
+		return nil, connect.NewError(connect.CodeAborted, overtaken(stands, suspend, p.StaffID))
+	}
+	return toControlPB(stands), nil
+}
+
+// overtaken tells a person whose decision came too late what stands instead.
+func overtaken(stands opstore.ConsoleDispatchControl, suspend bool, staff uuid.UUID) string {
+	state, by := "active", "by somebody else"
+	if stands.Suspended {
+		state = "suspended"
+	}
+	switch {
+	case stands.StaffID == nil:
+		by = "automatic"
+	case *stands.StaffID == staff:
+		by = "by you"
+	}
+	msg := fmt.Sprintf("another decision came first: dispatch is %s since %s EAT (%s, %s). Nothing changed, and this decision is not in the register",
+		state, stands.ChangedAt.In(reporting.UgandaEAT).Format("02 Jan 2006, 15:04:05"), stands.Reason, by)
+	if stands.Suspended != suspend {
+		msg += ". If it still applies, decide again"
+	}
+	return msg
 }
 
 // SplitIncident splits a wrongly merged member incident off its survivor,
@@ -1106,10 +1135,7 @@ func (s *Service) buildMoHReport(ctx context.Context, fyStr, qStr string, minCel
 func (s *Service) GetMoHReport(ctx context.Context, req *v1.GetMoHReportRequest) (*v1.GetMoHReportResponse, error) {
 	rep, err := s.buildMoHReport(ctx, req.GetFiscalYear(), req.GetQuarter(), int(req.GetMinCellSize()))
 	if err != nil {
-		if errors.Is(err, errReportingUnavailable) {
-			return nil, mapConnectErr(err)
-		}
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	var csvBuf bytes.Buffer
 	if err := rep.WriteDHIS2CSV(&csvBuf); err != nil {
@@ -1172,16 +1198,16 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 	if raw := strings.TrimSpace(req.GetFiscalYear()); raw != "" {
 		fy, err = reporting.ParseFY(raw)
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+			return nil, mapConnectErr(err)
 		}
 	}
 	q, err := reporting.ParseQuarter(strings.TrimSpace(req.GetQuarter()))
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	from, to, err := fy.Window(q)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	recs, _, err := s.cfg.ReportingStore.ReportingFacts(ctx, from, to)
 	if err != nil {
@@ -1217,11 +1243,11 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 	}
 	ev, err := financing.EvaluateUnitCosts(inputs, s.cfg.CostRates, months, trained)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	rbf, err := financing.BuildRBFClaimPack(inputs, s.cfg.Gazetteer, fy, q)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		return nil, mapConnectErr(err)
 	}
 	slicesPB := make([]*v1.FundingSliceView, 0, len(ev.ByFundingSource))
 	for src, sl := range ev.ByFundingSource {
@@ -1268,6 +1294,10 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 		RbfExcludedIncompleteArrival:     toInt32(rbf.Excluded.IncompleteFacilityArrival),
 		RbfClaims:                        claims,
 	}, nil
+}
+
+func toControlPB(c opstore.ConsoleDispatchControl) *v1.DispatchControlState {
+	return &v1.DispatchControlState{Suspended: c.Suspended, Reason: c.Reason, StaffId: idStr(c.StaffID), ChangedAt: tsPB(c.ChangedAt)}
 }
 
 func toIncidentPB(in opstore.ConsoleIncident) *v1.IncidentSummary {

@@ -66,6 +66,20 @@ The button reads:
 
 > Suspend dispatch now
 
+## Resume dispatch
+
+> Resume dispatch for every incident?
+
+> Responders are alerted at once about every incident that is still open.
+
+> Dispatch was suspended at {time}: {reason}. Check first that the cause is gone.
+
+> Recorded reason: {reason}
+
+The button reads:
+
+> Resume dispatch now
+
 ## Take a responder off active duty
 
 > Set {responder} to {status}?

@@ -471,10 +471,16 @@ message ListRevealLogResponse {
 
 message SuspendDispatchRequest {
   string reason = 1;
+  // Required: DispatchControlState.changed_at of the decision that the person
+  // was shown. Once another decision stands, the request changes nothing and is
+  // Aborted.
+  google.protobuf.Timestamp seen_changed_at = 2;
 }
 
 message ResumeDispatchRequest {
   string reason = 1;
+  // Required, as in SuspendDispatchRequest.
+  google.protobuf.Timestamp seen_changed_at = 2;
 }
 
 message SplitIncidentRequest {

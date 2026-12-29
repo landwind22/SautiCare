@@ -42,6 +42,9 @@ const (
 	defaultTransitKey   = "sauti-identifiers"
 	httpTimeout         = 10 * time.Second
 	maxBody             = 1 << 20
+	// reloadEvery is the least time between two readings for a key ID that this
+	// process does not know.
+	reloadEvery = 10 * time.Second
 )
 
 // Config is the OpenBao client configuration. Production requires HTTPS and a
@@ -66,12 +69,17 @@ type Config struct {
 type Store struct {
 	cfg    Config
 	client *http.Client
-	token  string
+	now    func() time.Time
 
-	mu     sync.Mutex
-	byID   map[string]crypto.DataKey
-	class  classKeys
-	loaded bool
+	// reloading is held by the one caller that reads the keys again. It guards
+	// token and reloadedAt.
+	reloading  chan struct{}
+	token      string
+	reloadedAt time.Time
+
+	mu    sync.Mutex
+	byID  map[string]crypto.DataKey
+	class classKeys
 }
 
 type classKeys struct {
@@ -187,7 +195,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 			return nil, err
 		}
 	}
-	s := &Store{cfg: cfg, client: client, token: cfg.Token, byID: map[string]crypto.DataKey{}}
+	s := &Store{cfg: cfg, client: client, now: time.Now, reloading: make(chan struct{}, 1), token: cfg.Token}
 	if err := s.health(ctx); err != nil {
 		return nil, err
 	}
@@ -336,7 +344,6 @@ func (s *Store) reload(ctx context.Context) error {
 	s.mu.Lock()
 	s.byID = next
 	s.class = classKeys{CurrentID: secret.CurrentID, PreviousID: prevID}
-	s.loaded = true
 	s.mu.Unlock()
 	return nil
 }
@@ -354,7 +361,7 @@ func (s *Store) readKV(ctx context.Context) (kvSecret, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return kvSecret{}, fmt.Errorf("%w: kv read status %d", ErrUnreachable, resp.StatusCode)
+		return kvSecret{}, refused("kv read", resp.StatusCode)
 	}
 	var out struct {
 		Data struct {
@@ -385,7 +392,7 @@ func (s *Store) unwrap(ctx context.Context, wrapped string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: transit decrypt status %d", ErrUnreachable, resp.StatusCode)
+		return nil, refused("transit decrypt", resp.StatusCode)
 	}
 	var out struct {
 		Data struct {
@@ -407,12 +414,9 @@ func (s *Store) unwrap(ctx context.Context, wrapped string) ([]byte, error) {
 }
 
 // Current implements crypto.KeyProvider.
-func (s *Store) Current(ctx context.Context, class string) (crypto.DataKey, error) {
+func (s *Store) Current(_ context.Context, class string) (crypto.DataKey, error) {
 	if class != crypto.ClassIdentifiers {
 		return crypto.DataKey{}, fmt.Errorf("%w: class %s", crypto.ErrUnknownKey, class)
-	}
-	if err := s.ensure(ctx); err != nil {
-		return crypto.DataKey{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -424,12 +428,9 @@ func (s *Store) Current(ctx context.Context, class string) (crypto.DataKey, erro
 }
 
 // Previous implements crypto.KeyProvider.
-func (s *Store) Previous(ctx context.Context, class string) (crypto.DataKey, bool, error) {
+func (s *Store) Previous(_ context.Context, class string) (crypto.DataKey, bool, error) {
 	if class != crypto.ClassIdentifiers {
 		return crypto.DataKey{}, false, fmt.Errorf("%w: class %s", crypto.ErrUnknownKey, class)
-	}
-	if err := s.ensure(ctx); err != nil {
-		return crypto.DataKey{}, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -443,28 +444,63 @@ func (s *Store) Previous(ctx context.Context, class string) (crypto.DataKey, boo
 	return cloneKey(k), true, nil
 }
 
-// ByID implements crypto.KeyProvider.
+// ByID implements crypto.KeyProvider. An ID that this process does not know may
+// be of a key made since it read them, so it reads them again, at most once in
+// each reloadEvery.
 func (s *Store) ByID(ctx context.Context, id string) (crypto.DataKey, error) {
-	if err := s.ensure(ctx); err != nil {
-		return crypto.DataKey{}, err
+	if k, ok := s.known(id); ok {
+		return k, nil
 	}
+	select {
+	case s.reloading <- struct{}{}:
+		defer func() { <-s.reloading }()
+	case <-ctx.Done():
+		return crypto.DataKey{}, ctx.Err()
+	}
+	if k, ok := s.known(id); ok { // whoever held it before has found it
+		return k, nil
+	}
+	if now := s.now(); now.Sub(s.reloadedAt) >= reloadEvery {
+		s.reloadedAt = now
+		// The keys are for every caller, so this one going away does not stop it.
+		if err := s.refresh(context.WithoutCancel(ctx)); err != nil {
+			return crypto.DataKey{}, fmt.Errorf("%w %q: %w", crypto.ErrUnknownKey, id, err)
+		}
+		if k, ok := s.known(id); ok {
+			return k, nil
+		}
+	}
+	return crypto.DataKey{}, fmt.Errorf("%w %q", crypto.ErrUnknownKey, id)
+}
+
+func (s *Store) known(id string) (crypto.DataKey, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k, ok := s.byID[id]
-	if !ok {
-		return crypto.DataKey{}, crypto.ErrUnknownKey
-	}
-	return cloneKey(k), nil
+	return cloneKey(k), ok
 }
 
-func (s *Store) ensure(ctx context.Context) error {
-	s.mu.Lock()
-	loaded := s.loaded
-	s.mu.Unlock()
-	if loaded {
-		return nil
+// refresh reads the keys again. The token of an AppRole login runs out while the
+// process runs, and OpenBao then answers 403: a new login gets another.
+func (s *Store) refresh(ctx context.Context) error {
+	err := s.reload(ctx)
+	if !errors.Is(err, errForbidden) || s.cfg.Token != "" {
+		return err
+	}
+	if err := s.loginAppRole(ctx); err != nil {
+		return err
 	}
 	return s.reload(ctx)
+}
+
+// errForbidden is a 403: the token does not hold, or no longer.
+var errForbidden = errors.New("forbidden")
+
+func refused(call string, status int) error {
+	if status == http.StatusForbidden {
+		return fmt.Errorf("%w: %s status %d: %w", ErrUnreachable, call, status, errForbidden)
+	}
+	return fmt.Errorf("%w: %s status %d", ErrUnreachable, call, status)
 }
 
 func cloneKey(k crypto.DataKey) crypto.DataKey {

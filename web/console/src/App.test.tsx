@@ -160,7 +160,10 @@ it("keeps only the section and the case ID, never what was typed", async () => {
   const reason = container.querySelector<HTMLInputElement>(`[id="${label?.htmlFor}"]`);
   await act(async () => {
     const proto = Object.getPrototypeOf(reason);
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(reason, `Ask Okello, ${PHONE}`);
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(
+      reason,
+      `ask_okello_${PHONE.slice(1)}`,
+    );
     reason?.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await press("Suspend dispatch");
@@ -168,8 +171,8 @@ it("keeps only the section and the case ID, never what was typed", async () => {
   await press(container.querySelector<HTMLElement>(STEP_UP));
   const stored = Object.values(window.sessionStorage).join();
   expect(stored).toContain("audit");
-  expect(stored).not.toMatch(/Okello|2567/);
-  expect(Object.values(window.localStorage).join()).not.toMatch(/Okello|2567/);
+  expect(stored).not.toMatch(/okello|2567/i);
+  expect(Object.values(window.localStorage).join()).not.toMatch(/okello|2567/i);
 
   await load("/");
   expect(section()).toContain("Audit & Control");
