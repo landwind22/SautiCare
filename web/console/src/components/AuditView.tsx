@@ -52,10 +52,10 @@ const REVEAL_COLUMNS: Column<ListRevealLogResponse["entries"][number]>[] = [
 
 function DispatchControl({
   control,
-  onDecided,
+  onChanged,
 }: {
   control: DispatchControlState;
-  onDecided: () => void;
+  onChanged: () => void;
 }) {
   const { suspended } = control;
   const [reason, setReason] = useState("");
@@ -78,7 +78,7 @@ function DispatchControl({
     onError: (err, seen) =>
       outcome.fail(err, seen.suspended ? "Resume dispatch" : "Suspend dispatch"),
     // After a refusal too: another decision then stands, and the page must show it.
-    onSettled: onDecided,
+    onSettled: onChanged,
   });
   const question = {
     onCancel: () => setAsked(null),
@@ -199,7 +199,7 @@ export function AuditView({ snapshot, role, onMutated }: AuditViewProps) {
         ) : control ? (
           <DispatchControl
             control={control}
-            onDecided={() => {
+            onChanged={() => {
               void controlLogQuery.refetch();
               void onMutated();
             }}
