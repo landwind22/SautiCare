@@ -73,6 +73,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0072](ADR-0072-who-did-what-is-in-the-ledger.md) | Who did what is in the ledger, also when it is no incident event | Accepted | 2026-12-28 |
 | [ADR-0073](ADR-0073-people-and-telephones-before-messages.md) | People and telephones, for the time before messages with 912 are agreed: a coordinator speaks to red and silent callers, rings if the 912 desk does not confirm in time, and enters cases that 912 phones in. Built and switched off | Accepted | 2026-12-28 |
 | [ADR-0074](ADR-0074-no-unreviewed-merge-without-a-request.md) | A change merges unreviewed only after somebody asked CodeRabbit for its review | Accepted | 2026-12-29 |
+| [ADR-0075](ADR-0075-a-repeated-callback-means-the-same-thing.md) | A repeated callback of the responder menu means the same thing: one key press is one record, and gets one answer | Accepted | 2026-12-30 |
 
 ADR-0030 to ADR-0033 and ADR-0036 to ADR-0038 were reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`) and never written. What ADR-0036 was to decide is in ADR-0071 and ADR-0072. Do not use these numbers again.
 

@@ -1,6 +1,6 @@
 # Design changes since 24 December 2026
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-29 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and nothing else)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and nothing else)
 
 This page says which decision, pull request and migration belong to each change of the design, from PR 34 on. The [decision records](../adr/README.md) say why. [Traceability](../traceability.md) names the test that proves each rule. PR 31 and PR 32 have a [record of their own](post-merge-pr31-pr32.md).
 
@@ -27,6 +27,11 @@ Use this table when an older document, plan or review disagrees with the code.
 | The event log and the outbox | A mistake at a terminal could change them unseen | They refuse the change, and `sautictl verify-coverage` compares them with the ledger | [ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md) |
 | A responder's row or duty time, a gazetteer, a bridge call, a coordinator's ring | A change outside the console had no entry in the ledger | The table writes the entry itself. A bridge call has one for its start and one for its end, but none for the answer | [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) |
 | Sauti's own calls on a full trunk | They could take every line | Alert calls and 912 desk calls wait once `SAUTI_OUTBOUND_LINES` calls are open. Without that setting there is no limit | [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
+| A key press on the responder menu that the network sends twice | It could count as the next step: "Arrived" three times released the responder | It is recorded once and gets the same answer | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) |
+| A second report of an unsafe scene, or of a patient who cannot be found | It said "Saved" and told nobody | It reaches a coordinator, like the first | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) |
+| An acknowledgement on the console while a newer escalation rings | It stopped the count of the newer rings too, so the backup line was rung later | It ends only the rings that it answers | none: it makes [ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md) true on the console |
+| Checkpoints of the ledger, or event partitions, that stop | Nobody was told | An alert tells a person ([alert rules](../../build/prometheus/sauti-rules.yml)) | none |
+| The reference to a person who makes a data-subject request | It could be their telephone number | A telephone number is refused. What a reference looks like is [decision D-8](open-decisions.md#d-8-what-a-reference-to-a-person-looks-like) | open |
 | A change that CodeRabbit has not reviewed | It could merge 30 minutes after the push | It can merge 30 minutes after somebody asked for the review, and not at all if nobody asked | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) |
 | 912, the ambulance service | No link | A draft contract, a sandbox and three ways to work together. All are off, and 912 has not agreed to them | [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) to [ADR-0066](../adr/ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
 
@@ -38,7 +43,9 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
-| open | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
+| open | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | none | `0059_console_gaps` |
+| open | [New PR 21](https://github.com/landwind22/SautiCare/pull/21) | An audit of the changes since the move: a repeated USSD callback, the ledger, voice calls, alerts, CI and the merge gate | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) | `0057_a_repeated_callback`, `0058_ledger_and_line_fixes` |
+| 2026-12-29 02:56 | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
 | 2026-12-29 00:21 | [New PR 19](https://github.com/landwind22/SautiCare/pull/19) | The merge guide says that each CodeRabbit review must be asked for | none | none |
 | 2026-12-28 23:07 | [New PR 18](https://github.com/landwind22/SautiCare/pull/18) | Protocol Buffers 1.36.12 and MapLibre 6.23.1 | none | none |
 | 2026-12-28 21:58 | [New PR 15](https://github.com/landwind22/SautiCare/pull/15) | CI builds the console image, starts it, and compares the files it serves with the ones it has tested | none | none |
@@ -112,7 +119,7 @@ Each switch is in `config/gated/`, and the committed value keeps it off. The [co
 - What production still lacks is in the [record of PR 31 and PR 32](post-merge-pr31-pr32.md#remaining-production-gates). Nothing in this repository closes those gates.
 - Nothing deletes old records yet. The retention agent of milestone M6 must keep `op.control_changes` for longer than the rest of its store ([stores](stores.md#retention)).
 - Two gates before go-live have an issue each: [the audit drill and its accepted risks](https://github.com/landwind22/SautiCare/issues/9), and [five decisions about the console](https://github.com/landwind22/SautiCare/issues/10).
-- **The console lacks five things that the runbooks need.** It cannot add a location to a case, so a caller who is called back must dial again before dispatch starts. It cannot record that a health centre acknowledged by phone. It does not show a responder's number. For a caller, it shows the newest number that the case was reported from, and not the call-back number that they gave on screen 8. It has no search over all cases: the board loads 200 at most, and a case beyond them opens only from another list that shows it, such as the location callbacks, which also stop at 200.
+- **The console lacks two things that the runbooks need.** It cannot add a location to a case, so a caller who is called back must dial again before dispatch starts. It does not show a responder's number, which waits for decision [P-12](open-decisions.md#p-12-dispatch-by-hand-when-the-operational-store-is-down).
 - Two [findings of the edge cases](edge-case-verification.md#findings) are open: a call that is dropped before the ward may ring nobody (G-1), and a data request can go on without the identity check (G-2).
 - Two known faults are not fixed. With `red_to_coordinator` on, [a red caller whom nobody answers can hear the closing message twice](https://github.com/landwind22/SautiCare/issues/13). After a change of the lookup key, [the warning about many reports from one number counts too few](https://github.com/landwind22/SautiCare/issues/11).
 

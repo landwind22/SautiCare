@@ -116,10 +116,9 @@ func run(log *slog.Logger) error {
 	// Review I8: a stalled leader is not ready, and the metrics show how late
 	// dispatch is, so an alert reaches a person; intake-gw's watchdog
 	// escalates untouched incidents independently of this process.
-	var leading atomic.Bool
 	passFailures := reg.Counter("sauti_dispatch_pass_failures_total", "Dispatch passes that failed and were escalated.")
-	lastPassAge := reg.Gauge("sauti_dispatch_last_pass_age_seconds", "Seconds since the leader's last successful pass (0 on a standby).")
 	gauges := newDispatchGauges(reg)
+	gauges.exportPassAge(reg, built.Engine.LastPass)
 	suspendedGauge := reg.Gauge("sauti_dispatch_suspended", "1 while dispatch is suspended (O6).")
 	admin := http.NewServeMux()
 	admin.Handle("/livez", health.Handler(map[string]health.Check{}, nil))
@@ -129,7 +128,7 @@ func run(log *slog.Logger) error {
 			if err := gauges.canTakeOver(); err != nil {
 				return err
 			}
-			return dispatchLoopReady(leading.Load(), built.Engine.LastPass(), time.Now())
+			return dispatchLoopReady(gauges.term.Load() != nil, built.Engine.LastPass(), time.Now())
 		},
 	}))
 	admin.Handle("/metrics", reg.Handler())
@@ -142,11 +141,6 @@ func run(log *slog.Logger) error {
 			}
 			if on, err := store.DispatchSuspended(ctx); err == nil {
 				suspendedGauge.Set(map[bool]float64{true: 1}[on])
-			}
-			if last := built.Engine.LastPass(); leading.Load() && !last.IsZero() {
-				lastPassAge.Set(time.Since(last).Seconds())
-			} else {
-				lastPassAge.Set(0)
 			}
 			select {
 			case <-ctx.Done():
@@ -172,8 +166,6 @@ func run(log *slog.Logger) error {
 	leaderErr := make(chan error, 1)
 	go func() {
 		leaderErr <- pg.RunAsLeader(ctx, pool, leaderKey, 5*time.Second, func(lctx context.Context) error {
-			leading.Store(true)
-			defer leading.Store(false)
 			err := lead(lctx, gauges, built.Engine.LastProgress, func(lctx context.Context) error {
 				// The availability-expiry reminders (review focus 4) run with the
 				// leader, each period once.
@@ -207,6 +199,7 @@ type dispatchGauges struct {
 	leader, overdue, overdueReadOK *metrics.Gauge
 	stalls                         *metrics.Counter
 	stalled                        atomic.Pointer[lifecycle.Stalled]
+	term                           atomic.Pointer[time.Time] // when the term began; nil on a standby
 }
 
 func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
@@ -225,10 +218,29 @@ func newDispatchGauges(reg *metrics.Registry) *dispatchGauges {
 	return g
 }
 
+// exportPassAge exports how long the leader has gone without a successful pass.
+// It counts from the start of the term until the term has its first pass: a
+// leader that never completes one must not look healthy.
+func (g *dispatchGauges) exportPassAge(reg *metrics.Registry, lastPass func() time.Time) {
+	reg.GaugeFunc("sauti_dispatch_last_pass_age_seconds", "Seconds since the leader's last successful pass, or since its term began if it has completed none (0 on a standby).", func() float64 {
+		since := g.term.Load()
+		if since == nil {
+			return 0
+		}
+		if last := lastPass(); last.After(*since) {
+			since = &last
+		}
+		return time.Since(*since).Seconds()
+	})
+}
+
 // lead runs one leader term with the leader gauge at 1, and 0 again however
 // the term ends. A term without progress for stallLimit ends (F-20), so that
 // the standby takes over.
 func lead(ctx context.Context, g *dispatchGauges, lastProgress func() time.Time, run func(context.Context) error) error {
+	began := time.Now()
+	g.term.Store(&began)
+	defer g.term.Store(nil)
 	g.leader.Set(1)
 	defer g.leader.Set(0)
 	err := lifecycle.StepDownOnStall(ctx, lastProgress, stallLimit, run)

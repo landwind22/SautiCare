@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -40,6 +41,7 @@ type fakeARI struct {
 	seq          []string      // reference, hand-over escalation and continue requests, in order
 	failRef      bool
 	failHangup   bool
+	hangupErr    error  // what a refused hang-up says (default: it failed)
 	lists        int    // ListChannels requests
 	onList       func() // runs inside ListChannels, before it answers
 	onContinue   func() // runs once Asterisk has moved the call on, before it answers
@@ -155,7 +157,7 @@ func (f *fakeARI) Hangup(_ context.Context, ch string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failHangup {
-		return errors.New("asterisk: hangup failed")
+		return cmp.Or(f.hangupErr, errors.New("asterisk: hangup failed"))
 	}
 	f.hangups = append(f.hangups, ch)
 	return nil

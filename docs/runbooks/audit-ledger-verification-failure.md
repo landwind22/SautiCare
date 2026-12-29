@@ -4,8 +4,8 @@
 |---|---|
 | Owner | Platform engineering on call, with the Data Protection Officer |
 | Severity | SEV-1 (possible integrity breach) |
-| Alert / trigger | `SautiAuditChainDiverged`; `sautictl verify-ledger` or `sautictl verify-coverage` exits non-zero (nightly job, restore drill, or manual run) |
-| Last reviewed: | 2026-12-27 |
+| Alert / trigger | `SautiAuditChainDiverged`; `SautiAuditCheckpointsStopped` (SEV-2 until its cause is known: start at [Checkpoints have stopped](#checkpoints-have-stopped)); `sautictl verify-ledger` or `sautictl verify-coverage` exits non-zero (nightly job, restore drill, or manual run) |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | Not yet drilled (M0, development only) |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -16,9 +16,10 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
 ## Triggers and detection
 
 * `SautiAuditChainDiverged`: `max(sauti_audit_chain_diverged) >= 1` for 1 minute.
+* `SautiAuditCheckpointsStopped`: a relay leads, but `sauti_audit_checkpoints_total` has not grown for 2 hours, for 1 more hour. It comes about 3 hours after the last checkpoint, whatever `checkpoint_interval` is. Until a checkpoint succeeds, nothing compares the ledger with the witness, so `SautiAuditChainDiverged` cannot fire.
 * Nightly `sautictl verify-ledger --dsn <audit_reader> --pubkey-file <published key> --witness-dir <witness copy>` (P0 schedule).
 * Nightly `sautictl verify-coverage --dsn <op_readonly> --audit-dsn <audit_reader>` (P0 schedule), which prints a line for each of the first 100 gaps, the number of all, and then `COVERAGE FAILED`.
-* `sauti_audit_chain_diverged` = 1 on outbox-relay: the checkpointer refused to sign. It returns to 0 on the next successful checkpoint.
+* `sauti_audit_chain_diverged` = 1 on outbox-relay: the checkpointer refused to sign. It returns to 0 on the next successful checkpoint, and when the instance stops leading: the next leader compares the ledger again at its first checkpoint.
 * outbox-relay exits a leadership term with "refusing to checkpoint" when the witness store does not verify at takeover. During a term, the relay reads the witness again before every checkpoint; a note that does not parse or verify logs `audit checkpoint failed` with `witness note` and no checkpoint is signed until it is resolved.
 * `sautictl verify-ledger` printing `WARNING: --witness-dir holds no checkpoints` and exiting 1: the witness copy is missing (unmounted volume, wrong path). The run refuses to report `ledger OK` without it. Restore the witness copy and re-run; do not switch the job to `--no-witness`.
 * Every restore drill and every analytic restore.
@@ -54,6 +55,20 @@ The hash-chained audit ledger (ADR-0005) no longer verifies: an entry's hash doe
    The check does not see a change to `actor_kind`, `seq` or `idem_key` of an event: no hash covers them (ADR-0071). Compare `seq` and `idem_key` with `op.event_keys`.
 
    After the operational store was restored from a backup, entries made after that backup show as `a ledger entry that the operational store does not know`. Compare their times with the time of the backup before you call it tampering.
+
+### Checkpoints have stopped
+
+This is the alert `SautiAuditCheckpointsStopped`. The relay leads and delivers entries, but signs nothing. An entry that was added since the last checkpoint can be changed without a trace.
+
+1. Read the reason in the log of the outbox-relay that leads: `audit checkpoint failed`, once at each interval. [outbox-relay-lag.md](outbox-relay-lag.md), Diagnosis step 1, finds the leader.
+2. Act on what the line says:
+   - `AUDIT LEDGER DIVERGED` instead: go on with Diagnosis step 3 above, as SEV-1.
+   - `witness note`: a note does not parse or verify. This can be tampering. Do not move or delete the note. Go on with Diagnosis step 1 above, as SEV-1.
+   - `checkpoint: witness` or `read witness`: the witness directory (`SAUTI_WITNESS_DIR`) is full, not mounted or not writable. Correct that. Never give the relay an empty directory instead: it would sign without comparing.
+   - `checkpoint: head`, `checkpoint: hash at` or `save checkpoint`: the audit store does not answer, or refuses. Check it with `pg_isready`, and its log.
+   - `checkpoint: sign`: the key cannot be used.
+   - neither line: the relay may change its leader before each interval ends. Look for repeated `outbox-relay is the active leader`.
+3. The relay tries again at each interval. Wait for `audit checkpoint signed`, then run `sautictl verify-ledger` with the witness (Diagnosis step 1 above). `ledger OK` closes this alert. If it fails, go on with this runbook as SEV-1.
 
 ## Mitigation
 

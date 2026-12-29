@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 type forwardStore struct {
@@ -834,4 +836,55 @@ func TestACoordinatorCallDoesNotWaitForItsFacts(t *testing.T) {
 			t.Fatalf("the next hearing says %v", p)
 		}
 	})
+}
+
+// Whoever should have been rung was not, and only the log said so. Each call
+// that is not placed counts for SautiOutboundCallsFailing. A number that Sauti
+// cannot use says nothing about the trunk, and does not count.
+func TestCallsThatAreNotPlacedAreCounted(t *testing.T) {
+	refused := errors.New("ari: Allocation failed")
+	kinds := map[string]func(t *testing.T, a *deskARI, m *metrics.Counter) func(context.Context) (int, error){
+		"alert": func(t *testing.T, a *deskARI, m *metrics.Counter) func(context.Context) (int, error) {
+			calls, _, _ := alertRig(t, false)
+			calls.c.ARI, calls.c.NotPlaced = a, m
+			return calls.RunOnce
+		},
+		"forward": func(t *testing.T, a *deskARI, m *metrics.Counter) func(context.Context) (int, error) {
+			st := &forwardStore{due: []dispatch.ForwardCall{{IncidentID: uuid.NewV7(), FacilityID: "hc_test_1"}}, claimed: map[string]bool{}}
+			calls, err := NewForwardCalls(ForwardCallsConfig{ARI: a, Store: st, Dial: "PJSIP/{number}@sauti-trunk", Gazetteer: gazetteer(t), NotPlaced: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return calls.RunOnce
+		},
+		"coordinator": func(t *testing.T, a *deskARI, m *metrics.Counter) func(context.Context) (int, error) {
+			st := &coordStore{calls: []dispatch.CoordinatorCall{{IncidentID: uuid.NewV7(), Seq: 1, Reference: "1234567894", Calls: 1}}, acked: map[uuid.UUID]int64{}}
+			calls, err := NewCoordinatorCalls(CoordinatorCallsConfig{ARI: a, Store: st, Endpoint: "PJSIP/coordinators", NotPlaced: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return calls.RunOnce
+		},
+		"desk": func(t *testing.T, a *deskARI, m *metrics.Counter) func(context.Context) (int, error) {
+			d, _, _ := desk(t, gazetteer(t))
+			d.c.ARI, d.c.NotPlaced = a, m
+			return d.RunOnce
+		},
+	}
+	for kind, rig := range kinds {
+		for name, c := range map[string]struct {
+			err  error
+			want float64
+		}{"placed": {nil, 0}, "refused": {refused, 1}, "a number that cannot be used": {fmt.Errorf("%w: no number", dispatch.ErrRejected), 0}} {
+			reg := metrics.NewRegistry()
+			a := &deskARI{}
+			a.failDial = c.err
+			if _, err := rig(t, a, reg.Counter("not_placed_total", "x"))(t.Context()); err != nil {
+				t.Errorf("%s, %s: %v", kind, name, err)
+			}
+			if n, _ := reg.Value("not_placed_total"); n != c.want || len(a.originated) != 1 {
+				t.Errorf("%s, %s: %v counted after %d calls, want %v", kind, name, n, len(a.originated), c.want)
+			}
+		}
+	}
 }

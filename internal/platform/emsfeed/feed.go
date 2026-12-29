@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -57,7 +58,7 @@ func (p *Publisher) ReadAt() time.Time { return time.Unix(0, p.readAt.Load()) }
 // Sync reads what has changed and publishes it. If the store cannot be read,
 // ReadAt stays where it was. An incident that cannot be built in full does not
 // stop the others: what can be sent about it is sent, and it counts as withheld
-// until it can be.
+// until it can be, or until it has not changed for Window.
 func (p *Publisher) Sync(ctx context.Context) error {
 	if p.seen == nil {
 		p.seen, p.broken, p.places = map[uuid.UUID]int64{}, map[uuid.UUID]bool{}, map[string]location.File{}
@@ -73,7 +74,9 @@ func (p *Publisher) Sync(ctx context.Context) error {
 	}
 	var fresh []item
 	done, failed := map[uuid.UUID]int64{}, map[uuid.UUID]bool{}
+	listed := map[uuid.UUID]bool{}
 	for _, c := range changes {
+		listed[c.ID] = true
 		if p.seen[c.ID] == c.Version {
 			continue
 		}
@@ -114,6 +117,8 @@ func (p *Publisher) Sync(ctx context.Context) error {
 			p.broken[id] = true
 		}
 	}
+	maps.DeleteFunc(p.seen, func(id uuid.UUID, _ int64) bool { return !listed[id] })
+	maps.DeleteFunc(p.broken, func(id uuid.UUID, _ bool) bool { return !listed[id] })
 	p.held.Store(int64(len(p.broken)))
 	p.readAt.Store(begin.UnixNano())
 	return nil

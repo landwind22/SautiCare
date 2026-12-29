@@ -61,7 +61,8 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
 			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language",
-			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in", "0057_a_repeated_callback", "0060_console_gaps"},
+			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in", "0057_a_repeated_callback",
+			"0058_ledger_and_line_fixes", "0059_console_gaps"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},
@@ -728,6 +729,7 @@ func TestThePrivilegePageIsTrue(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(data)
+	c := pgtest.Cluster(t)
 	code := regexp.MustCompile("`(?:op\\.)?([a-z_0-9]+)`")
 	named := func(text string) map[string]bool {
 		out := map[string]bool{}
@@ -745,16 +747,15 @@ func TestThePrivilegePageIsTrue(t *testing.T) {
 		}
 		roles, rest, _ := strings.Cut(strings.TrimPrefix(line, "| "), " |")
 		for role := range named(roles) {
-			if strings.HasPrefix(line, "| `op_") {
+			if strings.HasPrefix(line, "| `op_") || strings.HasPrefix(line, "| `audit_") {
 				rows[role] = regexp.MustCompile("(never|not) `[a-z_]+`").ReplaceAllString(rest, "")
 			}
 		}
 	}
 
-	owner := pgtest.Cluster(t).Owner(t, pg.StoreOperational)
-	list := func(query string, args ...any) []string {
+	list := func(store pg.Store, query string, args ...any) []string {
 		t.Helper()
-		found, err := owner.Query(pgtest.Context(t), query, args...)
+		found, err := c.Owner(t, store).Query(pgtest.Context(t), query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -764,34 +765,38 @@ func TestThePrivilegePageIsTrue(t *testing.T) {
 		}
 		return names
 	}
-	const tables = `SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'op'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition`
-	const functions = `SELECT DISTINCT p.proname FROM pg_proc p WHERE p.pronamespace = 'op'::regnamespace`
 	_, listed, _ := strings.Cut(page, "## Tables of the operational store")
 	listed, _, _ = strings.Cut(listed, "\n## ")
 	inList := named(listed + gazetteer)
-	all := append(list(tables), list(functions)...)
-	for _, table := range list(tables) {
-		if !inList[table] {
-			t.Errorf("stores.md does not list the table op.%s", table)
+	for store, schema := range map[pg.Store]string{pg.StoreOperational: "op", pg.StoreAudit: "audit"} {
+		tables := `SELECT c.relname FROM pg_class c WHERE c.relnamespace = '` + schema + `'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition`
+		functions := `SELECT DISTINCT p.proname FROM pg_proc p WHERE p.pronamespace = '` + schema + `'::regnamespace`
+		all := append(list(store, tables), list(store, functions)...)
+		if store == pg.StoreOperational {
+			for _, table := range list(store, tables) {
+				if !inList[table] {
+					t.Errorf("stores.md does not list the table op.%s", table)
+				}
+			}
 		}
-	}
-	for _, role := range pg.StoreOperational.RuntimeRoles() {
-		row, ok := rows[role]
-		if !ok {
-			t.Errorf("stores.md has no row for %s", role)
-			continue
-		}
-		if strings.Contains(row, places) {
-			row += gazetteer
-		}
-		has := append(list(tables+` AND has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE')`, role),
-			list(functions+` AND has_function_privilege($1, p.oid, 'EXECUTE')`, role)...)
-		says := named(row)
-		for _, name := range all {
-			if held := slices.Contains(has, name); held && !says[name] {
-				t.Errorf("stores.md does not say that %s has op.%s", role, name)
-			} else if !held && says[name] {
-				t.Errorf("stores.md says that %s has op.%s, and it has not", role, name)
+		for _, role := range store.RuntimeRoles() {
+			row, ok := rows[role]
+			if !ok {
+				t.Errorf("stores.md has no row for %s", role)
+				continue
+			}
+			if strings.Contains(row, places) {
+				row += gazetteer
+			}
+			has := append(list(store, tables+` AND has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE')`, role),
+				list(store, functions+` AND has_function_privilege($1, p.oid, 'EXECUTE')`, role)...)
+			says := named(row)
+			for _, name := range all {
+				if held := slices.Contains(has, name); held && !says[name] {
+					t.Errorf("stores.md does not say that %s has %s.%s", role, schema, name)
+				} else if !held && says[name] {
+					t.Errorf("stores.md says that %s has %s.%s, and it has not", role, schema, name)
+				}
 			}
 		}
 	}

@@ -392,3 +392,48 @@ func TestAnchoredCheckpointerEmptyWitnessAndFailClosed(t *testing.T) {
 		t.Fatal("a corrupt witness note was ignored instead of failing closed")
 	}
 }
+
+// slowWitness runs then once, while a checkpointer reads the witness.
+type slowWitness struct {
+	*memWitness
+	then func()
+}
+
+func (w *slowWitness) ReadAll() ([][]byte, error) {
+	if then := w.then; then != nil {
+		w.then = nil
+		then()
+	}
+	return w.memWitness.ReadAll()
+}
+
+// The relay and `sautictl checkpoint` sign at the same moment, and the ledger
+// grows between them. The relay then sees a note about a later entry than it
+// knew of. The ledger holds that entry, so nothing was cut off, and nobody is
+// woken at night for it.
+func TestACheckpointAtTheSameMomentIsNotATruncation(t *testing.T) {
+	l := newFakeLedger()
+	ctx := context.Background()
+	signer := newTestSigner(t)
+	mem := &memWitness{}
+	w := &slowWitness{memWitness: mem}
+	appendN(t, l, 0, 3)
+	relay := NewCheckpointer(l, signer, w, "sauti-test", time.Now)
+	if _, err := relay.Checkpoint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.then = func() {
+		appendN(t, l, 3, 2)
+		if cp, err := NewCheckpointer(l, signer, mem, "sauti-test", time.Now).Checkpoint(ctx); err != nil || cp.Seq != 5 {
+			t.Fatalf("manual checkpoint = %+v, %v; want seq 5", cp, err)
+		}
+	}
+	if cp, err := relay.Checkpoint(ctx); err != nil || cp.Seq != 5 {
+		t.Fatalf("the relay's checkpoint = %+v, %v; want seq 5", cp, err)
+	}
+	// A ledger that did lose entries is still refused.
+	l.entries = l.entries[:4]
+	if _, err := relay.Checkpoint(ctx); !errors.Is(err, ErrChainDiverged) {
+		t.Fatalf("after a truncation: %v, want ErrChainDiverged", err)
+	}
+}

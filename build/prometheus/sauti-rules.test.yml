@@ -266,6 +266,74 @@ tests:
         alertname: Watchdog
         exp_alerts: *watchdog
 
+  # Two instances of each service: with one gone nothing else fires, because the
+  # other serves alone.
+  - name: one of two instances down for ten minutes warns, and so does a job without targets
+    input_series:
+      - series: 'up{job="intake-gw", instance="intake-gw-a"}'
+        values: '1x14'
+      - series: 'up{job="intake-gw", instance="intake-gw-b"}'
+        values: '1 0x13'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-a"}'
+        values: '1x14'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-b"}'
+        values: '1 1 0x12'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-a"}'
+        values: '1x14'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-a"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SautiInstanceDown
+        exp_alerts: []
+      - eval_time: 10m # no console-api since 0m
+        alertname: SautiInstanceDown
+        exp_alerts:
+          - exp_labels: { severity: warn, job: console-api }
+            exp_annotations: &consoleGone
+              summary: console-api has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              runbook: docs/runbooks/instance-down.md
+      - eval_time: 12m # intake-gw-b since 1m, dispatch-worker-b since 2m
+        alertname: SautiInstanceDown
+        exp_alerts:
+          - exp_labels: { severity: warn, job: console-api }
+            exp_annotations: *consoleGone
+          - exp_labels: { severity: warn, job: intake-gw, instance: intake-gw-b }
+            exp_annotations:
+              summary: intake-gw (intake-gw-b) has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              runbook: docs/runbooks/instance-down.md
+          - exp_labels: { severity: warn, job: dispatch-worker, instance: dispatch-worker-b }
+            exp_annotations:
+              summary: dispatch-worker (dispatch-worker-b) has not answered Prometheus for 10 minutes; a second failure of this service may stop it.
+              runbook: docs/runbooks/instance-down.md
+
+  - name: a restart, and a job that is not Sauti's, are quiet
+    input_series:
+      - series: 'up{job="intake-gw", instance="intake-gw-a"}'
+        values: '1x4 0x8 1x16'
+      - series: 'up{job="intake-gw", instance="intake-gw-b"}'
+        values: '1x14 0x8 1x6'
+      - series: 'up{job="dispatch-worker", instance="dispatch-worker-a"}'
+        values: '1x30'
+      - series: 'up{job="ivr-controller", instance="ivr-controller-a"}'
+        values: '1x30'
+      - series: 'up{job="outbox-relay", instance="outbox-relay-a"}'
+        values: '1x30'
+      - series: 'up{job="console-api", instance="console-api-a"}'
+        values: '1x30'
+      - series: 'up{job="node", instance="site-a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: SautiInstanceDown
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: SautiInstanceDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: SautiInstanceDown
+        exp_alerts: []
+
   # console-api observability and security alerts.
   - name: console-api healthy target is quiet
     input_series:
@@ -320,6 +388,52 @@ tests:
             exp_annotations:
               summary: console-api Connect RPC server error rate exceeded 5% over 5 minutes.
               runbook: docs/runbooks/console-api-operations.md
+
+  # A session store that fails answers 503 before the RPC counters run.
+  - name: a console that refuses everyone before the RPCs warns
+    input_series:
+      - series: 'sauti_console_rpc_requests_total{job="console-api", instance="console-api-a"}'
+        values: '500x8'
+      - series: 'sauti_console_rpc_errors_total{job="console-api", instance="console-api-a"}'
+        values: '0x8'
+      - series: 'sauti_http_requests_total{job="console-api", instance="console-api-a"}'
+        values: '500 500 510 520 530 540 550 560 570'
+      - series: 'sauti_http_errors_total{job="console-api", instance="console-api-a"}'
+        values: '0 0 10 20 30 40 50 60 70'
+      - series: 'sauti_http_requests_total{job="console-api", instance="console-api-b"}'
+        values: '0x8'
+      - series: 'sauti_http_errors_total{job="console-api", instance="console-api-b"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiConsoleAPIRequestsFailing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SautiConsoleAPIRequestsFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: console-api answers more than 5% of its HTTP requests with a server error; coordinators may be unable to use the console.
+              runbook: docs/runbooks/console-api-operations.md
+      - eval_time: 6m
+        alertname: SautiConsoleAPIErrorBudgetFastBurn
+        exp_alerts: []
+
+  # intake-gw exports metrics of the same names.
+  - name: a few console errors, and the errors of another service, are quiet
+    input_series:
+      - series: 'sauti_http_requests_total{job="console-api", instance="console-api-a"}'
+        values: '0+100x10'
+      - series: 'sauti_http_errors_total{job="console-api", instance="console-api-a"}'
+        values: '0+4x10'
+      - series: 'sauti_http_requests_total{job="intake-gw", instance="intake-gw-a"}'
+        values: '0+100x10'
+      - series: 'sauti_http_errors_total{job="intake-gw", instance="intake-gw-a"}'
+        values: '0+100x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SautiConsoleAPIRequestsFailing
+        exp_alerts: []
 
   - name: console-api phone reveal burst triggers DPO review alert
     input_series:
@@ -640,6 +754,121 @@ tests:
               summary: The audit ledger no longer matches the last witnessed checkpoint.
               runbook: docs/runbooks/audit-ledger-verification-failure.md
 
+  - name: checkpoints at the longest interval are quiet, and checkpoints that stop page
+    input_series:
+      - series: 'sauti_audit_checkpoints_total{instance="outbox-relay-a"}'
+        values: '0x59 1x59 2x59 3x59 4x59 5x300'
+      - series: 'sauti_audit_checkpoints_total{instance="outbox-relay-b"}'
+        values: '0x600'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x600'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-b"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 1h # the first checkpoint of a new relay
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts: []
+      - eval_time: 7h50m # the last one was at 5h
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts: []
+      - eval_time: 8h5m
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: The relay leads but has signed no audit checkpoint for over 2 hours, so a change to the ledger would go unseen.
+              runbook: docs/runbooks/audit-ledger-verification-failure.md
+
+  - name: a new leader's checkpoints count, and without a leader only the leader alert is raised
+    input_series:
+      - series: 'sauti_audit_checkpoints_total{instance="outbox-relay-a"}'
+        values: '0+1x30 30x600'
+      - series: 'sauti_audit_checkpoints_total{instance="outbox-relay-b"}'
+        values: '0x30 1+1x270 270x330'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x30 0x600'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-b"}'
+        values: '0x30 1x270 0x330'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts: []
+      - eval_time: 10h
+        alertname: SautiAuditCheckpointsStopped
+        exp_alerts: []
+
+  - name: three months of partitions ahead are quiet, also beside a standby and while the store cannot be read once
+    input_series:
+      - series: 'sauti_event_default_partition_rows{instance="outbox-relay-a"}'
+        values: '0x60'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-a"}'
+        values: '3x30 0x5 3x25'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-b"}'
+        values: '0x60'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 36m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts: []
+
+  - name: without a leader nobody reports the partitions, and only the leader alert is raised
+    input_series:
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-a"}'
+        values: '0x60'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts: []
+
+  - name: one event in the DEFAULT partition warns after 30 minutes
+    input_series:
+      - series: 'sauti_event_default_partition_rows{instance="outbox-relay-a"}'
+        values: '0x5 1x60'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-a"}'
+        values: '3x65'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x65'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations: &partitions
+              summary: Events are in the DEFAULT partition, or the next 2 months have no partition or cannot be read; dispatch is unaffected.
+              runbook: docs/runbooks/event-partition-maintenance.md
+
+  - name: fewer than 2 months ahead warn
+    input_series:
+      - series: 'sauti_event_default_partition_rows{instance="outbox-relay-a"}'
+        values: '0x130'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-a"}'
+        values: '2x60 1x70'
+      - series: 'sauti_event_partitions_ahead{instance="outbox-relay-b"}'
+        values: '0x130'
+      - series: 'sauti_outbox_leader{instance="outbox-relay-a"}'
+        values: '1x130'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: SautiEventPartitionsMissing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations: *partitions
+
   - name: a quiet IVR handover counter does not page
     input_series:
       - series: 'sauti_ivr_handover_escalation_lost_total{instance="ivr-controller-a"}'
@@ -737,6 +966,50 @@ tests:
             exp_annotations:
               summary: Dispatch passes keep failing for some incidents; coordinators are taking them.
               runbook: docs/runbooks/dispatch-worker-down.md
+
+  # intake-gw's leader runs both; the standby's counters stand still.
+  - name: a dispatch watchdog that keeps failing warns
+    input_series:
+      - series: 'sauti_dispatch_watchdog_failures_total{instance="a"}'
+        values: '0 1 2 2 6 10'
+      - series: 'sauti_dispatch_watchdog_failures_total{instance="b"}'
+        values: '0x5'
+      - series: 'sauti_abandonment_sweep_failures_total{instance="a"}'
+        values: '0x5'
+      - series: 'sauti_abandonment_sweep_failures_total{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m # two failures, as in a failover of the database
+        alertname: SautiDispatchWatchdogFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiDispatchWatchdogFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: The dispatch watchdog keeps failing; if dispatch stops, nobody may be told of the incidents that wait.
+              runbook: docs/runbooks/intake-gateway-errors.md
+      - eval_time: 5m
+        alertname: SautiAbandonmentSweepFailing
+        exp_alerts: []
+
+  - name: an abandonment sweeper that keeps failing warns
+    input_series:
+      - series: 'sauti_abandonment_sweep_failures_total{instance="a"}'
+        values: '0 1 2 2 6 10'
+      - series: 'sauti_abandonment_sweep_failures_total{instance="b"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SautiAbandonmentSweepFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SautiAbandonmentSweepFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: The abandonment sweeper keeps failing; nobody may be told of a caller in danger who dropped off.
+              runbook: docs/runbooks/intake-gateway-errors.md
 
   - name: messages that mostly fail page
     input_series:
@@ -1040,6 +1313,37 @@ tests:
             exp_annotations:
               summary: Alert calls to responders, or calls to the 912 desk, wait for a free line, because the lines that Sauti may use are all busy.
               runbook: docs/runbooks/voice-alerts-failing.md
+
+  # One coordinator line that refuses every ring fails once in two minutes.
+  - name: calls that cannot be placed warn
+    input_series:
+      - series: 'sauti_ivr_calls_not_placed_total{instance="a"}'
+        values: '0 1 1 2 2 3 3 4 4 5 5'
+      - series: 'sauti_ivr_calls_not_placed_total{instance="b"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SautiOutboundCallsFailing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SautiOutboundCallsFailing
+        exp_alerts:
+          - exp_labels: { severity: warn }
+            exp_annotations:
+              summary: Sauti cannot place calls that it wants to place; a coordinator, a responder, a health centre or 912 may not be rung.
+              runbook: docs/runbooks/voice-alerts-failing.md
+
+  - name: a call refused now and then is quiet
+    input_series:
+      - series: 'sauti_ivr_calls_not_placed_total{instance="a"}'
+        values: '0 1 1 1 1 1 1 2 2 2 2 2 2 3 3 3'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SautiOutboundCallsFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SautiOutboundCallsFailing
+        exp_alerts: []
 
   - name: an unsupported Asterisk warns
     input_series:

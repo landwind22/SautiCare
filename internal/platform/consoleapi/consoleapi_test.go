@@ -43,6 +43,7 @@ import (
 	"sautihealth.com/sauti/internal/platform/egress"
 	"sautihealth.com/sauti/internal/platform/emshttp"
 	"sautihealth.com/sauti/internal/platform/metrics"
+	"sautihealth.com/sauti/internal/platform/obshttp"
 	"sautihealth.com/sauti/internal/platform/oidc"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 	"sautihealth.com/sauti/internal/reporting"
@@ -1285,11 +1286,12 @@ func (lookupErrStore) ConsoleLookupSession(context.Context, []byte, bool, time.D
 // A store that cannot answer refuses access, but it is not a sign-out: 401
 // makes every open console drop its session.
 func TestSessionStoreFailureIsNotASignOut(t *testing.T) {
-	h, err := NewHandler(ServerConfig{Store: lookupErrStore{newFakeStore()}})
+	reg := metrics.NewRegistry()
+	h, err := NewHandler(ServerConfig{Store: lookupErrStore{newFakeStore()}, Metrics: reg})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(obshttp.Wrap(h, obshttp.Options{Registry: reg, Service: "console-api"})) // as cmd/console-api does
 	defer srv.Close()
 	cookie := &http.Cookie{Name: "sauti_session", Value: "test-tok"}
 
@@ -1317,6 +1319,13 @@ func TestSessionStoreFailureIsNotASignOut(t *testing.T) {
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnavailable {
 		t.Errorf("GetBoardSnapshot error = %v, want CodeUnavailable", err)
+	}
+	// The refusal comes before the RPC counters, so only the HTTP counter tells
+	// a person (SautiConsoleAPIRequestsFailing).
+	refused, _ := reg.Value("sauti_http_errors_total")
+	rpcs, _ := reg.Value("sauti_console_rpc_errors_total")
+	if refused != 3 || rpcs != 0 {
+		t.Errorf("%v HTTP errors and %v RPC errors counted, want 3 and 0", refused, rpcs)
 	}
 }
 

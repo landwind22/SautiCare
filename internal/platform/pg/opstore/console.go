@@ -977,7 +977,7 @@ func (s *Store) ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UU
 
 // ConsoleAcknowledgeForward records that a health centre took the case by
 // phone, with the staff ID of the coordinator whom it told; false when it was
-// recorded already (0060).
+// recorded already (0059).
 func (s *Store) ConsoleAcknowledgeForward(ctx context.Context, incidentID uuid.UUID, facility string, staffID uuid.UUID) (bool, error) {
 	recorded, err := s.q.ConsoleAcknowledgeForward(ctx, opdb.ConsoleAcknowledgeForwardParams{
 		IncidentID: pgID(incidentID), FacilityID: facility, StaffID: staffArg(staffID)})

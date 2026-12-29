@@ -141,6 +141,45 @@ func TestOneIncidentThatCannotBeReadDoesNotStopTheOthers(t *testing.T) {
 	}
 }
 
+// An incident that has not changed for 48 hours is over. It must not count as
+// withheld for as long as the process runs, or 912 telephones about nothing and
+// no longer notices a new one. If it changes after all, it is shared again.
+func TestAnIncidentOutsideTheWindowIsNotWithheld(t *testing.T) {
+	p, m, j := rig(t)
+	bad := m.add(t, time.Now().Add(-2*time.Hour))
+	k := len(bad) - 3
+	right := bad[k].Seq
+	bad[k].Seq = 99
+	withheld := func(when string, want int) {
+		t.Helper()
+		if err := p.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := read(t, j).Withheld; n != want {
+			t.Errorf("%s: withheld = %d, want %d", when, n, want)
+		}
+	}
+	withheld("it cannot be sent in full", 1)
+	withheld("nothing has changed", 1)
+	listed := m.order
+	m.order = nil // as EMSChanges after 48 hours
+	withheld("48 hours later", 0)
+	m.order, m.version = listed, 1
+	withheld("it changed and still cannot be sent", 1)
+	m.order = nil
+	withheld("another 48 hours later", 0)
+	bad[k].Seq = right
+	m.order = listed // the same version again
+	withheld("it can be sent", 0)
+	refs := map[incident.Reference]int{}
+	for _, x := range read(t, j).Messages {
+		refs[x.Reference]++
+	}
+	if len(refs) != 1 {
+		t.Errorf("912 hears of %d incidents, want 1", len(refs))
+	}
+}
+
 func TestARequestIsNotTakenBackOnceTheUnitHasBroughtThePatient(t *testing.T) {
 	for name, served := range map[string]bool{"served": true, "not served": false} {
 		p, m, j := rig(t)
