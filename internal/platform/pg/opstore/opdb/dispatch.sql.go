@@ -1169,9 +1169,10 @@ const menuAlert = `-- name: MenuAlert :many
 SELECT m.alert_id::uuid AS id, m.incident_id::uuid AS incident_id, m.role::text AS role, m.outcome::text AS outcome,
        m.reference::text AS reference, coalesce(m.severity, '')::text AS severity, coalesce(m.category, '')::text AS category,
        coalesce(m.ward, '')::text AS ward, coalesce(m.landmark, '')::text AS landmark, coalesce(m.language, '')::text AS language,
-       m.assigned::boolean AS assigned, m.actionable::boolean AS actionable
+       m.assigned::boolean AS assigned, m.actionable::boolean AS actionable,
+       m.accepted_in_session::boolean AS accepted_in_session
 FROM op.responder_menu_alert($1::bytea, $2::uuid)
-     AS m(alert_id, incident_id, role, outcome, reference, severity, category, ward, landmark, language, assigned, actionable)
+     AS m(alert_id, incident_id, role, outcome, reference, severity, category, ward, landmark, language, assigned, actionable, accepted_in_session)
 `
 
 type MenuAlertParams struct {
@@ -1180,22 +1181,24 @@ type MenuAlertParams struct {
 }
 
 type MenuAlertRow struct {
-	ID         pgtype.UUID
-	IncidentID pgtype.UUID
-	Role       string
-	Outcome    string
-	Reference  string
-	Severity   string
-	Category   string
-	Ward       string
-	Landmark   string
-	Language   string
-	Assigned   bool
-	Actionable bool
+	ID                pgtype.UUID
+	IncidentID        pgtype.UUID
+	Role              string
+	Outcome           string
+	Reference         string
+	Severity          string
+	Category          string
+	Ward              string
+	Landmark          string
+	Language          string
+	Assigned          bool
+	Actionable        bool
+	AcceptedInSession bool
 }
 
 // The alert a responder's menu session is about (pinned at its first screen);
-// actionable: lapsed, and its role still open (0041).
+// actionable: lapsed, and its role still open (0041); accepted_in_session:
+// accepted after the session's first screen (0057).
 func (q *Queries) MenuAlert(ctx context.Context, arg MenuAlertParams) ([]MenuAlertRow, error) {
 	rows, err := q.db.Query(ctx, menuAlert, arg.SessionKey, arg.ResponderID)
 	if err != nil {
@@ -1218,6 +1221,7 @@ func (q *Queries) MenuAlert(ctx context.Context, arg MenuAlertParams) ([]MenuAle
 			&i.Language,
 			&i.Assigned,
 			&i.Actionable,
+			&i.AcceptedInSession,
 		); err != nil {
 			return nil, err
 		}

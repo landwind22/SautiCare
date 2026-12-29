@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,8 @@ type fakeStore struct {
 	// declineCalls counts DeclineAlert calls, written or not.
 	declineCalls int
 	recorded     []field.Status
-	exceptions   []string
+	statusKeys   []string          // of recorded, "" for one that the test set
+	exceptions   map[string]string // kind by idempotency key
 	tool2        []string
 	needed, over bool
 	ambulance    map[string]bool // by idempotency key
@@ -57,15 +59,30 @@ func (f *fakeStore) SetAmbulanceNeeded(_ context.Context, _ uuid.UUID, needed bo
 	return true, nil
 }
 
-func (f *fakeStore) FieldStatuses(context.Context, uuid.UUID, uuid.UUID) ([]field.Status, error) {
-	return append([]field.Status{}, f.recorded...), nil
+func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, except string) ([]field.Status, error) {
+	var out []field.Status
+	for i, st := range f.recorded {
+		if i >= len(f.statusKeys) || f.statusKeys[i] != except {
+			out = append(out, st)
+		}
+	}
+	return out, nil
 }
-func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, _ string) (string, error) {
-	f.recorded = append(f.recorded, status)
+
+// RecordFieldStatus is op.record_field_status: a status that is stored, or a
+// key that was used, writes nothing.
+func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, idem string) (string, error) {
+	if !slices.Contains(f.recorded, status) && !slices.Contains(f.statusKeys, idem) {
+		f.statusKeys = append(slices.Grow(f.statusKeys, len(f.recorded)+1)[:len(f.recorded)], idem)
+		f.recorded = append(f.recorded, status)
+	}
 	return "on_scene", nil
 }
-func (f *fakeStore) RecordFieldException(_ context.Context, _, _ uuid.UUID, kind, _ string) (string, error) {
-	f.exceptions = append(f.exceptions, kind)
+func (f *fakeStore) RecordFieldException(_ context.Context, _, _ uuid.UUID, kind, idem string) (string, error) {
+	if f.exceptions == nil {
+		f.exceptions = map[string]string{}
+	}
+	f.exceptions[idem] = kind
 	return "assigned", nil
 }
 func (f *fakeStore) RecordPendingTool2(_ context.Context, _, _ uuid.UUID, code, _ string) (string, error) {
@@ -422,7 +439,7 @@ func TestARetriedDeclineGetsTheSameAnswer(t *testing.T) {
 	a := pending(responder.RoleVHT)
 	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
 	f = &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
-	if sc := dial(t, service(t, f, false), "1*2"); !sc.End || f.declineCalls != 0 || len(f.exceptions) != 1 || f.exceptions[0] != "cannot_find" {
+	if sc := dial(t, service(t, f, false), "1*2"); !sc.End || f.declineCalls != 0 || len(f.exceptions) != 1 || slices.Collect(maps.Values(f.exceptions))[0] != "cannot_find" {
 		t.Fatalf("field cannot-find on the assignment %q (declines asked %d, exceptions %v)", sc.Text, f.declineCalls, f.exceptions)
 	}
 	f = &fakeStore{id: uuid.NewV7(), known: true}
@@ -499,6 +516,68 @@ func TestAssignedMenuRecordsPendingTool2Only(t *testing.T) {
 	}
 	if sc := dial(t, s, "1*4*1"); !sc.End || len(f.tool2) != 1 || f.tool2[0] != "pending_tool2_outcome_1" {
 		t.Fatalf("pending tool2 %q %v", sc.Text, f.tool2)
+	}
+}
+
+// A network that repeats a callback changes nothing: one key press is one
+// status, and each callback gets the same answer. Without this, "Arrived"
+// sent three times recorded the departure and the arrival at a facility, and
+// released a transporter who was still with the patient.
+func TestARepeatedStatusCallbackRecordsOneStatus(t *testing.T) {
+	for _, role := range []responder.Role{responder.RoleTransporter, responder.RoleVHT} {
+		a := pending(role)
+		a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+		f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+		s := service(t, f, false)
+		first := dial(t, s, "1*1")
+		for range 2 {
+			if again := dial(t, s, "1*1"); again != first {
+				t.Errorf("%s: the same callback answered %q, then %q", role, first.Text, again.Text)
+			}
+		}
+		if !slices.Equal(f.recorded, []field.Status{field.Arrived}) {
+			t.Errorf("%s: one key press recorded %v", role, f.recorded)
+		}
+		if role == responder.RoleVHT {
+			continue
+		}
+		// The next session records the next status.
+		if dialIn(t, s, "later", "1*1"); !slices.Equal(f.recorded, []field.Status{field.Arrived, field.Departed}) {
+			t.Errorf("a later session recorded %v", f.recorded)
+		}
+	}
+}
+
+// A scene can be unsafe twice. The second report must reach a coordinator
+// too, so it needs a key of its own; a repeated callback does not.
+func TestASecondReportOfAnUnsafeSceneIsRecorded(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+	for key, kind := range map[string]string{"2": "cannot_find", "3": "withdrew_unsafe"} {
+		f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+		s := service(t, f, false)
+		for _, session := range []string{"first", "first", "second"} {
+			dialIn(t, s, session, "1*"+key)
+		}
+		if got := slices.Collect(maps.Values(f.exceptions)); !slices.Equal(got, []string{kind, kind}) {
+			t.Errorf("two reports, one of them repeated by the network: recorded %v", got)
+		}
+	}
+}
+
+// The answer to an acceptance says where to go. If only the answer to the
+// repeated callback reaches the telephone, it must say so too.
+func TestARepeatedAcceptSaysAgainWhereToGo(t *testing.T) {
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: pending(responder.RoleTransporter), hasAlert: true, accept: dispatch.Accepted}
+	s := service(t, f, false)
+	first := dial(t, s, "1")
+	f.alert.Outcome, f.alert.Assigned, f.alert.AcceptedInSession = dispatch.OutcomeAccepted, true, true
+	if again := dial(t, s, "1"); again != first {
+		t.Errorf("the same callback answered %q, then %q", first.Text, again.Text)
+	}
+	f.alert.AcceptedInSession = false // another session
+	if sc := dialIn(t, s, "later", "1"); sc.End {
+		t.Errorf("a later session does not reach the field menu: %q", sc.Text)
 	}
 }
 

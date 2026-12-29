@@ -40,7 +40,8 @@ type Store interface {
 	SetAvailability(ctx context.Context, responderID uuid.UUID, on bool, source string) (responder.Period, error)
 	AcceptAlert(ctx context.Context, alert, responderID uuid.UUID) (dispatch.AcceptOutcome, error)
 	DeclineAlert(ctx context.Context, alert, responderID uuid.UUID, reason string) (string, error)
-	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID) ([]field.Status, error)
+	// FieldStatuses leaves out the status recorded under the key except.
+	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, except string) ([]field.Status, error)
 	RecordFieldStatus(ctx context.Context, incidentID, responderID uuid.UUID, status field.Status, facility, idem string) (string, error)
 	RecordFieldException(ctx context.Context, incidentID, responderID uuid.UUID, kind, idem string) (string, error)
 	RecordPendingTool2(ctx context.Context, incidentID, responderID uuid.UUID, code, idem string) (string, error)
@@ -131,7 +132,9 @@ func (s *Service) Recognise(ctx context.Context, phone pii.Phone) (uuid.UUID, bo
 
 // Menu answers one callback of the responder id. USSD is stateless: the
 // screen is recomputed from the accumulated text, an invalid choice
-// re-prompting in place, so a retried callback gets the same answer.
+// re-prompting in place. A network may send a callback again, so the menu
+// sees the incident as it was before this session's own answer: the same key
+// press means the same thing, is written once, and gets the same screen.
 func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) (intake.Screen, error) {
 	keys := tokens(r.Text)
 	if len(keys) > 0 && keys[0] == "4" { // needs no alert: a report does not wait for that read
@@ -153,7 +156,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 	assigned := hasAlert && alert.Assigned
 	var recorded []field.Status
 	if assigned {
-		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id)
+		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id, idemKey(r, "status"))
 		if err != nil {
 			return intake.Screen{}, err
 		}
@@ -164,7 +167,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		switch at {
 		case atTop:
 			switch {
-			case in == "1" && pending:
+			case in == "1" && (pending || alert.AcceptedInSession):
 				return s.accept(ctx, id, alert)
 			case in == "2" && pending && !s.c.AskReasons:
 				return s.decline(ctx, id, alert, "")
@@ -189,11 +192,11 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		case atField:
 			switch in {
 			case "1":
-				return s.recordNext(ctx, id, alert, recorded)
+				return s.recordNext(ctx, id, alert, recorded, idemKey(r, "status"))
 			case "2":
-				return s.recordException(ctx, id, alert, "cannot_find")
+				return s.recordException(ctx, id, alert, "cannot_find", idemKey(r, "cannot_find"))
 			case "3":
-				return s.recordException(ctx, id, alert, "withdrew_unsafe")
+				return s.recordException(ctx, id, alert, "withdrew_unsafe", idemKey(r, "withdrew_unsafe"))
 			case "4":
 				if !slices.Contains(recorded, field.Arrived) {
 					return end("field_order", nil)
@@ -210,7 +213,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 					return end("field_order", nil)
 				}
 				name := map[bool]string{true: "ambulance_asked", false: "ambulance_cancelled"}[in == "5"]
-				ok, err := s.c.Store.SetAmbulanceNeeded(ctx, alert.IncidentID, in == "5", "ussd:"+fmt.Sprintf("%x", sessionKey(r))+":"+name)
+				ok, err := s.c.Store.SetAmbulanceNeeded(ctx, alert.IncidentID, in == "5", idemKey(r, name))
 				if err != nil {
 					return intake.Screen{}, err
 				}
@@ -251,8 +254,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		case atTool2:
 			codes := s.tool2Codes()
 			if k, err := strconv.Atoi(in); err == nil && k >= 1 && k <= len(codes) {
-				idem := "ussd:" + fmt.Sprintf("%x", sessionKey(r)) + ":tool2:" + codes[k-1]
-				if _, err := s.c.Store.RecordPendingTool2(ctx, alert.IncidentID, id, codes[k-1], idem); err != nil {
+				if _, err := s.c.Store.RecordPendingTool2(ctx, alert.IncidentID, id, codes[k-1], idemKey(r, "tool2:"+codes[k-1])); err != nil {
 					return intake.Screen{}, err
 				}
 				return end("tool2_saved", nil)
@@ -303,6 +305,12 @@ func (s *Service) mayAsk(a dispatch.ResponderAlert) bool {
 func sessionKey(r intake.USSDRequest) []byte {
 	h := sha256.Sum256([]byte(r.Provider + "\x00" + r.SessionID))
 	return h[:]
+}
+
+// idemKey is the idempotency key of what this session records: a repeated
+// callback has the same key, and the responder's next session another one.
+func idemKey(r intake.USSDRequest, what string) string {
+	return fmt.Sprintf("ussd:%x:%s", sessionKey(r), what)
 }
 
 func tokens(text string) []string {
@@ -489,7 +497,7 @@ func (s *Service) tool2Screen(invalid bool, lang string) string {
 	return b.String()
 }
 
-func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, recorded []field.Status) (intake.Screen, error) {
+func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, recorded []field.Status, idem string) (intake.Screen, error) {
 	next := field.Next(string(a.Role), recorded)
 	if next == "" {
 		return intake.Screen{Text: s.c.Copy.Text("field_closed", s.c.Language), End: true}, nil
@@ -498,7 +506,6 @@ func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.Respo
 	if next == field.AtFacility {
 		facility = "unspecified"
 	}
-	idem := fmt.Sprintf("ussd:%s:%s:%s", a.IncidentID, id, next)
 	if _, err := s.c.Store.RecordFieldStatus(ctx, a.IncidentID, id, next, facility, idem); err != nil {
 		if strings.Contains(err.Error(), "requires") || strings.Contains(err.Error(), "arrival only") {
 			return intake.Screen{Text: s.c.Copy.Text("field_order", s.c.Language), End: true}, nil
@@ -517,8 +524,7 @@ func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.Respo
 	return intake.Screen{Text: s.c.Copy.Text("field_saved", s.c.Language), End: true}, nil
 }
 
-func (s *Service) recordException(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, kind string) (intake.Screen, error) {
-	idem := fmt.Sprintf("ussd:%s:%s:%s", a.IncidentID, id, kind)
+func (s *Service) recordException(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, kind, idem string) (intake.Screen, error) {
 	if _, err := s.c.Store.RecordFieldException(ctx, a.IncidentID, id, kind, idem); err != nil {
 		return intake.Screen{}, err
 	}

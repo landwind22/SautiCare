@@ -4,13 +4,19 @@ package opstore_test
 
 import (
 	"context"
+	"os"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/respond"
 	"sautihealth.com/sauti/internal/responder"
 )
 
@@ -197,6 +203,80 @@ func TestLapsedAlertWithTheRoleOpenIsOfferedOnTheMenu(t *testing.T) {
 	fresh := r.issue(t, third, v3, responder.RoleVHT)
 	if got, _, _ := r.intake.MenuAlert(ctx, key(10), v3); got.AlertID != fresh.AlertID || got.Actionable {
 		t.Fatalf("pending alert not preferred: %+v", got)
+	}
+	r.noDrift(t)
+}
+
+// A telephone network may send a callback more than once. On the real store,
+// from the acceptance to the health centre: each key press is recorded once,
+// each of its callbacks gets the same screen, and the responder is released
+// only by their own last status (0057).
+func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := context.Background()
+	b, err := config.Load(os.DirFS("../../../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../../../config/gated/gazetteer.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := location.ParseFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu, err := respond.New(respond.Config{Store: r.intake, Keys: r.ids, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, ScreenLimit: 160,
+		MinPerZone: b.Field.MinPerZone(), Tool2: b.Tool2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := r.responder(t, responder.RoleTransporter)
+	r.issue(t, r.incident, tr, responder.RoleTransporter)
+	owner := r.c.Owner(t, pg.StoreOperational)
+	events := func() (out []string) {
+		t.Helper()
+		rows, err := owner.Query(ctx, `SELECT type FROM op.incident_events WHERE incident_id = $1
+			AND (type LIKE 'responder.%' OR type = 'incident.escalated') ORDER BY seq`, r.incident)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var typ string
+			if err := rows.Scan(&typ); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, typ)
+		}
+		return out
+	}
+	want := events()
+	for _, step := range []struct{ session, text, event string }{
+		{"accept", "1", "responder.accepted"},
+		{"arrived", "1*1", "responder.arrived"},
+		{"unsafe", "1*3", "incident.escalated"},
+		{"unsafe again", "1*3", "incident.escalated"},
+		{"departed", "1*1", "responder.departed"},
+		{"at the facility", "1*1", "responder.at_facility"},
+	} {
+		var first intake.Screen
+		for i := range 3 {
+			sc, err := menu.Menu(ctx, tr, intake.USSDRequest{Provider: "at", SessionID: step.session, Text: step.text})
+			if err != nil {
+				t.Fatalf("%s, callback %d: %v", step.session, i+1, err)
+			}
+			if i == 0 {
+				first = sc
+			}
+			if !sc.End || sc != first {
+				t.Errorf("%s, callback %d answered %q, the first one %q", step.session, i+1, sc.Text, first.Text)
+			}
+		}
+		want = append(want, step.event)
+		if got := events(); !slices.Equal(got, want) {
+			t.Fatalf("after %s: events %v, want %v", step.session, got, want)
+		}
 	}
 	r.noDrift(t)
 }
