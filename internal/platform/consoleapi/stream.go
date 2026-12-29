@@ -120,8 +120,13 @@ func (s *Service) WatchBoard(ctx context.Context, req *v1.WatchBoardRequest, str
 					}
 					return mapConnectErr(err)
 				}
+				if !ok {
+					// A new sign-in in another tab has replaced the session, or it has
+					// ended. The browser connects again and finds out which.
+					return nil
+				}
 				now := time.Now().UTC()
-				if !ok || !oidc.Role(sess.Role).Valid() || !sess.ExpiresAt.After(now) || (!sess.IdleExpiresAt.IsZero() && !sess.IdleExpiresAt.After(now)) {
+				if !oidc.Role(sess.Role).Valid() || !sess.ExpiresAt.After(now) || (!sess.IdleExpiresAt.IsZero() && !sess.IdleExpiresAt.After(now)) {
 					return connect.NewError(connect.CodeUnauthenticated, "session expired or revoked")
 				}
 			}

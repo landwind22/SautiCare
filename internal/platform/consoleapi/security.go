@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -330,6 +331,22 @@ func clientIP(r *http.Request, trusted []*net.IPNet) string {
 		}
 	}
 	return host
+}
+
+// clientNetwork is what the limits count by: an IPv4 address, or the /64 of an
+// IPv6 one. One IPv6 subscriber holds a whole /64, and can take a new address for
+// each request.
+func clientNetwork(r *http.Request, trusted []*net.IPNet) string {
+	host := clientIP(r, trusted)
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	ip = ip.Unmap()
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, 64).Masked().String()
 }
 
 type bucket struct {

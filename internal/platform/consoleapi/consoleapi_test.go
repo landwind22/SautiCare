@@ -269,10 +269,13 @@ func (f *fakeStore) ConsoleRevokeSessionsBySubject(_ context.Context, subject st
 	}
 	return n, nil
 }
-func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, _ int32) error {
+func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.pending) >= int(maxRows) {
+		return opstore.ErrTooManyPendingAuths
+	}
 	f.pending[string(stateHash)] = pa
-	f.mu.Unlock()
 	return nil
 }
 func (f *fakeStore) ConsoleConsumePendingAuth(_ context.Context, stateHash []byte) (opstore.ConsolePendingAuth, bool, error) {
@@ -604,9 +607,16 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = logoutResp.Body.Close()
-	_, err = stream.Receive()
-	var ce *connect.Error
-	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnauthenticated {
+	// The board ends without an error, because the browser may hold a new session.
+	// This one does not, and opens no other.
+	if _, err = stream.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected WatchBoard to end after logout, got %v", err)
+	}
+	again, err := coordClient.WatchBoard(context.Background(), &v1.WatchBoardRequest{})
+	if err == nil {
+		_, err = again.Receive()
+	}
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("expected WatchBoard Unauthenticated after logout, got %v", err)
 	}
 
