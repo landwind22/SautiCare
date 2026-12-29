@@ -633,6 +633,7 @@ stores:
                     - incident_id
                     - staff_id
                     - reason
+                    - number
                     - revealed_at
                     - payload_salt
             sessions:

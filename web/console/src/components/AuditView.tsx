@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { PauseCircle, PlayCircle, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import {
@@ -14,6 +14,7 @@ import { codeProblem } from "../lib/codes";
 import { formatEAT } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
+import { useFollowedQuery, useListFollows } from "../lib/useFollowedQuery";
 import { Button } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -167,17 +168,20 @@ function DispatchControl({
 }
 
 export function AuditView({ snapshot, role, onMutated }: AuditViewProps) {
-  const controlLogQuery = useQuery({
-    queryKey: ["control-log", role],
-    queryFn: async () => consoleClient.listControlLog({ limit: 100 }),
-  });
-  const revealLogQuery = useQuery({
-    queryKey: ["reveal-log", role],
-    queryFn: async () => consoleClient.listRevealLog({ limit: 100 }),
-    enabled: canViewRevealLog(role),
-  });
-
   const control = snapshot?.control;
+  const controlLog = useFollowedQuery(["control-log", role], async (options) =>
+    consoleClient.listControlLog({ limit: 100 }, options),
+  );
+  const controlLogQuery = controlLog.query;
+  useListFollows(controlLog.follow, String(control?.changedAt?.seconds ?? ""));
+  const revealLog = useFollowedQuery(
+    ["reveal-log", role],
+    async (options) => consoleClient.listRevealLog({ limit: 100 }, options),
+    canViewRevealLog(role),
+  );
+  const revealLogQuery = revealLog.query;
+  useListFollows(revealLog.follow);
+
   const [state, stateClass] = !control
     ? ["Unavailable", "text-muted"]
     : control.suspended

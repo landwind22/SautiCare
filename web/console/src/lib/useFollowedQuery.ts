@@ -7,21 +7,24 @@ import { UNATTENDED } from "./activity";
 export function useFollowedQuery<T>(
   queryKey: QueryKey,
   load: (options: CallOptions) => Promise<T>,
+  enabled = true,
 ) {
   const following = useRef(0);
   const query = useQuery({
     queryKey,
     queryFn: () => load(following.current > 0 ? UNATTENDED : {}),
+    enabled,
   });
   const { refetch } = query;
   const follow = useCallback(async () => {
+    if (!enabled) return; // refetch() loads a disabled query too
     following.current += 1;
     try {
       await refetch();
     } finally {
       following.current -= 1;
     }
-  }, [refetch]);
+  }, [refetch, enabled]);
   return { query, follow };
 }
 

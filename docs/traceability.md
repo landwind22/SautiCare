@@ -427,6 +427,14 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 | Each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
 | A new table needs a decision on how its changes reach the ledger | `internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot` |
 
+## What the runbooks ask of a coordinator, on the console
+
+| Capability / invariant | Proof |
+|---|---|
+| A case is found by its reference among all cases, open and closed, however the reference is grouped. A mistyped one is told from an unknown one | `internal/platform/consoleapi/gaps_test.go::TestACaseIsFoundByTheReferenceThatIsReadOut`; `web/console/src/components/gaps.test.tsx`; `web/console/tests/ui/console-ui.spec.ts` |
+| A health centre that takes a case by telephone is recorded once, with the staff ID, and Sauti then calls no other centre | `internal/platform/pg/opstore/console_gaps_integration_test.go::TestAHealthCentreTakesACaseByPhone`; `internal/platform/consoleapi/gaps_test.go::TestACoordinatorRecordsThatAHealthCentreAnswered`; `web/console/src/components/gaps.test.tsx` |
+| A reveal shows the number that was asked for, and the log and the ledger say which one it was | `internal/platform/pg/opstore/console_gaps_integration_test.go::TestTheRevealShowsTheNumberThatWasAskedFor`; `internal/platform/consoleapi/gaps_test.go::TestARevealShowsTheNumberThatWasAskedFor` |
+
 ## The documents follow the code
 
 | Capability / invariant | Proof |

@@ -145,6 +145,9 @@ function Financing({ fin }: { fin: GetFinancingSummaryResponse }) {
   );
 }
 
+/** A report over a year of cases takes longer than an answer to a press. */
+const EXPORT_WITHIN_MS = 60_000;
+
 export function ReportsView() {
   const [fy, setFy] = useState(() => currentUgandaFY());
   const [quarter, setQuarter] = useState<(typeof QUARTER_OPTIONS)[number]["value"]>("");
@@ -174,6 +177,7 @@ export function ReportsView() {
       if (quarter) params.set("quarter", quarter);
       const res = await fetch(`/api/v1/reports/moh-sp2.csv?${params.toString()}`, {
         credentials: "same-origin",
+        signal: AbortSignal.timeout(EXPORT_WITHIN_MS),
       });
       if (!res.ok) throw new Error(`The server answered ${res.status}`);
       const period = mohQuery.data?.dhis2Period || fy.replace("/", "-");

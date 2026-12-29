@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BoardSnapshotSchema } from "../gen/sauti/v1/console_pb";
+import { UNATTENDED } from "../lib/activity";
 import type { ConsoleRole } from "../lib/auth";
 import { AuditView } from "./AuditView";
 
@@ -14,14 +15,16 @@ const mocks = vi.hoisted(() => ({
   suspendDispatch: vi.fn(),
   resumeDispatch: vi.fn(),
   onMutated: vi.fn(),
+  listControlLog: vi.fn(),
+  listRevealLog: vi.fn(),
 }));
 
 vi.mock("../lib/client", () => ({
   consoleClient: {
     suspendDispatch: mocks.suspendDispatch,
     resumeDispatch: mocks.resumeDispatch,
-    listControlLog: async () => ({ entries: [] }),
-    listRevealLog: async () => ({ entries: [] }),
+    listControlLog: mocks.listControlLog,
+    listRevealLog: mocks.listRevealLog,
   },
 }));
 
@@ -42,6 +45,8 @@ beforeEach(() => {
     this.removeAttribute("open");
   };
   for (const mock of Object.values(mocks)) mock.mockReset().mockResolvedValue({});
+  mocks.listControlLog.mockResolvedValue({ entries: [] });
+  mocks.listRevealLog.mockResolvedValue({ entries: [] });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   page = document.createElement("div");
   document.body.append(page);
@@ -54,14 +59,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(suspended: boolean, changedAt = SHOWN) {
+async function show(suspended: boolean, changedAt = SHOWN, role = COORDINATOR) {
   const control = { suspended, reason: "stopping_rule", changedAt };
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <AuditView
           snapshot={create(BoardSnapshotSchema, { control })}
-          role={COORDINATOR}
+          role={role}
           onMutated={mocks.onMutated}
         />
       </QueryClientProvider>,
@@ -150,4 +155,32 @@ it("asks for a code, which is all that the register takes", async () => {
   await press("Suspend dispatch");
   expect(question()).toBeUndefined();
   expect(page.textContent).toContain("Use lowercase letters, numbers and . _ - only");
+});
+
+it("reads the logs again by itself, and does not keep an idle session open with it", async () => {
+  vi.useFakeTimers();
+  try {
+    await show(false);
+    expect(mocks.listControlLog.mock.calls.map((c) => c[1])).toEqual([{}]);
+    // Somebody else decides: the register has a new line at once, not after a reload.
+    await show(true, LATER);
+    expect(mocks.listControlLog.mock.calls.map((c) => c[1])).toEqual([{}, UNATTENDED]);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(mocks.listControlLog).toHaveBeenCalledTimes(3);
+    expect(mocks.listRevealLog.mock.calls.map((c) => c[1])).toEqual([{}, UNATTENDED]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never asks for the reveal log for a role that may not see it", async () => {
+  vi.useFakeTimers();
+  try {
+    await show(false, SHOWN, "readonly_observer");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(mocks.listControlLog.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.listRevealLog).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });

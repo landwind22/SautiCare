@@ -5,7 +5,7 @@
 | Owner | technical operator on call |
 | Severity | SEV-1 when coordinator calls fail (escalations do not reach a person by voice); SEV-2 otherwise |
 | Alert / trigger | the page `SautiOutboundCallsDown`; the warning `SautiOutboundLinesFull`; `ivr-controller` log "voice alert not placed", "forwarding call not placed", "coordinator call not placed" or "outbound calls failed"; attempts with `channel = 'voice'` settling `unknown`/`failed`; `op.coordinator_calls.calls` growing without acknowledgement |
-| Last reviewed: | 2026-12-28 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -33,7 +33,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 
 ## Impact
 - Without alert calls, responders still get the SMS at 0 s and can use the USSD menu; the cascade moves on at 90 s.
-- Without forwarding calls, health centres still get the SMS. Coordinators call the centre themselves. The console cannot record the centre's acknowledgement yet, so the search for a centre goes on, and the case may still escalate `no_facility_acknowledged`.
+- Without forwarding calls, health centres still get the SMS. Coordinators call the centre themselves. The open case on the console names each centre that has the request, with its number. When a centre says that it takes the case, press **Took the case by phone** beside its name: Sauti then calls no other centre, and tells the caller. If nobody does that, the search for a centre goes on, and the case may still escalate `no_facility_acknowledged`.
 - **Without coordinator calls, escalations are only on the coordinator's list:** someone must watch it continuously until calls are restored.
 
 ## Diagnosis
