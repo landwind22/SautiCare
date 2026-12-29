@@ -30,6 +30,10 @@ Use this table when an older document, plan or review disagrees with the code.
 | A key press on the responder menu that the network sends twice | It could count as the next step: "Arrived" three times released the responder | It is recorded once and gets the same answer | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) |
 | A second report of an unsafe scene, or of a patient who cannot be found | It said "Saved" and told nobody | It reaches a coordinator, like the first | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) |
 | An acknowledgement on the console while a newer escalation rings | It stopped the count of the newer rings too, so the backup line was rung later | It ends only the rings that it answers | none: it makes [ADR-0069](../adr/ADR-0069-voice-calls-never-go-silent.md) true on the console |
+| Suspending or resuming dispatch on the console after somebody else decided | The later press undid the decision unseen | Nothing changes, and the console says what stands | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) |
+| An action on the console while the computer is offline | It was sent when the network came back | It is refused at once, and never sent later | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) |
+| A console session | It ended with the identity provider's token | It ends 12 hours after the sign-in, or after 30 minutes without use | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) |
+| A coordinator's search, a health centre that answers by phone, the call-back number | The console could not find a case beyond the board, record the answer or show that number | It does all three | none |
 | Checkpoints of the ledger, or event partitions, that stop | Nobody was told | An alert tells a person ([alert rules](../../build/prometheus/sauti-rules.yml)) | none |
 | The reference to a person who makes a data-subject request | It could be their telephone number | A telephone number is refused. What a reference looks like is [decision D-8](open-decisions.md#d-8-what-a-reference-to-a-person-looks-like) | open |
 | A change that CodeRabbit has not reviewed | It could merge 30 minutes after the push | It can merge 30 minutes after somebody asked for the review, and not at all if nobody asked | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) |
@@ -43,7 +47,7 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
-| open | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | none | `0059_console_gaps` |
+| open | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) | `0059_console_gaps` |
 | open | [New PR 21](https://github.com/landwind22/SautiCare/pull/21) | An audit of the changes since the move: a repeated USSD callback, the ledger, voice calls, alerts, CI and the merge gate | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) | `0057_a_repeated_callback`, `0058_ledger_and_line_fixes` |
 | 2026-12-29 02:56 | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
 | 2026-12-29 00:21 | [New PR 19](https://github.com/landwind22/SautiCare/pull/19) | The merge guide says that each CodeRabbit review must be asked for | none | none |
