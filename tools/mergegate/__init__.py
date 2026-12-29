@@ -83,7 +83,7 @@ FENCE = re.compile(r"^ {0,3}(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)\n.*?(?:^ {0,3}(?(1)
                    re.M | re.S)
 DETAILS = re.compile(r"<details\b[^>]*>(?:(?!<details\b).)*?</details>", re.S)
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-# Ruleset 27260742 does not require code-owner review, by the owner's decision
+# The ruleset "main protection" does not require code-owner review, by the owner's decision
 # O-1 (audit V-03). If that changes, flip this; the docs test then requires the
 # qualifier gone.
 CODE_OWNER_REVIEW_ENFORCED = False

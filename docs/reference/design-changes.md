@@ -33,10 +33,15 @@ Two things have not changed. Triage is a signed table of rules, and no model tak
 
 ## Pull requests
 
-The newest is first. The times are UTC. A pull request's page shows its merge commit, and `git log --first-parent main` lists them all.
+The newest is first. The times are UTC. A pull request's page shows its merge commit, and `git log --first-parent main` lists them all. "New PR" is a pull request of the repository that the project [moved to](#the-repository-moved-on-28-december-2026), where the numbers start again at 1.
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
+| 2026-12-28 23:07 | [New PR 18](https://github.com/landwind22/SautiCare/pull/18) | Protocol Buffers 1.36.12 and MapLibre 6.23.1 | none | none |
+| 2026-12-28 21:58 | [New PR 15](https://github.com/landwind22/SautiCare/pull/15) | CI builds the console image, starts it, and compares the files it serves with the ones it has tested | none | none |
+| 2026-12-28 21:40 | [New PR 14](https://github.com/landwind22/SautiCare/pull/14) | Six dependency updates. Node 26 builds and tests the console | none | none |
+| 2026-12-28 20:30 | [New PR 8](https://github.com/landwind22/SautiCare/pull/8) | The documents point to the new repository | none | none |
+| 2026-12-28 18:51 | [New PR 1](https://github.com/landwind22/SautiCare/pull/1) | This page, corrected documents, and tests that they follow the code | none | none |
 | 2026-12-28 11:34 | [PR 64](https://github.com/mpairwe7/SautiCare/pull/64) | The ledger says who did what, also when it is no incident event | [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) | `0055_control_changes` |
 | 2026-12-28 10:14 | [PR 65](https://github.com/mpairwe7/SautiCare/pull/65) | A coordinator is the link with 912 until messages are agreed. Alert calls leave lines for callers | [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) | `0056_cases_that_912_phones_in` |
 | 2026-12-28 08:07 | [PR 62](https://github.com/mpairwe7/SautiCare/pull/62) | The logs refuse to be changed, and a command compares them with the ledger | [ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md) | `0054_tamper_evident_logs` |
@@ -82,7 +87,7 @@ The project now lives at [landwind22/SautiCare](https://github.com/landwind22/Sa
 - **`main` has the same protection rules.** They were copied on the day of the move.
 - **The first merge did not use the [merge gate](../how-to/merge-a-pull-request.md), by the owner's decision for that one time.** It was [pull request 1 of the new repository](https://github.com/landwind22/SautiCare/pull/1), which has the same commit as [PR 67](https://github.com/mpairwe7/SautiCare/pull/67). The push that put the project on `main` replaced a starter commit. The amendment gate then had no common commit to compare with, so CI on `main` could not pass, and the merge gate refused. All 11 checks had passed on the pull request, and CI passed on the merge commit (`8761122`).
 - **`mpairwe7` is still the code owner of every path.** That account can write to the new repository, so GitHub asks it to look at each change. Its review is not enforced, by the owner's decision O-1 in the [evaluation audit](../explanation/evaluation-audit-2026-11.md), so a merge does not wait for it.
-- **CodeRabbit had not reviewed anything there on the day of the move.** The merge gate merges without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)).
+- **CodeRabbit has not reviewed new PR 1, 8, 14, 15 or 18.** It was not installed in the new repository when they merged. It is now, but somebody must [ask for each review](../how-to/merge-a-pull-request.md#before-you-start). The merge gate allows a merge without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)). New PR 1 has the commit that it approved as PR 67.
 
 ## Built and switched off
 

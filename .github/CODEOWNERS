@@ -11,8 +11,8 @@
 #                             change under review, so it cannot protect itself;
 #                             ADR-0014)
 #   /db/operational/          platform engineering (migrations, single write path)
-# Code-owner review is not enforced, by the owner's decision O-1. GitHub
-# ruleset 27260742 still requires CI checks and resolved threads only.
+# Code-owner review is not enforced, by the owner's decision O-1. GitHub's
+# ruleset "main protection" still requires CI checks and resolved threads only.
 # Residual owner settings outside this repository: require_code_owner_reviews,
 # dismiss_stale_reviews, and a second human reviewer.
 *                 @mpairwe7
