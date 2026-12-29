@@ -22,6 +22,7 @@ import (
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // Forwarding calls and coordinator escalation calls (M2 Part B Task 11;
@@ -306,6 +307,7 @@ type ForwardCallsConfig struct {
 	OpTimeout time.Duration
 	NoInput   time.Duration // the longest an answered call goes without a key it offers (default DefaultNoInput)
 	Lines     *OutgoingLines
+	NotPlaced *metrics.Counter
 }
 
 // ForwardCalls calls forwarded health centres: press 1 to acknowledge.
@@ -383,6 +385,7 @@ func (f *ForwardCalls) RunOnce(ctx context.Context) (int, error) {
 				status = "failed"
 			}
 			f.c.Log.Error("forwarding call not placed", "incident", d.IncidentID, "facility", d.FacilityID, "err", cerr)
+			countNotPlaced(f.c.NotPlaced, cerr)
 		}
 		if _, err := bounded(context.WithoutCancel(ctx), f.c.OpTimeout, func(c context.Context) (bool, error) {
 			return f.c.Store.FinishForwardAttempt(c, attempt, status, ref)
@@ -513,7 +516,8 @@ type CoordinatorCallsConfig struct {
 	// Callers names the callers that the fallback dialplan is putting through to
 	// this same line (CallersPutThrough; ADR-0073). Each holds a call of the line,
 	// so that Sauti's own call does not make it busy for them. nil: not asked.
-	Callers func(ctx context.Context) ([]string, error)
+	Callers   func(ctx context.Context) ([]string, error)
+	NotPlaced *metrics.Counter
 }
 
 // callerHolds is the longest that an emergency waits because callers who are put
@@ -704,6 +708,7 @@ func (k *CoordinatorCalls) RunOnce(ctx context.Context) (int, error) {
 			if err != nil {
 				// The claim stands: the line is rung again after the retry interval.
 				k.c.Log.Error("coordinator call not placed", "incident", d.IncidentID, "calls", d.Calls, "tier", i+1, "err", err)
+				countNotPlaced(k.c.NotPlaced, err)
 				continue
 			}
 			// The round was acknowledged while this call was placed: hang it
