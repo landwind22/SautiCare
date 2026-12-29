@@ -266,6 +266,7 @@ export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
           incidentId={selectedId}
           role={role}
           incidents={incidents}
+          escalations={snapshot?.escalations}
           onClose={() => setSelectedId(null)}
           onMutated={onMutated}
         />

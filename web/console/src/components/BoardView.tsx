@@ -450,6 +450,7 @@ export function BoardView({
           incidentId={selectedId}
           role={role}
           incidents={incidents}
+          escalations={snapshot?.escalations}
           onClose={() => setSelectedId(null)}
           onMutated={() => void onRefresh()}
         />

@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { type ActionError, describeActionError } from "../lib/errors";
 import { buttonClass, IconButton } from "./Button";
 
@@ -68,7 +68,7 @@ export function useOutcome(reread?: () => unknown): OutcomeControls {
     if (failure.unconfirmed) rereadRef.current?.();
   }, []);
   const clear = useCallback(() => setOutcome(null), []);
-  return { outcome, succeed, fail, clear };
+  return useMemo(() => ({ outcome, succeed, fail, clear }), [outcome, succeed, fail, clear]);
 }
 
 /**

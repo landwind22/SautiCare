@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, Lock, Split } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { IncidentDetail, IncidentSummary } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "../lib/activity";
 import { type ConsoleRole, canControlDispatch, canRevealPhone } from "../lib/auth";
@@ -29,6 +29,8 @@ interface IncidentDrawerProps {
   role: ConsoleRole | undefined;
   /** The live queue. The drawer follows it, and names merged calls from it. */
   incidents?: readonly IncidentSummary[];
+  /** The escalations on the same board that nobody has acknowledged. */
+  escalations?: readonly { incidentId: string }[] | undefined;
   onClose: () => void;
   onMutated: () => void;
 }
@@ -198,10 +200,13 @@ export function IncidentDrawer({
   incidentId,
   role,
   incidents = [],
+  escalations,
   onClose,
   onMutated,
 }: IncidentDrawerProps) {
   const [revealOpen, setRevealOpen] = useState(false);
+  const [ackedHere, setAckedHere] = useState(0n);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
 
   const { query, follow } = useFollowedQuery(
     ["incident", incidentId, role],
@@ -240,7 +245,10 @@ export function IncidentDrawer({
     mutationFn: async (seq: bigint) => {
       await consoleClient.acknowledgeEscalation({ incidentId, seq });
     },
-    onSuccess: () => done("Escalation acknowledged."),
+    onSuccess: (_data, seq) => {
+      setAckedHere(seq);
+      done("Escalation acknowledged.");
+    },
     onError: (err) => outcome.fail(err, "Acknowledge escalation"),
   });
 
@@ -260,9 +268,25 @@ export function IncidentDrawer({
     onError: (err) => outcome.fail(err, "Split merged call"),
   });
 
-  const escalations = (detail?.events ?? []).filter((ev) => ev.type === "incident.escalated");
-  const latestEscSeq = escalations.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
-  const escSummaries = [...new Set(escalations.map((ev) => escalationSummary(ev.payloadJson)))];
+  const escalated = (detail?.events ?? []).filter((ev) => ev.type === "incident.escalated");
+  const latestEscSeq = escalated.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0n);
+  const escSummaries = [...new Set(escalated.map((ev) => escalationSummary(ev.payloadJson)))];
+  // An acknowledgement is no event, so only the board shows one that somebody else gave.
+  // It speaks for the version that it has: a later escalation is still offered.
+  const ackedOnBoard =
+    live && escalations && !escalations.some((e) => e.incidentId === incidentId)
+      ? live.version
+      : 0n;
+  const offerAck =
+    canControlDispatch(role) && latestEscSeq > ackedHere && latestEscSeq > ackedOnBoard;
+  const offeredAck = useRef(false);
+  useLayoutEffect(() => {
+    // The button has gone, and took the focus with it out of the dialog.
+    if (offeredAck.current && !offerAck && document.activeElement === document.body) {
+      actionsRef.current?.focus();
+    }
+    offeredAck.current = offerAck;
+  }, [offerAck]);
   // The number on the button changes while it is on screen.
   const ackSettled = useSettled(latestEscSeq.toString(), SETTLE_MS);
   const assigned = detail?.assignments.filter((a) => !a.releasedAt).length ?? 0;
@@ -292,8 +316,15 @@ export function IncidentDrawer({
       >
         {detail && inc ? (
           <>
-            <div className="flex flex-wrap gap-2">
-              {canControlDispatch(role) && latestEscSeq > 0n ? (
+            {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls */}
+            <div
+              ref={actionsRef}
+              role="group"
+              aria-label="Incident actions"
+              tabIndex={-1}
+              className="flex flex-wrap gap-2"
+            >
+              {offerAck ? (
                 <Button
                   variant="primary"
                   icon={Check}

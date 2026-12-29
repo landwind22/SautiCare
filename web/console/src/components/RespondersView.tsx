@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ResponderSummary } from "../gen/sauti/v1/console_pb";
@@ -7,11 +7,13 @@ import { consoleClient } from "../lib/client";
 import { formatEAT, formatEATDate } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor, labelList } from "../lib/labels";
+import { useFollowedQuery, useListFollows } from "../lib/useFollowedQuery";
+import { SETTLE_MS, useSettled } from "../lib/useSettled";
 import { Badge } from "../ui/Badge";
 import { Button, LinkButton } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
 import { ToggleGroup } from "../ui/Field";
-import { OutcomeNotice, useOutcome } from "../ui/Notice";
+import { type OutcomeControls, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Empty, QueryState } from "../ui/QueryState";
 import { ResponderEditor } from "./ResponderEditor";
@@ -22,12 +24,15 @@ const ROLE_FILTERS = [
   { value: "transporter", label: "Transporter" },
 ] as const;
 
+const NO_RESPONDERS: ResponderSummary[] = [];
+
 function AlertHistory({ responderId }: { responderId: string }) {
-  const query = useQuery({
-    queryKey: ["responder-history", responderId],
-    queryFn: async () =>
-      (await consoleClient.getResponderHistory({ responderId, limit: 25 })).items,
-  });
+  const { query, follow } = useFollowedQuery(
+    ["responder-history", responderId],
+    async (options) =>
+      (await consoleClient.getResponderHistory({ responderId, limit: 25 }, options)).items,
+  );
+  useListFollows(follow);
   return (
     <div>
       <h3 className="font-bold text-ink">Recent alert history</h3>
@@ -50,36 +55,53 @@ function AlertHistory({ responderId }: { responderId: string }) {
   );
 }
 
+/** Each button waits for its own answer, so one that does not come holds up no other. */
+function ShiftButton({
+  responder,
+  settled,
+  outcome,
+  onChanged,
+}: {
+  responder: ResponderSummary;
+  settled: boolean;
+  outcome: OutcomeControls;
+  onChanged: () => void;
+}) {
+  const { id, onShiftNow } = responder;
+  const name = `${labelFor(responder.role)} ${shortId(id)}`;
+  const { mutate, isPending } = useMutation({
+    mutationFn: async (available: boolean) => {
+      await consoleClient.setResponderAvailability({ responderId: id, available });
+    },
+    onSuccess: (_data, available) => {
+      outcome.succeed(`${name} set ${available ? "on shift" : "off shift"}.`);
+      onChanged();
+    },
+    onError: (err) => outcome.fail(err, `Shift change for ${name}`),
+  });
+  return (
+    <Button busy={isPending || !settled} onClick={() => mutate(!onShiftNow)}>
+      {onShiftNow ? "Set off-shift" : "Set on-shift"}
+      <span className="sr-only"> {shortId(id)}</span>
+    </Button>
+  );
+}
+
 export function RespondersView({ role }: { role: ConsoleRole | undefined }) {
   const [roleFilter, setRoleFilter] = useState<(typeof ROLE_FILTERS)[number]["value"]>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<ResponderSummary | null>(null);
-  const outcome = useOutcome();
-  const { succeed, fail } = outcome;
 
-  const listQuery = useQuery({
-    queryKey: ["responders"],
-    queryFn: async () => consoleClient.listResponders({}),
-  });
+  const { query: listQuery, follow } = useFollowedQuery(["responders"], async (options) =>
+    consoleClient.listResponders({}, options),
+  );
+  useListFollows(follow);
   const { refetch } = listQuery;
+  const outcome = useOutcome(refetch);
 
-  const {
-    mutate: setAvailability,
-    isPending,
-    variables,
-  } = useMutation({
-    mutationFn: async (r: ResponderSummary) => {
-      await consoleClient.setResponderAvailability({ responderId: r.id, available: !r.onShiftNow });
-    },
-    onSuccess: async (_data, r) => {
-      succeed(
-        `${labelFor(r.role)} ${shortId(r.id)} set ${r.onShiftNow ? "off shift" : "on shift"}.`,
-      );
-      await refetch();
-    },
-    onError: (err, r) => fail(err, `Shift change for ${labelFor(r.role)} ${shortId(r.id)}`),
-  });
-  const pendingId = isPending ? variables.id : null;
+  const responders = listQuery.data?.responders ?? NO_RESPONDERS;
+  // A reload can turn "off" into "on", or move the rows, under a press on its way.
+  const settled = useSettled(responders.map((r) => `${r.id}:${r.onShiftNow}`).join(), SETTLE_MS);
 
   const columns = useMemo<Column<ResponderSummary>[]>(
     () => [
@@ -153,10 +175,12 @@ export function RespondersView({ role }: { role: ConsoleRole | undefined }) {
             <span className="w-20 font-semibold">{r.onShiftNow ? "On shift" : "Off shift"}</span>
             {canControlDispatch(role) ? (
               <>
-                <Button busy={pendingId === r.id} onClick={() => setAvailability(r)}>
-                  {r.onShiftNow ? "Set off-shift" : "Set on-shift"}
-                  <span className="sr-only"> {shortId(r.id)}</span>
-                </Button>
+                <ShiftButton
+                  responder={r}
+                  settled={settled}
+                  outcome={outcome}
+                  onChanged={() => void refetch()}
+                />
                 <Button icon={Pencil} onClick={() => setEditing(r)}>
                   Edit<span className="sr-only"> {shortId(r.id)}</span>
                 </Button>
@@ -166,10 +190,9 @@ export function RespondersView({ role }: { role: ConsoleRole | undefined }) {
         ),
       },
     ],
-    [role, expandedId, pendingId, setAvailability],
+    [role, expandedId, settled, outcome, refetch],
   );
 
-  const responders = listQuery.data?.responders ?? [];
   const rows = responders.filter((r) => roleFilter === "all" || r.role === roleFilter);
 
   return (
