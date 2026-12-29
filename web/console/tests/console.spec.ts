@@ -5,7 +5,8 @@ test("coordinator console end-to-end flows, multi-role RBAC, DPPA §23 breach cl
   page,
 }) => {
   const runStamp = `${Date.now()}`;
-  const subjectRef = `SUBJ-E2E-${runStamp}`;
+  // Letters and digits: 9 digits in a row would read as a telephone number.
+  const subjectRef = `SUBJ-E2E-${Date.now().toString(36)}`;
   const breachCode = `BR-E2E-${runStamp}`;
   const form7Ref = `PDPO-F7-${runStamp}`;
 
