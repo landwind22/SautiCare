@@ -160,6 +160,12 @@ A screen reader announces it once, without the age:
 
 > It may or may not have been recorded. Refresh and check the record before you try again.
 
+**An action needs a fresh sign-in.** The console leaves for the sign-in page and comes back. The first line shows when an incident is open, and the second when none is.
+
+> You come back to this incident. The console does not keep what you entered.
+
+> You come back to this section. The console does not keep what you entered.
+
 **An action was pressed while the device is offline.** The console does not keep it to send later.
 
 > {action} was not sent, because this device is offline. Try again when the connection is back.

@@ -1,7 +1,8 @@
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { type ActionError, describeActionError } from "../lib/errors";
-import { buttonClass, IconButton } from "./Button";
+import { keepPlace, OpenIncident } from "../lib/place";
+import { type ButtonVariant, buttonClass, IconButton } from "./Button";
 
 const TONES = {
   info: { box: "border-line-strong bg-panel text-ink", icon: Info },
@@ -28,11 +29,41 @@ export function Notice({ tone, className = "", onDismiss, children }: NoticeProp
   );
 }
 
-export function StepUpLink() {
+/** Leaves the page, and comes back to the same section and the same open incident. */
+export function FreshSignInLink({
+  variant,
+  className,
+  children,
+}: {
+  variant: ButtonVariant;
+  className?: string;
+  children: ReactNode;
+}) {
+  const incidentId = useContext(OpenIncident);
   return (
-    <a href="/auth/login?step_up=1" className={buttonClass("danger", "mt-2")}>
-      Re-authenticate via SSO
+    <a
+      href="/auth/login?step_up=1"
+      onClick={() => keepPlace(incidentId)}
+      className={buttonClass(variant, className)}
+    >
+      {children}
     </a>
+  );
+}
+
+export function StepUpLink() {
+  const incidentId = useContext(OpenIncident);
+  return (
+    <>
+      <p>
+        {incidentId
+          ? "You come back to this incident. The console does not keep what you entered."
+          : "You come back to this section. The console does not keep what you entered."}
+      </p>
+      <FreshSignInLink variant="danger" className="mt-2">
+        Re-authenticate via SSO
+      </FreshSignInLink>
+    </>
   );
 }
 

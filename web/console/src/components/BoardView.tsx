@@ -27,6 +27,8 @@ interface BoardViewProps {
   onToggleTerminal: (next: boolean) => void;
   /** Resolves to false when the board could not be read. */
   onRefresh: () => Promise<boolean>;
+  /** Open from the start, when a sign-in came back to it. */
+  initialIncidentId?: string | null;
 }
 
 const NO_INCIDENTS: IncidentSummary[] = [];
@@ -291,9 +293,10 @@ export function BoardView({
   includeTerminal,
   onToggleTerminal,
   onRefresh,
+  initialIncidentId = null,
 }: BoardViewProps) {
   const [filters, setFilters] = useState(NO_FILTERS);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(initialIncidentId);
   const [refreshing, setRefreshing] = useState(false);
   const outcome = useOutcome(onRefresh);
   const change = (patch: Partial<Filters>) => setFilters((prev) => ({ ...prev, ...patch }));

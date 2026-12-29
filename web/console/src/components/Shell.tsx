@@ -28,8 +28,9 @@ import { STREAM_LABELS, type StreamStatus } from "../lib/stream";
 import { type ConsoleTab, TAB_LABELS, tabHref, tabsForRole } from "../lib/tabs";
 import { THEME_CHOICES, type ThemeChoice, useTheme } from "../lib/theme";
 import { useNow } from "../lib/useNow";
-import { Button, buttonClass, IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { DialogAlerts } from "../ui/Dialog";
+import { FreshSignInLink } from "../ui/Notice";
 
 const STALE_AFTER_SEC = 30;
 
@@ -191,9 +192,7 @@ function SessionBar({
           Stay signed in
         </Button>
       ) : (
-        <a href="/auth/login?step_up=1" className={buttonClass("primary")}>
-          Sign in again
-        </a>
+        <FreshSignInLink variant="primary">Sign in again</FreshSignInLink>
       )}
     </div>
   );

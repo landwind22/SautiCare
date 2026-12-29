@@ -24,6 +24,8 @@ interface TasksViewProps {
   /** The live counts. The lists reload when these change. */
   counts?: TaskCounts | undefined;
   onMutated: () => void;
+  /** Open from the start, when a sign-in came back to it. */
+  initialIncidentId?: string | null;
 }
 
 const NO_INCIDENTS: readonly IncidentSummary[] = [];
@@ -34,8 +36,9 @@ export function TasksView({
   escalations,
   counts,
   onMutated,
+  initialIncidentId = null,
 }: TasksViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(initialIncidentId);
   const { query, follow } = useFollowedQuery(["tasks", role], async (options) =>
     consoleClient.listTasks({}, options),
   );

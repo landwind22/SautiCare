@@ -20,6 +20,8 @@ interface EmsViewProps {
   snapshot: BoardSnapshot | null;
   role: ConsoleRole | undefined;
   onMutated: () => void;
+  /** Open from the start, when a sign-in came back to it. */
+  initialIncidentId?: string | null;
 }
 
 const NO_BOARD =
@@ -170,8 +172,8 @@ function answerRows(active: readonly IncidentSummary[], link: EmsLink): Incident
 }
 
 /** What 912 has answered, and the calls to its desk that nobody has confirmed (ADR-0064). */
-export function EmsView({ snapshot, role, onMutated }: EmsViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+export function EmsView({ snapshot, role, onMutated, initialIncidentId = null }: EmsViewProps) {
+  const [selectedId, setSelectedId] = useState(initialIncidentId);
   const { query, link } = useEmsLink();
   const incidents = snapshot?.incidents ?? [];
   const active = incidents.filter((i) => i.state !== "closed" && i.state !== "merged");
