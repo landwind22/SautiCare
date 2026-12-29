@@ -56,7 +56,9 @@ type Store interface {
 	ConsoleListControlLog(ctx context.Context, limit int) ([]opstore.ConsoleControlEntry, error)
 	ConsoleListLocationCallbacks(ctx context.Context, limit int) ([]opstore.ConsoleLocationCallback, error)
 	ConsoleListRevealLog(ctx context.Context, limit int) ([]opstore.ConsoleRevealEntry, error)
-	ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UUID, reason string, staffID uuid.UUID) (opstore.ConsoleRevealedPhone, error)
+	ConsoleRevealCallerPhone(ctx context.Context, incidentID uuid.UUID, number opstore.CallerNumber, reason string, staffID uuid.UUID) (opstore.ConsoleRevealedPhone, error)
+	ConsoleFindIncident(ctx context.Context, ref incident.Reference) (uuid.UUID, bool, error)
+	ConsoleAcknowledgeForward(ctx context.Context, incidentID uuid.UUID, facility string, staffID uuid.UUID) (bool, error)
 	ConsoleAcknowledgeEscalation(ctx context.Context, incidentID uuid.UUID, seq int64, staffID uuid.UUID) error
 	ConsoleCloseIncident(ctx context.Context, incidentID uuid.UUID, reason string, staffID uuid.UUID) (string, error)
 	ConsoleRecordPhonedIn(ctx context.Context, incidentID, staffID uuid.UUID) error
@@ -308,6 +310,8 @@ func (s *Service) GetIncident(ctx context.Context, req *v1.GetIncidentRequest) (
 			SentAt:           tsPB(f.SentAt),
 			AcknowledgedAt:   tsOptPB(f.AcknowledgedAt),
 			TimedOutAt:       tsOptPB(f.TimedOutAt),
+			Name:             f.Name,
+			Phone:            f.Phone,
 		})
 	}
 	return &v1.GetIncidentResponse{
@@ -317,8 +321,28 @@ func (s *Service) GetIncident(ctx context.Context, req *v1.GetIncidentRequest) (
 			Alerts:      alerts,
 			Assignments: assigns,
 			Forwards:    fwds,
+
+			CallbackNumberGiven: d.CallbackGiven,
 		},
 	}, nil
+}
+
+// FindIncident finds a case by the reference that somebody reads out. The board
+// holds the open ones only, and a long queue is cut short.
+func (s *Service) FindIncident(ctx context.Context, req *v1.FindIncidentRequest) (*v1.FindIncidentResponse, error) {
+	ref, err := incident.ParseReference(req.GetReference())
+	if err != nil {
+		// Not the value: a person may have typed something else here.
+		return nil, connect.NewError(connect.CodeInvalidArgument, "no case has this reference: it has 10 digits and the last one checks the others, so read it again")
+	}
+	id, ok, err := s.cfg.Store.ConsoleFindIncident(ctx, ref)
+	if err != nil {
+		return nil, mapConnectErr(err)
+	}
+	if !ok {
+		return &v1.FindIncidentResponse{}, nil
+	}
+	return &v1.FindIncidentResponse{IncidentId: id.String()}, nil
 }
 
 // EMSSource gives what 912 has answered, and when that was read. With an error
@@ -480,6 +504,7 @@ func (s *Service) ListRevealLog(ctx context.Context, req *v1.ListRevealLogReques
 			StaffId:    r.StaffID.String(),
 			Reason:     r.Reason,
 			RevealedAt: tsPB(r.RevealedAt),
+			Number:     callerNumberPB(r.Number),
 		})
 	}
 	return &v1.ListRevealLogResponse{Entries: out}, nil
@@ -575,6 +600,28 @@ func (s *Service) AcknowledgeEscalation(ctx context.Context, req *v1.Acknowledge
 	return &v1.AcknowledgeEscalationResponse{Acknowledged: true}, nil
 }
 
+// AcknowledgeForward records that a health centre took the case by telephone,
+// so that Sauti stops ringing the next one.
+func (s *Service) AcknowledgeForward(ctx context.Context, req *v1.AcknowledgeForwardRequest) (*v1.AcknowledgeForwardResponse, error) {
+	p, err := requirePrincipal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseUUID(req.GetIncidentId(), "incident_id")
+	if err != nil {
+		return nil, err
+	}
+	if req.GetFacilityId() == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "facility_id is required")
+	}
+	recorded, err := s.cfg.Store.ConsoleAcknowledgeForward(ctx, id, req.GetFacilityId(), p.StaffID)
+	if err != nil {
+		return nil, mapConnectErr(err)
+	}
+	s.hub.notifyChanged()
+	return &v1.AcknowledgeForwardResponse{Recorded: recorded}, nil
+}
+
 // CloseIncident stands down in-flight alerts and closes an open incident.
 // Reason is a closed code (coordinator_closed or completed), never clinical wording.
 func (s *Service) CloseIncident(ctx context.Context, req *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error) {
@@ -613,6 +660,24 @@ func revealReasonString(r v1.RevealReason) (string, error) {
 	}
 }
 
+func callerNumber(n v1.CallerNumber) (opstore.CallerNumber, error) {
+	switch n {
+	case v1.CallerNumber_CALLER_NUMBER_UNSPECIFIED, v1.CallerNumber_CALLER_NUMBER_RANG_FROM:
+		return opstore.NumberRangFrom, nil
+	case v1.CallerNumber_CALLER_NUMBER_CALLBACK:
+		return opstore.NumberCallback, nil
+	default:
+		return "", connect.NewError(connect.CodeInvalidArgument, "unknown number")
+	}
+}
+
+func callerNumberPB(n opstore.CallerNumber) v1.CallerNumber {
+	if n == opstore.NumberCallback {
+		return v1.CallerNumber_CALLER_NUMBER_CALLBACK
+	}
+	return v1.CallerNumber_CALLER_NUMBER_RANG_FROM
+}
+
 // RevealCallerPhone writes the append-only audit record in PostgreSQL before
 // opening the sealed phone ciphertext and never logs the plaintext number.
 func (s *Service) RevealCallerPhone(ctx context.Context, req *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error) {
@@ -631,17 +696,15 @@ func (s *Service) RevealCallerPhone(ctx context.Context, req *v1.RevealCallerPho
 	if err != nil {
 		return nil, err
 	}
-	rev, err := s.cfg.Store.ConsoleRevealCallerPhone(ctx, id, reason, p.StaffID)
+	number, err := callerNumber(req.GetNumber())
+	if err != nil {
+		return nil, err
+	}
+	rev, err := s.cfg.Store.ConsoleRevealCallerPhone(ctx, id, number, reason, p.StaffID)
 	if err != nil {
 		return nil, mapConnectErr(err)
 	}
-	aad := crypto.AAD{
-		Store:  "operational",
-		Table:  "sessions",
-		Column: "phone",
-		RowID:  rev.SessionID.String(),
-	}
-	plain, err := s.cfg.PhoneOpener.Open(ctx, rev.Sealed, aad)
+	plain, err := s.cfg.PhoneOpener.Open(ctx, rev.Contact.Sealed, rev.Contact.AAD)
 	if err != nil {
 		if s.cfg.Logger != nil {
 			s.cfg.Logger.Error("caller phone decryption failed after reveal authorization logged", "incident_id", id.String(), "staff_id", p.StaffID.String(), "err", err)

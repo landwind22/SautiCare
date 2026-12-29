@@ -79,6 +79,7 @@ type fakeStore struct {
 	ref           incident.Reference
 	control       opstore.ConsoleDispatchControl
 	phonedIn      map[uuid.UUID]uuid.UUID // incident → who entered it
+	forwardAcks   map[string]uuid.UUID    // health centre → who recorded its answer
 }
 
 func newFakeStore() *fakeStore {
@@ -150,7 +151,7 @@ func (f *fakeStore) ConsoleListLocationCallbacks(_ context.Context, _ int) ([]op
 func (f *fakeStore) ConsoleListRevealLog(_ context.Context, _ int) ([]opstore.ConsoleRevealEntry, error) {
 	return nil, nil
 }
-func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, reason string, _ uuid.UUID) (opstore.ConsoleRevealedPhone, error) {
+func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, number opstore.CallerNumber, reason string, _ uuid.UUID) (opstore.ConsoleRevealedPhone, error) {
 	if id != f.incID || reason == "" {
 		return opstore.ConsoleRevealedPhone{}, incident.ErrNotFound
 	}
@@ -158,10 +159,22 @@ func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, re
 	f.reveals++
 	f.mu.Unlock()
 	return opstore.ConsoleRevealedPhone{
-		SessionID:  uuid.NewV7(),
-		Sealed:     crypto.Sealed{Ciphertext: []byte("ct"), KeyID: "dev:1"},
+		Contact:    incident.SealedContact{Sealed: crypto.Sealed{Ciphertext: []byte("ct"), KeyID: "dev:1"}, AAD: crypto.AAD{Table: string(number)}},
 		RevealedAt: time.Now().UTC(),
 	}, nil
+}
+func (f *fakeStore) ConsoleFindIncident(_ context.Context, ref incident.Reference) (uuid.UUID, bool, error) {
+	return f.incID, ref == f.ref, nil
+}
+func (f *fakeStore) ConsoleAcknowledgeForward(_ context.Context, id uuid.UUID, facility string, staff uuid.UUID) (bool, error) {
+	if id != f.incID {
+		return false, incident.ErrNotFound
+	}
+	if _, ok := f.forwardAcks[facility]; ok {
+		return false, nil
+	}
+	f.forwardAcks = map[string]uuid.UUID{facility: staff}
+	return true, nil
 }
 func (f *fakeStore) ConsoleAcknowledgeEscalation(_ context.Context, _ uuid.UUID, _ int64, _ uuid.UUID) error {
 	return nil

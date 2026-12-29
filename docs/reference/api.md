@@ -22,7 +22,7 @@
 
 - Dedicated PostgreSQL role separation (`0046`): `op_session` owns all `op.console_sessions` and `op.console_pending_auth` writes/lookups/revocations; `op_console` has no direct `SELECT` on `op.sessions` and no session-issuance privilege.
 - Zero caller phone numbers are returned by any board, list, detail, or stream RPC.
-- `RevealCallerPhone` and `SuspendDispatch` enforce RFC 9470 step-up freshness (`SAUTI_STEP_UP_MAX_AGE`, returning `FailedPrecondition` + `WWW-Authenticate` when `auth_time` is stale). `RevealCallerPhone` requires an explicit `RevealReason` enum (`CALLBACK`, `SAFETY_ESCALATION`, `DSR_VERIFICATION`, `LEGAL_ORDER`), writes `op.reveal_log` and `op.outbox` before decryption, zeroes decrypted bytes via `defer clear(plain)`, sets `Cache-Control: no-store`, rate-limits to 10/min per staff member, and returns `ttl_seconds: 60`.
+- `RevealCallerPhone` and `SuspendDispatch` enforce RFC 9470 step-up freshness (`SAUTI_STEP_UP_MAX_AGE`, returning `FailedPrecondition` + `WWW-Authenticate` when `auth_time` is stale). `RevealCallerPhone` requires an explicit `RevealReason` enum (`CALLBACK`, `SAFETY_ESCALATION`, `DSR_VERIFICATION`, `LEGAL_ORDER`), takes a `CallerNumber` that says which number to show (the one that the caller rang from, unless it says `CALLBACK`), writes both to `op.reveal_log` and `op.outbox` before decryption, zeroes decrypted bytes via `defer clear(plain)`, sets `Cache-Control: no-store`, rate-limits to 10/min per staff member, and returns `ttl_seconds: 60`.
 - `SplitIncident` accepts an optimistic `expected_merge_seq` guard (`op.split_incident_checked`, returning `Aborted` on sequence drift) and responder gate/qualification/availability mutations route through audited console SQL wrappers.
 - `UpdateBreachStage` records Uganda DPPA 2019 §23 `pdpo_form7_ref` and `subject_notice_directive` (`pending_pdpo`, `directed_notify`, `directed_no_notify`), allowing direct closure from `notified_authority` when the PDPO directs no subject notification.
 - `WatchBoard` coalesces concurrent subscribers in `boardHub` (shared `REPEATABLE READ` snapshot including `DispatchSurge` and truncation counts, role-filtered `TaskCounts`, immediate wake on console mutations, `X-Accel-Buffering: no`, and passive `touch=false` session expiry checks).
@@ -46,6 +46,7 @@ This is every procedure of `sauti.v1.ConsoleService`. The server refuses a role 
 | `GetBoardSnapshot` | the board, once | yes | yes | yes | yes | yes |
 | `WatchBoard` | the board as a stream | yes | yes | yes | yes | yes |
 | `GetIncident` | one case, with its events, alerts, assignments and forwards | yes | yes | yes | yes | yes |
+| `FindIncident` | the ID of the case, open or closed, that has a reference. A mistyped reference fails its check digit and is `InvalidArgument` | yes | yes | yes | yes | yes |
 | `GetEMSLink` | what 912 has answered | yes | yes | yes | yes | yes |
 | `ListTasks` | the work lists that this role may see | yes | yes | yes | yes | yes |
 | `ListControlLog` | when dispatch was suspended and resumed, by whom, and when the stopping rule was breached | yes | yes | yes | yes | yes |
@@ -55,8 +56,9 @@ This is every procedure of `sauti.v1.ConsoleService`. The server refuses a role 
 | `ResumeDispatch` | start it again | yes | no | no | yes | no |
 | `SplitIncident` | take a wrongly merged call out of a case | yes | no | no | yes | no |
 | `AcknowledgeEscalation` | tell Sauti that a coordinator has the case. The rings stop until something new is escalated | yes | no | no | yes | no |
+| `AcknowledgeForward` | record that a health centre took the case by telephone, so Sauti rings no other centre | yes | no | no | yes | no |
 | `CloseIncident` | close a case, with a code as the reason | yes | no | no | yes | no |
-| `RevealCallerPhone` | open the caller's number, with a reason. Needs a recent sign-in | yes | yes | no | no | no |
+| `RevealCallerPhone` | open the number that the caller rang from, or the other one that they gave to be called back on, with a reason. Needs a recent sign-in | yes | yes | no | no | no |
 | `GetCaseForm` | the questions for a case that 912 phones in. Off by default | yes | no | no | yes | no |
 | `EnterCase` | enter such a case. Off by default | yes | no | no | yes | no |
 | `ListResponders` | the registry, without names and numbers | yes | yes | yes | yes | yes |
