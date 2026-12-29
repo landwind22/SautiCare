@@ -416,7 +416,9 @@ func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, r
 		fmt.Fprintf(&b, "\n1 %s\n2 %s", s.c.Copy.Text("accept", lang), s.c.Copy.Text("decline", lang))
 	case assigned: // where to go, again (an accept by voice, or an earlier session)
 		b.WriteString(s.fill(s.c.Copy.Text("assigned", lang), s.values(a.Facts, lang)))
-		fmt.Fprintf(&b, "\n1 %s", s.c.Copy.Text("field", lang))
+		if !a.AcceptedInSession { // there "1" is the acceptance, and never the field menu
+			fmt.Fprintf(&b, "\n1 %s", s.c.Copy.Text("field", lang))
+		}
 	default:
 		b.WriteString(s.c.Copy.Text("no_alert", lang))
 		if duty != "" {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -171,12 +172,21 @@ func TestAnIncidentOutsideTheWindowIsNotWithheld(t *testing.T) {
 	bad[k].Seq = right
 	m.order = listed // the same version again
 	withheld("it can be sent", 0)
-	refs := map[incident.Reference]int{}
-	for _, x := range read(t, j).Messages {
-		refs[x.Reference]++
+	// 912 has now what it would have had if nothing had been wrong.
+	q, whole, unbroken := rig(t)
+	whole.order, whole.events = m.order, m.events
+	if err := q.Sync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if len(refs) != 1 {
-		t.Errorf("912 hears of %d incidents, want 1", len(refs))
+	sent := func(j *emslink.Journal) (ids []string) {
+		for _, x := range read(t, j).Messages {
+			ids = append(ids, x.ID.String())
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got, want := sent(j), sent(unbroken); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("912 has the messages %v, want %v", got, want)
 	}
 }
 

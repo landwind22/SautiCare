@@ -13,11 +13,12 @@
 Each service runs two instances, so that one can fail. When one does, the other goes on alone and every other alert stays quiet. This runbook brings the lost instance back before the second one fails.
 
 ## Triggers and detection
-`SautiInstanceDown` names the service (`job`) and the instance. It fires after 10 minutes, so a restart or a release does not set it off. It has two causes:
+`SautiInstanceDown` names the service (`job`) and the instance. It fires after 10 minutes, so a restart or a release does not set it off. It has three causes:
 - **`up` is 0.** Prometheus has the instance as a target and gets no answer from its `/metrics`. The process is stopped or frozen, its host is gone, or the network between them is broken.
-- **The job has no target.** The alert then names a service and no instance. The scrape configuration does not have the job, or has it under another name.
+- **The job has one target and not two.** The alert then names a service and no instance. The other instance was taken out of the scrape configuration, or never added. `up{job="<service>"}` shows the one that is left.
+- **The job has no target.** This also names a service and no instance. The scrape configuration does not have the job, or has it under another name.
 
-The scrape configuration must use exactly these job names: `intake-gw`, `ivr-controller`, `dispatch-worker`, `outbox-relay` and `console-api`. `SautiConsoleAPIDown`, `SautiConsoleAPIRequestsFailing` and `SautiConsoleAPILatencyHigh` rely on the name `console-api` too. An instance that was taken out of the configuration is no target, so this alert does not miss it.
+The scrape configuration must use exactly these job names: `intake-gw`, `ivr-controller`, `dispatch-worker`, `outbox-relay` and `console-api`. `SautiConsoleAPIDown`, `SautiConsoleAPIRequestsFailing` and `SautiConsoleAPILatencyHigh` rely on the name `console-api` too.
 
 Each process listens for Prometheus on `SAUTI_ADMIN_ADDR`. The default is loopback, which only a Prometheus on the same host can reach. For any other, set a private address. Never set one that the internet can reach.
 

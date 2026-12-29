@@ -59,12 +59,14 @@ groups:
 
   # Each service runs two instances, and the rules above and below stay quiet
   # while one of them serves alone. The job names must be those of the scrape
-  # configuration: a job that is missing there counts as down.
+  # configuration: a job that is missing there counts as down, and so does one
+  # that has fewer than two targets.
   - name: sauti-instances
     rules:
       - alert: SautiInstanceDown
         expr: |
           max by (job, instance) (up{job=~"intake-gw|ivr-controller|dispatch-worker|outbox-relay|console-api"}) == 0
+          or count by (job) (up{job=~"intake-gw|ivr-controller|dispatch-worker|outbox-relay|console-api"}) < 2
           or absent(up{job="intake-gw"})
           or absent(up{job="ivr-controller"})
           or absent(up{job="dispatch-worker"})
@@ -74,7 +76,7 @@ groups:
         labels:
           severity: warn
         annotations:
-          summary: "{{ $labels.job }}{{ with $labels.instance }} ({{ . }}){{ end }} has not answered Prometheus for 10 minutes; a second failure of this service may stop it."
+          summary: "{{ $labels.job }}: {{ with $labels.instance }}{{ . }} has not answered Prometheus{{ else }}Prometheus has had fewer than two instances to ask{{ end }} for 10 minutes; a second failure of this service may stop it."
           runbook: docs/runbooks/instance-down.md
 
   - name: sauti-console-api
@@ -376,9 +378,10 @@ groups:
 
       # Each checkpoint compares the ledger with the witness, so without one the
       # rule above is blind. The window holds a checkpoint at the longest interval
-      # that the relay accepts, 1 hour. No leader is SautiOutboxLeaderMissing's.
+      # that the relay accepts, 1 hour. No leader is SautiOutboxLeaderMissing's,
+      # but a short gap between two leaders must not start the hour again.
       - alert: SautiAuditCheckpointsStopped
-        expr: sum(increase(sauti_audit_checkpoints_total[2h])) == 0 and sum(sauti_outbox_leader) >= 1
+        expr: sum(increase(sauti_audit_checkpoints_total[2h])) == 0 and max(max_over_time(sauti_outbox_leader[10m])) >= 1
         for: 1h
         labels:
           severity: page
@@ -391,7 +394,7 @@ groups:
         expr: |
           max(sauti_event_default_partition_rows) > 0
           or
-          (max(sauti_event_partitions_ahead) < 2 and sum(sauti_outbox_leader) >= 1)
+          (max(sauti_event_partitions_ahead) < 2 and max(max_over_time(sauti_outbox_leader[10m])) >= 1)
         for: 30m
         labels:
           severity: warn
