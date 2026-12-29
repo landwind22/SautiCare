@@ -95,6 +95,12 @@ def activity(created="2026-11-14T09:30:00Z", updated="2026-11-14T10:30:00Z", use
     return {"user": {"login": user}, "created_at": created, "updated_at": updated}
 
 
+def asked(at="2026-11-14T10:00:30Z", body="@coderabbitai review", role="OWNER", edited=None, user="dev"):
+    """A comment that asks CodeRabbit for a review (ADR-0074), 30 s after the head's push."""
+    return {"user": {"login": user}, "author_association": role, "created_at": at, "updated_at": edited or at,
+            "body": body}
+
+
 def actor(login, kind=None):
     return {"login": login, "__typename": kind or ("Bot" if login == CR else "User")} if login else None
 
@@ -163,7 +169,7 @@ def clean():
         "reviews": {"argv": ["api", "pulls/9999/reviews"], **ok([[review()]])},
         "inline": {"argv": ["api", "pulls/9999/comments"], **ok([[activity()]])},
         "issue-comments": {"argv": ["api", "issues/9999/comments"],
-                           **ok([[activity("2026-11-14T09:00:00Z", "2026-11-14T10:05:00Z")]])},
+                           **ok([[activity("2026-11-14T09:00:00Z", "2026-11-14T10:05:00Z"), asked()]])},
         "unresolve": {"argv": ["api", "graphql", "unresolveReviewThread("],
                       **resolved_answer("unresolveReviewThread", False)},
         "resolve": {"argv": ["api", "graphql", " resolveReviewThread("], **resolved_answer("resolveReviewThread")},
@@ -370,7 +376,7 @@ class MergeGateTest(unittest.TestCase):
         body = (f"{marker}\n<details><summary>Review details</summary>\n{prefix}Reviewing files that "
                 f"changed from the base of the PR and between {start or self.OLD} and {end}.{suffix}\n</details>")
         return {"argv": ["api", "issues/9999/comments"],
-                **ok([[{**activity("2026-11-14T09:00:00Z", "2026-11-14T10:05:00Z", user), "body": body}, *others]])}
+                **ok([[{**activity("2026-11-14T09:00:00Z", "2026-11-14T10:05:00Z", user), "body": body}, asked(), *others]])}
 
     def test_a_summary_range_ending_at_the_head_counts_as_its_review(self):
         g = self.gate({"reviews": {"argv": ["api", "pulls/9999/reviews"],
@@ -408,11 +414,14 @@ class MergeGateTest(unittest.TestCase):
 
     # Owner decision O-2 (2026-11-15): "when no coderabbitai reviews /limits
     # reached merge pr if mergeable". A head CodeRabbit has not reviewed
-    # merges only when GitHub reports the PR CLEAN or UNSTABLE and the head is at least
-    # QUIET old; the quiet window, the threads and the checks rule as before.
+    # merges only when GitHub reports the PR CLEAN or UNSTABLE and somebody asked for its
+    # review at least QUIET ago (ADR-0074); the quiet window, the threads and the checks
+    # rule as before.
+
+    ASKED = "2026-11-14 10:00 UTC"
 
     def o2_warning(self, reason):
-        return (f"WARNING: CodeRabbit has not reviewed the head aaaaaaa ({reason}); "
+        return (f"WARNING: CodeRabbit has not reviewed the head aaaaaaa ({reason}, asked at {self.ASKED}); "
                 "merging under owner decision O-2 because GitHub reports the PR mergeable")
 
     def assertMergedUnderO2(self, g, reason):
@@ -429,13 +438,15 @@ class MergeGateTest(unittest.TestCase):
         rules = {f"pr-{i}": {"argv": argv, "times": 1, **ok(pr(mergeStateStatus=s))} for i, s in enumerate(states[:-1])}
         return {**rules, "pr": {"argv": argv, **ok(pr(mergeStateStatus=states[-1]))}}
 
-    def head_committed(self, at):
-        return {"head-commit": {"argv": ["api", f"repos/o/r/commits/{HEAD}", "--jq"], "stdout": f"{at}\n"}}
+    def pushed(self, at, *comments):
+        """The head reached GitHub at `at`, and these are the PR's comments."""
+        return {"head-commit": {"argv": ["api", f"repos/o/r/commits/{HEAD}", "--jq"], "stdout": f"{at}\n"},
+                "issue-comments": {"argv": ["api", "issues/9999/comments"], **ok([list(comments)])}}
 
-    def test_a_head_without_a_coderabbit_review_merges_only_when_clean_and_old(self):
+    def test_a_head_without_a_coderabbit_review_merges_only_when_clean_and_asked_for(self):
         """O-2: a head CodeRabbit has not reviewed no longer refuses on that
         alone. It merges, with the warning, when GitHub reports the PR CLEAN
-        and the head is at least 30 minutes old; otherwise it refuses."""
+        and its review was asked for at least 30 minutes ago; otherwise it refuses."""
         older = "latest review is of ccccccc"
         cases = {
             "no CodeRabbit review": ([review(user="dev")], "never reviewed"),
@@ -448,19 +459,75 @@ class MergeGateTest(unittest.TestCase):
                 [review(commit="c" * 40), review(state="APPROVED", at="2026-11-14T10:10:00Z", body="")], older),
         }
         for name, (rs, reason) in cases.items():
-            with self.subTest(name, github="CLEAN", head="2 hours old"):
+            with self.subTest(name, github="CLEAN", asked="2 hours ago"):
                 self.assertMergedUnderO2(self.gate(self.reviews(*rs)), reason)
             with self.subTest(name, github="BLOCKED"):
                 g = self.gate({**self.reviews(*rs), **self.merge_states("BLOCKED")})
-                self.assertRefused(g, f"CodeRabbit has not reviewed the head aaaaaaa ({reason}), "
-                                      "and GitHub reports the PR BLOCKED, not CLEAN")
-            with self.subTest(name, head="29 minutes old"):
-                g = self.gate({**self.reviews(*rs), **self.head_committed("2026-11-14T11:31:00Z")})
+                self.assertRefused(g, f"CodeRabbit has not reviewed the head aaaaaaa ({reason}, asked at "
+                                      f"{self.ASKED}), and GitHub reports the PR BLOCKED, not CLEAN")
+            with self.subTest(name, asked="29 minutes ago"):
+                at = "2026-11-14T11:31:00Z"
+                g = self.gate({**self.reviews(*rs), **self.pushed(at, asked(at))})
                 self.assertRefused(g, "wait until CodeRabbit has had 30 minutes to review")
         with self.subTest("never reviewed, and no CodeRabbit activity at all"):
             g = self.gate({**self.reviews(), "inline": {"argv": ["api", "pulls/9999/comments"], **ok([[]])},
-                           "issue-comments": {"argv": ["api", "issues/9999/comments"], **ok([[]])}})
+                           "issue-comments": {"argv": ["api", "issues/9999/comments"], **ok([[asked()]])}})
             self.assertMergedUnderO2(g, "never reviewed")
+
+    def test_an_unreviewed_head_needs_a_request_for_its_review(self):
+        """ADR-0074: CodeRabbit starts no review by itself in this repository, so
+        silence proves nothing. A head it has not reviewed merges only when one of the
+        repository's people asked for the review after the push, in a comment that
+        CodeRabbit reads as a command, and 30 minutes have passed since."""
+        unreviewed, push = self.reviews(review(commit=self.OLD)), "2026-11-14T10:00:00Z"
+        no_request = {
+            "no comment at all": [],
+            "asked before the push": [asked("2026-11-14T09:59:59Z")],
+            "only the resolve command": [asked(body="@coderabbitai resolve")],
+            "a sentence about the command": [asked(body="Shall I post @coderabbitai review now?")],
+            "the command and more on its line": [asked(body="@coderabbitai review --preview-config")],
+            "the command below other text": [asked(body="Fixed in abc1234.\r\n\r\n@coderabbitai review")],
+            "the command above other text": [asked(body="@coderabbitai review\n\nThe last push fixes it.")],
+            "a quoted command": [asked(body="> @coderabbitai review")],
+            "a command in a code fence": [asked(body="```\n@coderabbitai review\n```")],
+            "a command in indented code": [asked(body="    @coderabbitai review")],
+            "a command in an HTML code block": [asked(body="<pre>\n@coderabbitai review\n</pre>")],
+            "a command in a hidden comment": [asked(body="<!--\n@coderabbitai review\n-->")],
+            "CodeRabbit's own help text": [asked(user=CR_REST, role="NONE")],
+            "a stranger": [asked(role="NONE")],
+            "somebody who once contributed": [asked(role="CONTRIBUTOR")],
+            "no word on who they are": [{k: v for k, v in asked().items() if k != "author_association"}],
+            "a comment edited into a request": [asked(edited="2026-11-14T10:20:00Z")],
+        }
+        for name, comments in no_request.items():
+            with self.subTest(name):
+                g = self.gate({**unreviewed, **self.pushed(push, *comments)}, *(() if comments else ("--dry-run",)))
+                self.assertRefused(g, "nobody has asked it to since the push; comment `@coderabbitai review`")
+                self.assertEqual(g.mutations("resolveReviewThread"), [], "refused before any write")
+        requests = {
+            "in the second of the push": [asked(push)],
+            "a full review": [asked(body="@coderabbitai full review")],
+            "with an empty line after it": [asked(body="@coderabbitai review \r\n\r\n")],
+            "by a collaborator": [asked(role="COLLABORATOR")],
+            "by a member of the organisation": [asked(role="MEMBER")],
+            "after one that does not count": [asked("2026-11-14T09:00:00Z"), asked()],
+        }
+        for name, comments in requests.items():
+            with self.subTest(name):
+                self.assertMergedUnderO2(self.gate({**unreviewed, **self.pushed(push, *comments)}),
+                                         "latest review is of ccccccc")
+        with self.subTest("asked again a minute ago: CodeRabbit may have just started"):
+            g = self.gate({**unreviewed, **self.pushed(push, asked(), asked("2026-11-14T11:59:00Z"))})
+            self.assertRefused(g, "asked 60 s ago; wait until CodeRabbit has had 30 minutes to review")
+        with self.subTest("asked again while the gate ran"):
+            first = self.pushed(push, asked())["issue-comments"]
+            then = self.pushed(push, asked(), asked("2026-11-14T11:59:59Z"))["issue-comments"]
+            reads = sum("issues/9999/comments" in a for a in sum(self.gate(unreviewed, "--dry-run").calls, []))
+            g = self.gate({**unreviewed, "issue-comments-first": {**first, "times": reads}, "issue-comments": then})
+            self.assertRefused(g, "asked 1 s ago; wait until CodeRabbit")
+        with self.subTest("a request without a readable time"):
+            g = self.gate({**unreviewed, **self.pushed(push, asked("yesterday"))})
+            self.assertRefused(g, "unreadable time")
 
     def test_an_unreviewed_head_merges_when_only_a_non_required_check_fails(self):
         """GitHub reports UNSTABLE when only a check outside the pipeline fails
@@ -524,16 +591,17 @@ class MergeGateTest(unittest.TestCase):
         newest GitHub Actions check suite on the PR's branch, which GitHub creates on the push."""
         g = self.gate(self.reviews(review(commit=self.OLD)))
         ages = [c for c in g.calls if any("/check-suites" in a for a in c)]
-        self.assertEqual(len(ages), 1, g.calls)
-        self.assertTrue(any('select(.app.id == 15368 and .head_branch == "feature")' in a
-                            and ".created_at] | max" in a for a in ages[0]), ages[0])
+        self.assertEqual(len(ages), 2, "read at first and just before the merge")
+        for age in ages:
+            self.assertTrue(any('select(.app.id == 15368 and .head_branch == "feature")' in a
+                                and ".created_at] | max" in a for a in age), age)
         self.assertEqual([c for c in g.calls if any("committer" in a for a in c)], [])
 
     def test_an_unreviewed_head_needs_its_age_read(self):
         """When GitHub received the head (its newest Actions check suite on the PR's branch) decides its age; unreadable refuses."""
         cases = {
-            "29 minutes old": ({"stdout": "2026-11-14T11:31:00Z\n"}, "pushed 1740 s ago"),
-            "dated in the future": ({"stdout": "2026-11-14T13:00:00Z\n"}, "wait until CodeRabbit"),
+            "pushed after the request": ({"stdout": "2026-11-14T10:00:31Z\n"}, "nobody has asked"),
+            "dated in the future": ({"stdout": "2026-11-14T13:00:00Z\n"}, "nobody has asked"),
             "no check suite yet": ({"stdout": "null\n"}, "unreadable time"),
             "an empty answer": ({"stdout": ""}, "unreadable time"),
             "an unreadable commit": ({"exit": 1, "stderr": "HTTP 422: No commit found for SHA"}, "No commit found"),
@@ -543,9 +611,10 @@ class MergeGateTest(unittest.TestCase):
                 g = self.gate({**self.reviews(review(commit=self.OLD)),
                                "head-commit": {"argv": ["api", f"repos/o/r/commits/{HEAD}", "--jq"], **answer}})
                 self.assertRefused(g, reason)
-        with self.subTest("exactly 30 minutes old"):
-            g = self.gate({**self.reviews(review(commit=self.OLD)), **self.head_committed("2026-11-14T11:30:00Z")})
-            self.assertMergedUnderO2(g, "latest review is of ccccccc")
+        for at, code in {"2026-11-14T11:30:00Z": 0, "2026-11-14T11:30:01Z": 2}.items():
+            with self.subTest("pushed and asked for at", at=at):
+                g = self.gate({**self.reviews(review(commit=self.OLD)), **self.pushed(at, asked(at))})
+                self.assertEqual(g.code, code, g.err + g.out)
 
     def test_an_unreviewed_head_still_needs_quiet_settled_threads_and_passed_checks(self):
         unreviewed = self.reviews(review(commit=self.OLD))
@@ -554,7 +623,8 @@ class MergeGateTest(unittest.TestCase):
         cases = {
             "an open CodeRabbit thread": (self.threads(SETTLED, open_), "discussion_r701"),
             "CodeRabbit active a minute ago": ({"issue-comments": {"argv": ["api", "issues/9999/comments"],
-                                                                   **ok([[activity(updated="2026-11-14T11:59:00Z")]])}},
+                                                                   **ok([[activity(updated="2026-11-14T11:59:00Z"),
+                                                                          asked()]])}},
                                                "quiet"),
             "a required check failed": ({"check-runs": {"argv": ["api", "check-runs"], **ok(check_runs(failed))}},
                                         "fuzz smoke: failure"),
@@ -565,10 +635,10 @@ class MergeGateTest(unittest.TestCase):
 
     def test_a_reviewed_head_ignores_O2(self):
         """When CodeRabbit has reviewed the head, nothing changes: GitHub's
-        merge state and the head's age are not read for the decision."""
+        merge state and the head's age are not read, and nobody need have asked."""
         for state in ("BEHIND", "UNKNOWN"):
             with self.subTest(state):
-                g = self.gate({**self.merge_states(state), **self.head_committed("2026-11-14T11:59:00Z")})
+                g = self.gate({**self.merge_states(state), **self.pushed("2026-11-14T11:59:00Z")})
                 self.assertEqual(g.code, 0, g.err + g.out)
                 [merge] = g.merges()
                 self.assertNotIn("O-2", g.out + merge[merge.index("--body") + 1])

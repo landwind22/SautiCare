@@ -13,10 +13,11 @@ evaluation audit V-02).
     printed as a WARNING and does not block (owner decision O-1);
   * CodeRabbit's latest review is of the head commit, and CodeRabbit has
     been quiet for QUIET. If CodeRabbit has not reviewed the head (its quota
-    is spent), owner decision O-2 lets the gate go on only when the head is
-    at least QUIET old and GitHub reports the PR CLEAN or UNSTABLE just before the merge
-    (BLOCKED only until the gate's own writes clear it); it prints a WARNING
-    and the merge commit records it;
+    is spent), owner decision O-2 lets the gate go on only when somebody asked
+    for the review after the push, at least QUIET ago (ADR-0074), and GitHub
+    reports the PR CLEAN or UNSTABLE just before the merge (BLOCKED only until
+    the gate's own writes clear it); it prints a WARNING and the merge commit
+    records it;
   * every review thread is settled by its last word: CodeRabbit's, and a
     concession; or it is deferred explicitly (--defer) to an open issue,
     on CodeRabbit's own last word that no further change is needed in this
@@ -58,6 +59,12 @@ REVIEWER = "coderabbitai"            # CodeRabbit's login in GraphQL, as a Bot
 REVIEWER_REST = "coderabbitai[bot]"  # and in REST
 ACTIONS_APP = 15368                  # GitHub Actions, the app main's ruleset names for every required check
 RESOLVE_COMMAND = "@coderabbitai resolve"
+REVIEW_COMMAND = "@coderabbitai review"
+# A request for a review: the comment holds nothing else, so no quote, code or
+# sentence that names the command can pass for one. Four spaces would make it code.
+REQUEST = re.compile(r" {0,3}@coderabbitai (full )?review\s*")
+# Whose request counts: anybody can comment in a public repository.
+OWN_PEOPLE = ("OWNER", "MEMBER", "COLLABORATOR")
 # CodeRabbit answers a reply up to 22 minutes later (PR #13: 1324 s), often
 # after first marking the finding addressed; its last word must be final.
 QUIET = timedelta(minutes=30)
@@ -366,10 +373,11 @@ def requests_changes(mine: list[dict]) -> bool:
 
 def check_review(repo: str, pr: int, head: str, quiet: bool = True, head_ref: str = "") -> tuple[bool, str | None]:
     """Whether CodeRabbit's latest review is of head, and (if quiet) that it
-    has been quiet for QUIET. A head it has not reviewed must be at least
-    QUIET old by when GitHub received it (O-2), so the gate never races a review
-    that has just started. Returns whether its latest decisive review
-    requests changes, and why the head is unreviewed (None if reviewed)."""
+    has been quiet for QUIET. The review of a head it has not reviewed must
+    have been asked for since GitHub received that head (ADR-0074), at least
+    QUIET ago, so the gate never races a review that has just started. Returns
+    whether its latest decisive review requests changes, and why the head is
+    unreviewed (None if reviewed)."""
     mine = coderabbit_reviews(repo, pr)
     # A thread reply or a command approval is a review with an empty body,
     # stamped with whatever the head was: it is not a review of the code.
@@ -390,13 +398,28 @@ def check_review(repo: str, pr: int, head: str, quiet: bool = True, head_ref: st
         pushed = when(gh("api", f"repos/{repo}/commits/{head}/check-suites?per_page=100", "--jq",
                          f"[.check_suites[] | select(.app.id == {ACTIONS_APP} and .head_branch == "
                          f"{json.dumps(head_ref)}) | .created_at] | max").strip())
-        if (age := now() - pushed) < QUIET:
-            raise Refused(f"CodeRabbit has not reviewed the head {head[:7]} ({unreviewed}), pushed "
+        asked = review_requested(repo, pr, pushed)
+        if asked is None:
+            raise Refused(f"CodeRabbit has not reviewed the head {head[:7]} ({unreviewed}), and nobody has asked it "
+                          f"to since the push; comment `{REVIEW_COMMAND}` and nothing else, then re-run after its review")
+        if (age := now() - asked) < QUIET:
+            raise Refused(f"CodeRabbit has not reviewed the head {head[:7]} ({unreviewed}), asked "
                           f"{int(age.total_seconds())} s ago; wait until CodeRabbit has had "
                           f"{int(QUIET.total_seconds() // 60)} minutes to review")
+        unreviewed += f", asked at {asked:%Y-%m-%d %H:%M} UTC"
     if quiet:
         check_quiet(repo, pr, mine)
     return requests_changes(mine), unreviewed
+
+
+def review_requested(repo: str, pr: int, pushed: datetime) -> datetime | None:
+    """When the repository's own people last asked CodeRabbit for a review,
+    since the push. An edited comment does not count: CodeRabbit may have read
+    it before it held the request."""
+    asked = [when(cm.get("created_at")) for cm in items(f"repos/{repo}/issues/{pr}/comments?per_page=100")
+             if cm.get("author_association") in OWN_PEOPLE and cm.get("updated_at") == cm.get("created_at")
+             and REQUEST.fullmatch(get(cm, "body", str, "a comment"))]
+    return max((t for t in asked if t >= pushed), default=None)
 
 
 def check_quiet(repo: str, pr: int, mine: list[dict]) -> None:
@@ -785,11 +808,11 @@ def main(argv: list[str]) -> int:
         if check_threads(repo, pr, False, deferrals)[1] != deferred:
             raise Refused("a deferred or accepted thread has a new last word since the gate first read it; "
                           "read it, then re-run")
-        mine = coderabbit_reviews(repo, pr)
-        if requests_changes(mine):
+        if requests_changes(coderabbit_reviews(repo, pr)):
             raise Refused("CodeRabbit requested changes during the run; re-run")
-        if not changes_requested:  # else the gate posted the resolve command, which CodeRabbit has just answered
-            check_quiet(repo, pr, mine)
+        # The quiet window again, and for an unreviewed head the request for its review: somebody may
+        # have asked once more. No quiet window after the resolve command, which CodeRabbit has just answered.
+        _, unreviewed = check_review(repo, pr, head, quiet=not changes_requested, head_ref=info["head_ref"])
         body = f"Merged by tools/mergegate (ADR-0042) at {head[:7]}."
         if unreviewed:
             check_mergeable(check_pr(repo, pr), unreviewed)
