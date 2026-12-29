@@ -38,6 +38,7 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
+| open | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
 | 2026-12-29 00:21 | [New PR 19](https://github.com/landwind22/SautiCare/pull/19) | The merge guide says that each CodeRabbit review must be asked for | none | none |
 | 2026-12-28 23:07 | [New PR 18](https://github.com/landwind22/SautiCare/pull/18) | Protocol Buffers 1.36.12 and MapLibre 6.23.1 | none | none |
 | 2026-12-28 21:58 | [New PR 15](https://github.com/landwind22/SautiCare/pull/15) | CI builds the console image, starts it, and compares the files it serves with the ones it has tested | none | none |

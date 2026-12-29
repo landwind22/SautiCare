@@ -486,9 +486,12 @@ class MergeGateTest(unittest.TestCase):
             "only the resolve command": [asked(body="@coderabbitai resolve")],
             "a sentence about the command": [asked(body="Shall I post @coderabbitai review now?")],
             "the command and more on its line": [asked(body="@coderabbitai review --preview-config")],
-            "a quoted command": [asked(body="> @coderabbitai review\n\nDone.")],
+            "the command below other text": [asked(body="Fixed in abc1234.\r\n\r\n@coderabbitai review")],
+            "the command above other text": [asked(body="@coderabbitai review\n\nThe last push fixes it.")],
+            "a quoted command": [asked(body="> @coderabbitai review")],
             "a command in a code fence": [asked(body="```\n@coderabbitai review\n```")],
-            "a command in indented code": [asked(body="Post this:\n\n    @coderabbitai review")],
+            "a command in indented code": [asked(body="    @coderabbitai review")],
+            "a command in an HTML code block": [asked(body="<pre>\n@coderabbitai review\n</pre>")],
             "a command in a hidden comment": [asked(body="<!--\n@coderabbitai review\n-->")],
             "CodeRabbit's own help text": [asked(user=CR_REST, role="NONE")],
             "a stranger": [asked(role="NONE")],
@@ -504,8 +507,9 @@ class MergeGateTest(unittest.TestCase):
         requests = {
             "in the second of the push": [asked(push)],
             "a full review": [asked(body="@coderabbitai full review")],
-            "with an answer to a finding above it": [asked(body="Fixed in abc1234.\r\n\r\n@coderabbitai review\r\n")],
+            "with an empty line after it": [asked(body="@coderabbitai review \r\n\r\n")],
             "by a collaborator": [asked(role="COLLABORATOR")],
+            "by a member of the organisation": [asked(role="MEMBER")],
             "after one that does not count": [asked("2026-11-14T09:00:00Z"), asked()],
         }
         for name, comments in requests.items():
@@ -515,6 +519,12 @@ class MergeGateTest(unittest.TestCase):
         with self.subTest("asked again a minute ago: CodeRabbit may have just started"):
             g = self.gate({**unreviewed, **self.pushed(push, asked(), asked("2026-11-14T11:59:00Z"))})
             self.assertRefused(g, "asked 60 s ago; wait until CodeRabbit has had 30 minutes to review")
+        with self.subTest("asked again while the gate ran"):
+            first = self.pushed(push, asked())["issue-comments"]
+            then = self.pushed(push, asked(), asked("2026-11-14T11:59:59Z"))["issue-comments"]
+            reads = sum("issues/9999/comments" in a for a in sum(self.gate(unreviewed, "--dry-run").calls, []))
+            g = self.gate({**unreviewed, "issue-comments-first": {**first, "times": reads}, "issue-comments": then})
+            self.assertRefused(g, "asked 1 s ago; wait until CodeRabbit")
         with self.subTest("a request without a readable time"):
             g = self.gate({**unreviewed, **self.pushed(push, asked("yesterday"))})
             self.assertRefused(g, "unreadable time")
@@ -581,9 +591,10 @@ class MergeGateTest(unittest.TestCase):
         newest GitHub Actions check suite on the PR's branch, which GitHub creates on the push."""
         g = self.gate(self.reviews(review(commit=self.OLD)))
         ages = [c for c in g.calls if any("/check-suites" in a for a in c)]
-        self.assertEqual(len(ages), 1, g.calls)
-        self.assertTrue(any('select(.app.id == 15368 and .head_branch == "feature")' in a
-                            and ".created_at] | max" in a for a in ages[0]), ages[0])
+        self.assertEqual(len(ages), 2, "read at first and just before the merge")
+        for age in ages:
+            self.assertTrue(any('select(.app.id == 15368 and .head_branch == "feature")' in a
+                                and ".created_at] | max" in a for a in age), age)
         self.assertEqual([c for c in g.calls if any("committer" in a for a in c)], [])
 
     def test_an_unreviewed_head_needs_its_age_read(self):

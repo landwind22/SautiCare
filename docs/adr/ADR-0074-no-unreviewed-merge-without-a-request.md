@@ -21,12 +21,12 @@ The owner was asked on 29 December 2026 whether the gate should refuse a change 
 
 If CodeRabbit has not reviewed the last commit, the gate now looks for a request. It refuses until one of the PR's comments meets all of these conditions:
 
-- **It holds the command alone on a line:** `@coderabbitai review` or `@coderabbitai full review`. A command in a quote, in code or inside a sentence does not count.
+- **It holds only the command:** `@coderabbitai review` or `@coderabbitai full review`. So a quote, a piece of code or a sentence that names the command does not count.
 - **One of the repository's own people wrote it:** GitHub calls the author an owner, a member or a collaborator. Anybody can comment in a public repository, and CodeRabbit's documentation does not say whose requests it follows.
 - **It came after the push.** The time of the push is GitHub's own, as in ADR-0042.
 - **Nobody has edited it.** CodeRabbit may have read it before the edit.
 
-CodeRabbit then has 30 minutes from the newest request. After that, O-2 applies as before. The message that the merge commit records also says when the review was asked for.
+CodeRabbit then has 30 minutes from the newest request. The gate reads the requests again just before it merges. After that, O-2 applies as before. The message that the merge commit records also says when the review was asked for.
 
 This replaces condition 2 of owner decision O-2 in ADR-0042, which counted the 30 minutes from the push. The rest of ADR-0042 stands. A commit that CodeRabbit has reviewed needs no request.
 

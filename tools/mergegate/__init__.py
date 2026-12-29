@@ -60,8 +60,9 @@ REVIEWER_REST = "coderabbitai[bot]"  # and in REST
 ACTIONS_APP = 15368                  # GitHub Actions, the app main's ruleset names for every required check
 RESOLVE_COMMAND = "@coderabbitai resolve"
 REVIEW_COMMAND = "@coderabbitai review"
-# A request for a review, alone on its line; four spaces before it make it code.
-REQUEST = re.compile(r"^ {0,3}@coderabbitai (full )?review[ \t]*$", re.M)
+# A request for a review: the comment holds nothing else, so no quote, code or
+# sentence that names the command can pass for one. Four spaces would make it code.
+REQUEST = re.compile(r" {0,3}@coderabbitai (full )?review\s*")
 # Whose request counts: anybody can comment in a public repository.
 OWN_PEOPLE = ("OWNER", "MEMBER", "COLLABORATOR")
 # CodeRabbit answers a reply up to 22 minutes later (PR #13: 1324 s), often
@@ -400,7 +401,7 @@ def check_review(repo: str, pr: int, head: str, quiet: bool = True, head_ref: st
         asked = review_requested(repo, pr, pushed)
         if asked is None:
             raise Refused(f"CodeRabbit has not reviewed the head {head[:7]} ({unreviewed}), and nobody has asked it "
-                          f"to since the push; comment `{REVIEW_COMMAND}` on the PR, then re-run after its review")
+                          f"to since the push; comment `{REVIEW_COMMAND}` and nothing else, then re-run after its review")
         if (age := now() - asked) < QUIET:
             raise Refused(f"CodeRabbit has not reviewed the head {head[:7]} ({unreviewed}), asked "
                           f"{int(age.total_seconds())} s ago; wait until CodeRabbit has had "
@@ -417,7 +418,7 @@ def review_requested(repo: str, pr: int, pushed: datetime) -> datetime | None:
     it before it held the request."""
     asked = [when(cm.get("created_at")) for cm in items(f"repos/{repo}/issues/{pr}/comments?per_page=100")
              if cm.get("author_association") in OWN_PEOPLE and cm.get("updated_at") == cm.get("created_at")
-             and REQUEST.search(visible(get(cm, "body", str, "a comment")))]
+             and REQUEST.fullmatch(get(cm, "body", str, "a comment"))]
     return max((t for t in asked if t >= pushed), default=None)
 
 
@@ -807,11 +808,11 @@ def main(argv: list[str]) -> int:
         if check_threads(repo, pr, False, deferrals)[1] != deferred:
             raise Refused("a deferred or accepted thread has a new last word since the gate first read it; "
                           "read it, then re-run")
-        mine = coderabbit_reviews(repo, pr)
-        if requests_changes(mine):
+        if requests_changes(coderabbit_reviews(repo, pr)):
             raise Refused("CodeRabbit requested changes during the run; re-run")
-        if not changes_requested:  # else the gate posted the resolve command, which CodeRabbit has just answered
-            check_quiet(repo, pr, mine)
+        # The quiet window again, and for an unreviewed head the request for its review: somebody may
+        # have asked once more. No quiet window after the resolve command, which CodeRabbit has just answered.
+        _, unreviewed = check_review(repo, pr, head, quiet=not changes_requested, head_ref=info["head_ref"])
         body = f"Merged by tools/mergegate (ADR-0042) at {head[:7]}."
         if unreviewed:
             check_mergeable(check_pr(repo, pr), unreviewed)
