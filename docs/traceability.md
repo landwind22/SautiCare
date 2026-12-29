@@ -1,6 +1,6 @@
 # Traceability matrix
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 (documents that follow the code) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 (ledger and line fixes) · **Checked by:** `python3 -m tools.freshness --check` (every test pointer must name a test function that exists)
 
 This matrix maps each policy requirement (MVP stack doc, 15 requirements), each of the 14 hard constraints (Build Prompt §3) and each of the 17 scenarios (Build Prompt §16) to the automated test or drill that proves it.
 
@@ -29,7 +29,7 @@ The 22 edge cases of the Scalable MVP Stack, with the resilience and security fa
 | R10 | No patient information on consumer messaging; voice escalation logged | ISP §5.6 | Partial | `internal/platform/egress/egress_test.go::TestEgressDeniesUnlistedHost`<br>`internal/config/sms_test.go::TestSMSTemplatesAreCompliant`<br>`internal/platform/channels/sms_test.go::TestAlertSMS` | M2 Part B: voice alert content; M5: logged voice escalation |
 | R11 | Retention schedule, holds, destruction log | RMRP §2–4 | Partial | `internal/platform/pg/schemas_integration_test.go::TestMediaRecordingsRequireDestroyByAndKey`<br>`internal/retention/schedule_test.go::TestHoldBlocksDestruction`<br>`cmd/retention-agent/main_test.go::TestRunRefusesProduction` | P0: OpenBao control-group crypto-shredding |
 | R12 | Breach timers 24 h / 48 h / 72 h / 7 days and register | ISP §7 | Partial | `internal/dsr/dsr_test.go::TestBreachTimersAndProgression`<br>`internal/platform/pg/opstore/console_integration_test.go::TestConsoleM5SecurityAndWorkflows` | DPPA s.23 immediate clock is `due_immediate`; PDPO registration remains out of scope |
-| R13 | Data-subject requests in 14 days; withdrawal removes analytic record | ISP §8 | Partial | `internal/dsr/dsr_test.go::TestDSRClockAndTransitions`<br>`internal/platform/pg/opstore/console_integration_test.go::TestConsoleM5SecurityAndWorkflows`<br>`internal/platform/pg/schemas_integration_test.go::TestSuppressionLedgerAppendOnly`<br>`internal/platform/pg/schemas_integration_test.go::TestSuppressionDeletesAndBlocksMEDSRecord` | M6: restore replay of withdrawal |
+| R13 | Data-subject requests in 14 days; withdrawal removes analytic record | ISP §8 | Partial | `internal/dsr/dsr_test.go::TestDSRClockAndTransitions`, `::TestAReferenceIsNotATelephoneNumber`<br>`internal/platform/pg/opstore/console_integration_test.go::TestConsoleM5SecurityAndWorkflows`<br>`internal/platform/pg/schemas_integration_test.go::TestSuppressionLedgerAppendOnly`<br>`internal/platform/pg/schemas_integration_test.go::TestSuppressionDeletesAndBlocksMEDSRecord` | M6: restore replay of withdrawal |
 | R14 | Triage logic versioned; logic version on every record; overrides logged | DPIA risk 8 | Partial | `internal/config/config_test.go::TestFingerprintStableAndSensitive`<br>`internal/incident/fold_test.go::TestApplyRejectsSeverityLowering`<br>`internal/incident/fold_test.go::TestApplyRequiresLogicVersionOnClassification`<br>`internal/platform/pg/opstore/opstore_integration_test.go::TestAppendRequiresLogicVersionOnClassification` (migration 0039)<br>`internal/platform/wiring/intake_test.go::TestBuildIntakeRefusesAnUnapprovedBundle` (approved digest, ADR-0043)<br>`internal/platform/wiring/intake_test.go::TestProductionRequiresAnApprovedDigest`<br>`internal/triage/triage_test.go::TestLoadRejectsBadSignature`<br>`internal/triage/triage_test.go::TestLogicVersionAndDevSigned`<br>`tests/e2e/m1_intake_test.go::TestScenario3PoisoningIsYellow` | M5: overrides logged |
 | R15 | Pseudonymised outputs with small-cell checks; minimal payment payloads | ISP §5.11 | Partial | `internal/platform/pg/schemas_integration_test.go::TestAnalyticRejectsUnconsentedRecord`<br>`internal/reporting/report_test.go::TestBuildReportKPIsDisclosureControlAndDHIS2`<br>`internal/payment/workflow_test.go::TestPayloadRejectsPhoneAndStaysMinimal` | M4: live payment payloads; M6: analytic enclave disclosure control |
 
@@ -98,6 +98,7 @@ The demo (`cmd/demo`, a Hugging Face Space) runs the real services on synthetic 
 | Audit store down for minutes | `internal/audit/relay_test.go::TestRelayCatchesUpAfterLedgerOutage` |
 | Missing monthly partition | `internal/platform/pg/opstore/opstore_integration_test.go::TestEventLandsInDefaultPartitionAndIsReported` |
 | A new partition gives up a lock that a long read of the event log keeps from it, after half a second, so a report behind it is written | `internal/platform/pg/opstore/audit_integration_test.go::TestAReportDoesNotWaitForAPartition` |
+| A month that cannot have its partition does not keep the later months from theirs, and is reported | `internal/platform/pg/opstore/opstore_integration_test.go::TestOneBlockedMonthDoesNotStopTheNextOnes`; `build/prometheus/sauti-rules.test.yml` |
 
 ## Review focus (M2 plan, Part A)
 
@@ -282,6 +283,7 @@ All are built and off. They close no requirement above, and nobody at the Minist
 | **B.** A failed read shows in `as_of`, an incident that cannot be sent in full shows in `withheld`, and neither hides another | `internal/platform/emsfeed/feed_test.go::TestAStoreThatFailsLeavesTheTimeOfTheLastRead`, `::TestOneIncidentThatCannotBeReadDoesNotStopTheOthers`; `internal/emslink/build_test.go::TestAStateThatCannotBeSentIsPassedOver` |
 | **B.** The responder's last word counts, and a repeated answer changes nothing | `internal/platform/wiring/ems_integration_test.go::TestTheLastWordAboutAnAmbulanceCounts`; `internal/respond/ussd_test.go::TestAResponderOnSceneAsksForAnAmbulance` |
 | **C.** A community user moves once, only with consent, and is not alerted before the checks | `internal/platform/pg/opstore/responder_integration_test.go::TestANumberMovesOnceHoweverManyTryAtOnce`; `cmd/sautictl/community_integration_test.go::TestCommunityUsersMoveOnceAndOnlyWithTheirConsent`; `internal/responder/community_test.go::TestEveryProblemOfTheListIsNamedWithoutAValue`, `::TestAWardIsReadyOnlyWithSomebodyWhoPassesTheGates` |
+| A retired entry comes back only with a number that nobody else has | `internal/platform/pg/opstore/responder_integration_test.go::TestARetiredEntryComesBackOnlyWithAFreeNumber` |
 
 ### What coordinators see of it (ADR-0064)
 
@@ -407,6 +409,7 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 |---|---|
 | Nobody changes or removes an event or an outbox row. The relay marks a row as delivered, once. No role that a program uses can take a trigger off | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRecordsCannotBeChanged`, `::TestNoRuntimeRoleHasAnOwnersPowers` |
 | A record that an owner deleted, changed or wrote past the write path is named, before the relay had it or after, as long as the record or its entry is left. If somebody deletes both before the relay had them, or changes both so that they agree, nothing names it. Nor does a change to `actor_kind`, `seq` or `idem_key` of an event show, which are in no hash (ADR-0071). By default the check leaves out the records of the last 5 minutes. The record alone is enough to find it | `internal/platform/pg/opstore/audit_integration_test.go::TestAuditGapsFindsARewrittenRecord`, `::TestAnEntryFitsTheRecordThatItNames`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverage`; `internal/audit/reconcile_test.go::TestCoverageNamesEveryGap` |
+| Checkpoints that stop are noticed. An old leader's gauges do not keep an alert up, and a checkpoint that an operator signs at the same moment is not taken for a truncation | `build/prometheus/sauti-rules.test.yml`; `cmd/outbox-relay/main_test.go::TestAnOldLeaderTakesItsGaugesDown`; `internal/audit/witness_test.go::TestACheckpointAtTheSameMomentIsNotATruncation` |
 | A store that cannot be read is no proof | `internal/audit/reconcile_test.go::TestCoverageFailsWhenAStoreCannotBeRead`; `cmd/sautictl/verify_coverage_integration_test.go::TestVerifyCoverageNeedsBothStores` |
 | The runbook's script moves stray events and keeps the protection | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookMovesStrayEvents` |
 | A poison row of the outbox can be corrected by the runbook's script, only from the record that a person has found to be the row's, and only if both have the transaction number that this person compared, and the row has that record's salted hash. The outbox is protected again. A database without the row passes the script | `internal/platform/pg/opstore/audit_integration_test.go::TestTheRunbookCorrectsAPoisonRow` |
@@ -419,13 +422,14 @@ All parts are built and off. Nobody at the Ministry or 912 has agreed to them, a
 | Capability / invariant | Proof |
 |---|---|
 | Each change of a responder's row or duty time and of the list of loaded gazetteers, each start and end of a bridge call, and each ring and acknowledgement of a coordinator's line that changes its row has an entry in the ledger, whoever made it. The log shows no name and no number. No program can read it, and it holds back no record that is deleted before it | `internal/platform/pg/opstore/audit_integration_test.go::TestControlChangesAreLogged` |
+| Only a staff event names a member of staff | `internal/platform/pg/opstore/opstore_integration_test.go::TestOnlyAStaffEventNamesAMemberOfStaff` |
 | A new table needs a decision on how its changes reach the ledger | `internal/platform/pg/opstore/audit_integration_test.go::TestEveryTableReachesTheLedgerOrSaysWhyNot` |
 
 ## The documents follow the code
 
 | Capability / invariant | Proof |
 |---|---|
-| The [stores page](reference/stores.md#privilege-matrix) names exactly the tables and functions that each operational role can use, and lists every operational table | `internal/platform/pg/schemas_integration_test.go::TestThePrivilegePageIsTrue` |
+| The [stores page](reference/stores.md#privilege-matrix) names exactly the tables and functions that each role of the operational and the audit store can use, and lists every operational table | `internal/platform/pg/schemas_integration_test.go::TestThePrivilegePageIsTrue` |
 | The [console API page](reference/api.md#procedures-and-who-may-call-them) gives each procedure the roles that the server gives it | `internal/platform/consoleapi/consoleapi_test.go::TestTheReferenceSaysWhoMayCallWhat` |
 | The [event catalogue](reference/events.md) has every entry type of the audit ledger | `internal/audit/reconcile_test.go::TestTheCatalogueHasEveryTypeOfTheLedger` |
 | The index links every page, and the references have every program, configuration file and environment variable. Every decision from ADR-0060 on and every migration from 0049 on is in [design changes](reference/design-changes.md) | `governance/tests/test_documents_follow_the_code.py::test_the_index_links_every_page`, `::test_the_layout_has_every_program`, `::test_the_reference_has_every_configuration_file`, `::test_the_reference_has_every_environment_variable`, `::test_the_record_has_every_decision_and_migration` |
