@@ -1,6 +1,6 @@
 # Design changes since 24 December 2026
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and nothing else)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-29 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and nothing else)
 
 This page says which decision, pull request and migration belong to each change of the design, from PR 34 on. The [decision records](../adr/README.md) say why. [Traceability](../traceability.md) names the test that proves each rule. PR 31 and PR 32 have a [record of their own](post-merge-pr31-pr32.md).
 
@@ -27,6 +27,7 @@ Use this table when an older document, plan or review disagrees with the code.
 | The event log and the outbox | A mistake at a terminal could change them unseen | They refuse the change, and `sautictl verify-coverage` compares them with the ledger | [ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md) |
 | A responder's row or duty time, a gazetteer, a bridge call, a coordinator's ring | A change outside the console had no entry in the ledger | The table writes the entry itself. A bridge call has one for its start and one for its end, but none for the answer | [ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md) |
 | Sauti's own calls on a full trunk | They could take every line | Alert calls and 912 desk calls wait once `SAUTI_OUTBOUND_LINES` calls are open. Without that setting there is no limit | [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
+| A change that CodeRabbit has not reviewed | It could merge 30 minutes after the push | It can merge 30 minutes after somebody asked for the review, and not at all if nobody asked | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) |
 | 912, the ambulance service | No link | A draft contract, a sandbox and three ways to work together. All are off, and 912 has not agreed to them | [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) to [ADR-0066](../adr/ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
 
 Two things have not changed. Triage is a signed table of rules, and no model takes part in it ([ADR-0019](../adr/ADR-0019-signed-triage-decision-table.md)). Callers are never charged ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md)).
@@ -37,6 +38,7 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
+| 2026-12-29 00:21 | [New PR 19](https://github.com/landwind22/SautiCare/pull/19) | The merge guide says that each CodeRabbit review must be asked for | none | none |
 | 2026-12-28 23:07 | [New PR 18](https://github.com/landwind22/SautiCare/pull/18) | Protocol Buffers 1.36.12 and MapLibre 6.23.1 | none | none |
 | 2026-12-28 21:58 | [New PR 15](https://github.com/landwind22/SautiCare/pull/15) | CI builds the console image, starts it, and compares the files it serves with the ones it has tested | none | none |
 | 2026-12-28 21:40 | [New PR 14](https://github.com/landwind22/SautiCare/pull/14) | Six dependency updates. Node 26 builds and tests the console | none | none |
@@ -87,7 +89,7 @@ The project now lives at [landwind22/SautiCare](https://github.com/landwind22/Sa
 - **`main` has the same protection rules.** They were copied on the day of the move.
 - **The first merge did not use the [merge gate](../how-to/merge-a-pull-request.md), by the owner's decision for that one time.** It was [pull request 1 of the new repository](https://github.com/landwind22/SautiCare/pull/1), which has the same commit as [PR 67](https://github.com/mpairwe7/SautiCare/pull/67). The push that put the project on `main` replaced a starter commit. The amendment gate then had no common commit to compare with, so CI on `main` could not pass, and the merge gate refused. All 11 checks had passed on the pull request, and CI passed on the merge commit (`8761122`).
 - **`mpairwe7` is still the code owner of every path.** That account can write to the new repository, so GitHub asks it to look at each change. Its review is not enforced, by the owner's decision O-1 in the [evaluation audit](../explanation/evaluation-audit-2026-11.md), so a merge does not wait for it.
-- **CodeRabbit has not reviewed new PR 1, 8, 14, 15 or 18.** It was not installed in the new repository when they merged. It is now, but somebody must [ask for each review](../how-to/merge-a-pull-request.md#before-you-start). The merge gate allows a merge without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)). New PR 1 has the commit that it approved as PR 67.
+- **CodeRabbit has not reviewed new PR 1, 8, 14, 15 or 18.** It was not installed in the new repository when they merged. It is now, but somebody must [ask for each review](../how-to/merge-a-pull-request.md#before-you-start). When these five merged, the merge gate allowed a merge without its review after 30 minutes ([ADR-0042](../adr/ADR-0042-fail-closed-merge-gate.md)). It now refuses if nobody has asked ([ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md)). New PR 1 has the commit that it approved as PR 67.
 
 ## Built and switched off
 

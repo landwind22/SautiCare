@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; superseded in part by ADR-0074 (2026-12-29)
 date: 2026-11-15
 decision-makers: Sauti engineering (repository owner)
 consulted: the November 2026 evaluation audit (V-02, V-03, owner decisions O-1 and O-2); ADR-0014; ADR-0041
