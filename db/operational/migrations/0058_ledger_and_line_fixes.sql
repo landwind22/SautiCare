@@ -142,7 +142,7 @@ BEGIN
     ) THEN
         PERFORM op.reject('invalid DSR request type');
     END IF;
-    IF regexp_replace(p_subject_ref, '[ ._-]', '', 'g') ~ '[0-9]{9}'
+    IF regexp_replace(p_subject_ref, '[^0-9a-zA-Z]', '', 'g') ~ '[0-9]{9}'
        AND p_subject_ref !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
        AND p_subject_ref !~ '^[0-9a-fA-F]{32,64}$' THEN
         PERFORM op.reject('subject_ref holds 9 or more digits in a row, like a telephone number');

@@ -42,7 +42,7 @@ func TestDSRClockAndTransitions(t *testing.T) {
 // repeat it, because errors are logged.
 func TestAReferenceIsNotATelephoneNumber(t *testing.T) {
 	for _, ref := range []string{"0772123456", "772123456", "+256772123456", "256-772-123-456", "0772.123.456", "0772 123 456", "S_0772_123_456",
-		"0772123456ab4c3d8e9f0123456789a", "0772-123456"} {
+		"0772123456ab4c3d8e9f0123456789a", "0772-123456", "0772:123:456", "0772:.-_123/456"} {
 		if err := ValidateCreate(TypeAccess, ref); err == nil || !strings.Contains(err.Error(), "telephone number") || strings.Contains(err.Error(), "772") {
 			t.Errorf("%q: %v, want a refusal that names the rule and not the number", ref, err)
 		}
@@ -52,6 +52,15 @@ func TestAReferenceIsNotATelephoneNumber(t *testing.T) {
 		"07721234-5678-4abc-9def-0123456789AB"} {
 		if err := ValidateCreate(TypeAccess, ref); err != nil {
 			t.Errorf("%q: %v", ref, err)
+		}
+	}
+}
+
+// A refused reference may be a name, and the refusal is logged and shown.
+func TestARefusedReferenceIsNotRepeated(t *testing.T) {
+	for _, ref := range []string{"Nakato Sarah", "", "-x", strings.Repeat("a", 65)} {
+		if err := ValidateCreate(TypeAccess, ref); err == nil || (ref != "" && strings.Contains(err.Error(), ref)) {
+			t.Errorf("%q: %v, want a refusal without the value", ref, err)
 		}
 	}
 }
