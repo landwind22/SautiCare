@@ -44,7 +44,8 @@ Callers and responders dial the same code ([ADR-0067](../adr/ADR-0067-one-code-a
 
 ## Behaviour
 
-- **Idempotency.** The reply to each callback is stored in `op.ussd_steps` under a keyed HMAC of `(provider, sessionId, text)` (never a plain hash: the text can hold a callback number; ADR-0021), and the first stored reply wins. A retried or concurrent duplicate callback gets the stored screen; event appends are idempotent on their keys.
+- **Idempotency.** The reply to each callback is stored in `op.ussd_steps` under a keyed HMAC of `(provider, sessionId, text)` (never a plain hash: the text can hold a callback number; ADR-0021), and the first stored reply wins. A retried or concurrent duplicate callback gets the stored screen; event appends are idempotent on their keys. The responder menu stores no screens: it answers a repeated callback from what was recorded before the session's own answer ([ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md)).
+- **One number for each dial.** Both rely on a new `sessionId` for each dial, and on the same one in every callback of that dial. No real line has confirmed this yet. Test it before go-live.
 - **Budget.** Each callback has 800 ms end to end (spec §7.5, p99 under 1 s). No external call happens on this path.
 - **Fail safe.** Any internal error returns `END` with the internal-error copy, which gives the free voice line, and is logged with the session correlation value only.
 - **Logs.** The raw `sessionId` is never logged (it is caller-controlled text). Log lines carry `session`: a keyed HMAC-SHA-256 of it under a random key drawn when the handler starts, hex-truncated to 16 characters. It correlates the lines of one session within one process lifetime only. An invalid `networkCode` (not 5–6 digits) is dropped: passed to intake and logged as empty.
