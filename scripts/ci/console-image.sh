@@ -28,6 +28,9 @@ ctr=$("$engine" create -p 127.0.0.1::8081 \
   -e SAUTI_OP_DSN="$nowhere" -e SAUTI_OP_SESSION_DSN="$nowhere" "$image")
 # The key file is for its owner only, and the image runs as user 65532.
 tar -C "$work" --owner=65532 --group=65532 -cf - devkeys | "$engine" cp - "$ctr:/tmp"
+# What the server reads only while ems_phoned_cases is on.
+"$engine" cp "$ctr:/app/triage-rules" "$work/"
+diff -r triage-rules "$work/triage-rules" || { echo "console-image: the image does not hold the signed rules of triage-rules/" >&2; exit 1; }
 "$engine" start "$ctr" >/dev/null
 
 url=http://$("$engine" port "$ctr" 8081/tcp | head -n 1)
