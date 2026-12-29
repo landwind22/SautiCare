@@ -180,21 +180,15 @@ func run(log *slog.Logger) error {
 	errc := make(chan error, 2)
 	go func() { errc <- public.ListenAndServe() }()
 	go func() { errc <- adminSrv.ListenAndServe() }()
-	// One abandonment sweeper across all intake-gw instances (leadership by
-	// advisory lock); it never blocks the request path.
-	sweeper := intake.NewSweeper(store, built.Incidents, svc, cfg.Intake.AbandonAfter.Duration)
 	// The dispatch watchdog (review I8) runs here, apart from dispatch-worker:
 	// an incident dispatch has not touched two minutes after T2 is escalated.
-	watchdog := intake.NewWatchdog(store, built.Incidents, intake.DispatchWatchdogAfter)
+	// One abandonment sweeper across all intake-gw instances (leadership by
+	// advisory lock); it never blocks the request path.
+	watchdog, sweeper := backstops(reg, log, intake.NewWatchdog(store, built.Incidents, intake.DispatchWatchdogAfter),
+		intake.NewSweeper(store, built.Incidents, svc, cfg.Intake.AbandonAfter.Duration))
 	// Tier 3 (ADR-0029 rule 8): the dead-man gauges, exported from here
 	// because intake-gw survives an ivr-controller outage.
-	lt := term{store: store, gauges: newEscalationGauges(reg), every: sweepEvery,
-		watchdog: func(ctx context.Context) error {
-			return watchdog.Run(ctx, sweepEvery, func(err error) { log.Error("dispatch watchdog failed", "err", err) })
-		},
-		sweeper: func(ctx context.Context) error {
-			return sweeper.Run(ctx, sweepEvery, func(err error) { log.Error("abandonment sweep failed", "err", err) })
-		},
+	lt := term{store: store, gauges: newEscalationGauges(reg), every: sweepEvery, watchdog: watchdog, sweeper: sweeper,
 		onErr: func(err error) { log.Error("escalation gauges not updated", "err", err) },
 		reports: reportGauge{store: store, log: log,
 			most:   reg.Gauge("sauti_reports_from_one_number", "The most emergencies one phone number has opened in the last hour (0 on a standby, and while it cannot be read)."),
@@ -221,9 +215,41 @@ type term struct {
 	store             escalationAges
 	gauges            escalationGauges
 	every             time.Duration
-	watchdog, sweeper func(context.Context) error
+	watchdog, sweeper backstop
 	onErr             func(error) // a failed gauge read
 	reports           reportGauge
+}
+
+// check is repeated until ctx ends (intake.Watchdog, intake.Sweeper).
+type check interface {
+	Run(ctx context.Context, every time.Duration, onErr func(error)) error
+}
+
+// backstop is a check that finds the incidents which nothing else looks after.
+// Its failed runs are counted: they lose nobody's request, so without an alert
+// nobody would hear of them.
+type backstop struct {
+	check    check
+	failures *metrics.Counter
+	log      *slog.Logger
+	failed   string // what the log says of a failed run
+}
+
+func backstops(reg *metrics.Registry, log *slog.Logger, watchdog, sweeper check) (w, s backstop) {
+	return backstop{check: watchdog, log: log, failed: "dispatch watchdog failed",
+			failures: reg.Counter("sauti_dispatch_watchdog_failures_total", "Runs of the dispatch watchdog that failed, as a whole or for an incident.")},
+		backstop{check: sweeper, log: log, failed: "abandonment sweep failed",
+			failures: reg.Counter("sauti_abandonment_sweep_failures_total", "Runs of the abandonment sweeper that failed, as a whole or for an incident.")}
+}
+
+func (b backstop) run(ctx context.Context, every time.Duration) error {
+	return b.check.Run(ctx, every, func(err error) {
+		if ctx.Err() != nil {
+			return // cut off by the end of the term: the next leader goes on
+		}
+		b.failures.Add(1)
+		b.log.Error(b.failed, "err", err)
+	})
 }
 
 // reportCounter counts reports per number (the operational store, op_intake).
@@ -269,10 +295,10 @@ func (g reportGauge) run(ctx context.Context, every time.Duration) {
 // leaderTerm starts the watchdog and the gauge loop for the term and returns
 // the sweeper's result; RunAsLeader ends the term's context when it returns.
 func leaderTerm(ctx context.Context, t term) error {
-	go func() { _ = t.watchdog(ctx) }()
+	go func() { _ = t.watchdog.run(ctx, t.every) }()
 	go runEscalationGauges(ctx, t.store, t.gauges, t.every, t.onErr)
 	go t.reports.run(ctx, t.every)
-	return t.sweeper(ctx)
+	return t.sweeper.run(ctx, t.every)
 }
 
 // runEscalationGauges reads the dead-man signal at once and then every
