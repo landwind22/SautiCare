@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -494,5 +495,30 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 	ro := storeAs(t, c, "op_readonly")
 	if _, err := ro.ConsoleListRevealLog(ctx, 1); err == nil {
 		t.Fatal("op_readonly must not have SELECT access to op.reveal_log")
+	}
+}
+
+// A reference to a person is not their telephone number, however it is written.
+// The database refuses it too: sautictl or a later program may not ask the Go rule.
+func TestADataSubjectReferenceIsNotATelephoneNumber(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx := pgtest.Context(t)
+	console := pgtest.Connect(t, c.DSN(pg.StoreOperational, "op_console"))
+	create := func(ref string) error {
+		_, err := console.Exec(ctx, "SELECT op.create_dsr_request('access', NULL, $1, $2)", ref, uuid.NewV7().String())
+		return err
+	}
+	for _, ref := range []string{"0772123456", "772123456", "+256772123456", "256-772-123-456", "0772.123.456", "0772 123 456", "S_0772_123_456",
+		"0772123456ab4c3d8e9f0123456789a", "0772-123456"} {
+		if err := create(ref); pgCode(err) != "SA422" || !strings.Contains(err.Error(), "telephone number") || strings.Contains(err.Error(), "772") {
+			t.Errorf("%q: %v, want a refusal that names the rule and not the number", ref, err)
+		}
+	}
+	for _, ref := range []string{"SUBJ-2026-001", "study-abc123", "S-12345678",
+		"0772123456ab4c3d8e9f0123456789ab", "0772123456ab4c3d8e9f0123456789ab0772123456ab4c3d8e9f0123456789ab", // hashes
+		"07721234-5678-4abc-9def-0123456789AB"} {
+		if err := create(ref); err != nil {
+			t.Errorf("%q: %v", ref, err)
+		}
 	}
 }

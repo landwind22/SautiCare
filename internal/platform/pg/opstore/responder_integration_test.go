@@ -5,10 +5,12 @@ package opstore_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
@@ -365,4 +367,74 @@ func TestANumberMovesOnceHoweverManyTryAtOnce(t *testing.T) {
 			t.Error("a person who was moved may be alerted before anybody checked the training")
 		}
 	}
+}
+
+// A number belongs to one entry that is not retired. A retired entry comes back
+// only when no other entry has its number, also when that other entry is being
+// registered at the same moment. Otherwise the menu knows neither of them.
+func TestARetiredEntryComesBackOnlyWithAFreeNumber(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx, staff := pgtest.Context(t), uuid.NewV7()
+	service := responder.NewService(r.console, r.ids)
+	phone, err := pii.ParsePhone("0772000778")
+	if err != nil {
+		t.Fatal(err)
+	}
+	macs, err := r.ids.PhoneLookupMACs(ctx, phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(id uuid.UUID, status string) error {
+		return r.console.ConsoleSetResponderGates(ctx, id, responder.Gates{Status: status}, staff)
+	}
+	must := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	known := func(want uuid.UUID) {
+		t.Helper()
+		if id, ok, err := r.intake.ResponderByPhone(ctx, macs); err != nil || !ok || id != want {
+			t.Fatalf("the menu knows %v (%v, %v), want %v", id, ok, err, want)
+		}
+	}
+	old, err := service.Register(ctx, responder.RegisterCmd{Role: responder.RoleVHT, Name: pii.NewPersonName("Synthetic"), Phone: phone, Ward: "w01", Stage: "w01_stage"})
+	must("register", err)
+	must("retire", set(old.ID, "retired"))
+	must("bring back, with the number free", set(old.ID, responder.StatusActive))
+	must("retire", set(old.ID, "retired"))
+
+	// Somebody registers the number and has not finished when the old entry is set.
+	owner := r.c.Owner(t, pg.StoreOperational)
+	tx, err := owner.Begin(ctx)
+	must("begin", err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	id := uuid.NewV7()
+	var registered bool
+	must("register the number again", tx.QueryRow(ctx, `SELECT op.register_responder_once($1, 'vht', '\x00', 'k', '\x00', 'k', $2, $3, 'w01', 'w01_stage', ARRAY[$2]::bytea[])`,
+		id, macs[0].Sum, macs[0].KeyID).Scan(&registered))
+	for i, status := range []string{responder.StatusActive, "suspended"} {
+		done := make(chan error, 1)
+		go func() { done <- set(old.ID, status) }()
+		if i == 0 {
+			watch := r.c.Owner(t, pg.StoreOperational)
+			for waits := false; !waits; {
+				must("look", watch.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'op.responders'::regclass AND NOT granted)").Scan(&waits))
+				if len(done) > 0 {
+					t.Fatalf("the old entry was set while the number was being registered: %v", <-done)
+				}
+			}
+			must("commit", tx.Commit(ctx))
+		}
+		if err := <-done; !errors.Is(err, incident.ErrIllegalTransition) || !strings.Contains(err.Error(), "number") {
+			t.Fatalf("a retired entry set to %s beside another with its number: %v, want a refusal", status, err)
+		}
+	}
+	known(id)
+	must("the gates of the entry in use", set(id, responder.StatusActive))
+	must("the gates of a retired entry that stays retired", set(old.ID, "retired"))
+	must("retire the new one", set(id, "retired"))
+	must("bring back the old one", set(old.ID, responder.StatusActive))
+	known(old.ID)
 }

@@ -244,14 +244,20 @@ func (q *Queries) DefaultPartitionRows(ctx context.Context) (int64, error) {
 }
 
 const ensureEventPartitions = `-- name: EnsureEventPartitions :one
-SELECT op.ensure_event_partitions($1::int)::int AS created
+SELECT p.created::int AS created, p.failed::text[] AS failed
+FROM op.ensure_event_partitions($1::int) AS p(created, failed)
 `
 
-func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) (int32, error) {
+type EnsureEventPartitionsRow struct {
+	Created int32
+	Failed  []string
+}
+
+func (q *Queries) EnsureEventPartitions(ctx context.Context, monthsAhead int32) (EnsureEventPartitionsRow, error) {
 	row := q.db.QueryRow(ctx, ensureEventPartitions, monthsAhead)
-	var created int32
-	err := row.Scan(&created)
-	return created, err
+	var i EnsureEventPartitionsRow
+	err := row.Scan(&i.Created, &i.Failed)
+	return i, err
 }
 
 const escalationAcknowledged = `-- name: EscalationAcknowledged :many
@@ -284,6 +290,17 @@ func (q *Queries) EscalationAcknowledged(ctx context.Context, arg EscalationAckn
 		return nil, err
 	}
 	return items, nil
+}
+
+const eventPartitionsAhead = `-- name: EventPartitionsAhead :one
+SELECT op.event_partitions_ahead()::int AS months
+`
+
+func (q *Queries) EventPartitionsAhead(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, eventPartitionsAhead)
+	var months int32
+	err := row.Scan(&months)
+	return months, err
 }
 
 const getIncident = `-- name: GetIncident :one

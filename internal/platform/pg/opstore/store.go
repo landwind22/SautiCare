@@ -106,6 +106,9 @@ func mapErr(err error) error {
 	case pe.Code == "23514" && pe.ConstraintName == "incident_events_flag_is_string":
 		// 0027: a flag event whose flag is not a JSON string.
 		return fmt.Errorf("%w: flag event needs a string flag", incident.ErrIllegalTransition)
+	case pe.Code == "23514" && pe.ConstraintName == "incident_events_staff_only":
+		// 0058: an event of the system, a caller or a responder that names a member of staff.
+		return fmt.Errorf("%w: only a staff event names a member of staff", incident.ErrIllegalTransition)
 	case pe.Code == "23505" && pe.ConstraintName == "incidents_reference_key":
 		return incident.ErrReferenceTaken
 	}
@@ -310,6 +313,13 @@ func (s *Store) DefaultPartitionRows(ctx context.Context) (int64, error) {
 	return s.q.DefaultPartitionRows(ctx)
 }
 
+// EventPartitionsAhead reports how many of the coming months have their event
+// partition, up to the first that has none.
+func (s *Store) EventPartitionsAhead(ctx context.Context) (int, error) {
+	n, err := s.q.EventPartitionsAhead(ctx)
+	return int(n), err
+}
+
 // partitionTimeout bounds one partition-maintenance call, pool wait included.
 const partitionTimeout = 30 * time.Second
 
@@ -322,15 +332,20 @@ var opTimeout = 10 * time.Second
 // returns how many it created. Events of a month without a partition land in
 // the default partition, which then blocks creating that month's partition,
 // so the relay runs this well ahead of time (runbook:
-// docs/runbooks/event-partition-maintenance.md).
+// docs/runbooks/event-partition-maintenance.md). A month that fails does not
+// keep the later ones from their partitions: the error names it, beside the
+// number of those created.
 func (s *Store) EnsureEventPartitions(ctx context.Context, monthsAhead int) (int, error) {
 	// Partition maintenance has its own, longer bound (partitionTimeout).
 	q := opdb.New(s.pool.WithTimeout(partitionTimeout))
-	n, err := q.EnsureEventPartitions(ctx, int32(max(0, min(monthsAhead, 120)))) //nolint:gosec // clamped
+	r, err := q.EnsureEventPartitions(ctx, int32(max(0, min(monthsAhead, 120)))) //nolint:gosec // clamped
 	if err != nil {
 		return 0, fmt.Errorf("opstore: ensure event partitions: %w", err)
 	}
-	return int(n), nil
+	if len(r.Failed) > 0 {
+		return int(r.Created), fmt.Errorf("opstore: no event partition for %s", strings.Join(r.Failed, "; "))
+	}
+	return int(r.Created), nil
 }
 
 // MaintainEventPartitions keeps monthsAhead monthly event partitions ahead
@@ -351,7 +366,7 @@ func (s *Store) MaintainEventPartitions(ctx context.Context, monthsAhead int, ev
 		case err == nil:
 			log.Info("event partitions ensured", "months_ahead", monthsAhead, "created", n)
 		case ctx.Err() == nil:
-			log.Warn("event partition maintenance failed; retrying at the next interval", "err", err)
+			log.Warn("event partition maintenance failed; retrying at the next interval", "created", n, "err", err)
 		}
 		select {
 		case <-ctx.Done():
