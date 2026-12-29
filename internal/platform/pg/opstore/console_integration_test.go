@@ -509,7 +509,7 @@ func TestADataSubjectReferenceIsNotATelephoneNumber(t *testing.T) {
 		return err
 	}
 	for _, ref := range []string{"0772123456", "772123456", "+256772123456", "256-772-123-456", "0772.123.456", "0772 123 456", "S_0772_123_456",
-		"0772123456ab4c3d8e9f0123456789a", "0772-123456"} {
+		"0772123456ab4c3d8e9f0123456789a", "0772-123456", "0772:123:456", "0772:.-_123/456"} {
 		if err := create(ref); pgCode(err) != "SA422" || !strings.Contains(err.Error(), "telephone number") || strings.Contains(err.Error(), "772") {
 			t.Errorf("%q: %v, want a refusal that names the rule and not the number", ref, err)
 		}
