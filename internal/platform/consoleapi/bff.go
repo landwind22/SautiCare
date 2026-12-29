@@ -108,8 +108,18 @@ type ServerConfig struct {
 	Cases CaseDesk
 }
 
+// Handler serves the console. Register Close with the server's RegisterOnShutdown:
+// an open board would otherwise hold up an orderly stop until its time limit.
+type Handler struct {
+	http.Handler
+	svc *Service
+}
+
+// Close ends every open board. The browsers connect again.
+func (h *Handler) Close() { h.svc.Close() }
+
 // NewHandler constructs the full Console API + BFF + optional static SPA handler.
-func NewHandler(cfg ServerConfig) (http.Handler, error) {
+func NewHandler(cfg ServerConfig) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("consoleapi: store is required")
 	}
@@ -190,7 +200,7 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 	rootMux.Handle("/", b.browserCSRFMiddleware(browserMux))
 
 	csp := buildCSP(cfg.TileOrigin)
-	return securityHeaders(b.rateAndBodyMiddleware(rootMux), csp, cfg.SecureCookies), nil
+	return &Handler{Handler: securityHeaders(b.rateAndBodyMiddleware(rootMux), csp, cfg.SecureCookies), svc: svc}, nil
 }
 
 type bff struct {

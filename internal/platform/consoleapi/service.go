@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"uuid"
@@ -41,6 +42,7 @@ const (
 	defaultStreamKA        = 15 * time.Second
 	defaultSessionCheckInt = 5 * time.Second
 	defaultMaxStreams      = 64
+	maxStreamsPerSession   = 8
 	defaultListLimit       = 200
 	defaultHistoryLimit    = 50
 	capabilityForwarding   = false
@@ -93,12 +95,14 @@ type PhoneOpener interface {
 
 // Service implements sautiv1connect.ConsoleServiceHandler.
 type Service struct {
-	cfg           ServerConfig
-	seq           atomic.Int64
-	activeStreams atomic.Int64
-	hub           *boardHub
-	metrics       *consoleMetrics
-	emsDown       atomic.Bool // so that a lost link is logged once
+	cfg       ServerConfig
+	seq       atomic.Int64
+	streams   streamSlots
+	hub       *boardHub
+	metrics   *consoleMetrics
+	emsDown   atomic.Bool // so that a lost link is logged once
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewService constructs a Service with safe streaming defaults and a shared BoardHub.
@@ -115,16 +119,16 @@ func NewService(cfg ServerConfig) *Service {
 	if cfg.MaxConcurrentStreams <= 0 {
 		cfg.MaxConcurrentStreams = defaultMaxStreams
 	}
-	s := &Service{cfg: cfg}
+	s := &Service{cfg: cfg, closed: make(chan struct{}), streams: streamSlots{bySession: map[string]int{}}}
 	s.hub = newBoardHub(s)
 	return s
 }
 
-// Close releases background BoardHub goroutines during graceful shutdown.
+// Close ends every open board and the work behind them. An orderly stop waits
+// for each open call, and a board never ends by itself.
 func (s *Service) Close() {
-	if s.hub != nil {
-		s.hub.close()
-	}
+	s.closeOnce.Do(func() { close(s.closed) })
+	s.hub.close()
 }
 
 func mapConnectErr(err error) error {
