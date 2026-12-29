@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { DSRRecord } from "../../gen/sauti/v1/console_pb";
 import { canManageDSR } from "../../lib/auth";
 import { consoleClient } from "../../lib/client";
+import { serverNow } from "../../lib/clock";
 import { codeProblem } from "../../lib/codes";
 import { formatCountdown, formatEATDate } from "../../lib/format";
 import { type KnownIncident, resolveIncidentId } from "../../lib/ids";
@@ -41,7 +42,7 @@ type ItemProps = Pick<TaskPanelProps, "role" | "outcome" | "onChanged"> & { reco
 function RequestItem({ record, role, outcome, onChanged }: ItemProps) {
   const [resolution, setResolution] = useState("");
   const resolutionField = useFieldError();
-  const due = formatCountdown(record.dueAt, useNow(30_000));
+  const due = formatCountdown(record.dueAt, useNow(30_000, serverNow));
   const closed = record.status === "completed" || record.status === "rejected";
   const next = NEXT_STATUS[record.status];
 

@@ -1,4 +1,16 @@
 import { Code, ConnectError } from "@connectrpc/connect";
+import { onlineManager } from "@tanstack/react-query";
+
+/** The console refused the action before anything left this device. */
+class NotSentError extends Error {}
+
+/**
+ * Called before every action. A press while offline must not wait: it would go out later,
+ * when the coordinator has long since moved on.
+ */
+export function refuseOffline(): void {
+  if (!onlineManager.isOnline()) throw new NotSentError();
+}
 
 export interface ActionError {
   message: string;
@@ -29,11 +41,20 @@ export function describeActionError(
   unconfirmed = UNCONFIRMED,
 ): ActionError {
   const failed = `${action} failed.`;
+  if (err instanceof NotSentError) {
+    return {
+      message: `${action} was not sent, because this device is offline. Try again when the connection is back.`,
+      stepUp: false,
+    };
+  }
   if (!(err instanceof ConnectError)) {
     const detail = err instanceof Error ? sentence(err.message) : "";
     return { message: detail ? `${failed} ${detail}` : failed, stepUp: false };
   }
-  const detail = sentence(err.rawMessage);
+  // The words of the client library and of the server's, unless the server gave a cause.
+  const late =
+    err.code === Code.DeadlineExceeded && /timed out|deadline exceeded/i.test(err.rawMessage);
+  const detail = late ? "The server did not answer in time." : sentence(err.rawMessage);
   switch (err.code) {
     case Code.FailedPrecondition:
       // The same code reports an illegal state change, where signing in again

@@ -1,6 +1,6 @@
 # Console wording for sign-off
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
 
 This page lists the words that a coordinator reads before an action that cannot be undone, when the console, its connection or a session has a problem, and about [912](#912). Engineers wrote them. The people who run dispatch have not approved them.
 
@@ -152,11 +152,33 @@ A screen reader announces it once, without the age:
 
 > This part of the page could not be shown ({fault}). This message does not show whether dispatch is working.
 
-**The server did not say whether an action took effect.**
+**The server did not say whether an action took effect.** The console reads the record again by itself. The second line shows when no answer came in 20 seconds.
 
 > {action} was not confirmed.
 
+> The server did not answer in time.
+
 > It may or may not have been recorded. Refresh and check the record before you try again.
+
+**An action needs a fresh sign-in.** The console leaves for the sign-in page and comes back. The first line shows when an incident is open, and the second when none is.
+
+> You come back to this incident. The console does not keep what you entered.
+
+> You come back to this section. The console does not keep what you entered.
+
+**An action was pressed while the device is offline.** The console does not keep it to send later.
+
+> {action} was not sent, because this device is offline. Try again when the connection is back.
+
+**A press on "Refresh" could not read the board.** It follows "Board refresh failed."
+
+> The board shows the last data received.
+
+## Incidents without an exact place
+
+"Tasks & Tool 4" lists the incidents that Sauti placed only by their ward. Dispatch has started on every one of them ([source](../../internal/intake/service.go)).
+
+> Sauti knows only the ward of these incidents. Dispatch does not wait for the exact place: it searches the whole ward. Call the caller back to ask for a landmark.
 
 ## 912
 

@@ -13,6 +13,7 @@ import {
   GetGazetteerResponseSchema,
   IncidentDetailSchema,
   IncidentSummarySchema,
+  ListRespondersResponseSchema,
   ListTasksResponseSchema,
   LocationCallbackTaskSchema,
   RevealReason,
@@ -27,6 +28,7 @@ import { BoardView } from "./BoardView";
 import { FacilityMap } from "./FacilityMap";
 import { IncidentDrawer } from "./IncidentDrawer";
 import { ObservabilityView } from "./ObservabilityView";
+import { RespondersView } from "./RespondersView";
 import { RevealDialog } from "./RevealDialog";
 import { TasksView } from "./TasksView";
 
@@ -36,6 +38,9 @@ const mocks = vi.hoisted(() => ({
   getGazetteer: vi.fn(),
   getEMSLink: vi.fn(),
   listTasks: vi.fn(),
+  listResponders: vi.fn(),
+  getResponderHistory: vi.fn(),
+  setResponderAvailability: vi.fn(),
   updateBreachStage: vi.fn(),
   listControlLog: vi.fn(),
   listRevealLog: vi.fn(),
@@ -55,6 +60,9 @@ vi.mock("../lib/client", () => ({
     getGazetteer: mocks.getGazetteer,
     getEMSLink: mocks.getEMSLink,
     listTasks: mocks.listTasks,
+    listResponders: mocks.listResponders,
+    getResponderHistory: mocks.getResponderHistory,
+    setResponderAvailability: mocks.setResponderAvailability,
     updateBreachStage: mocks.updateBreachStage,
     listControlLog: mocks.listControlLog,
     listRevealLog: mocks.listRevealLog,
@@ -336,6 +344,8 @@ describe("Console component safety & workflow guarantees", () => {
     });
     let client: QueryClient;
     const role: ConsoleRole = "coordinator";
+    /** The incidents that the board lists as not acknowledged. Undefined: no board to ask. */
+    let waiting: { incidentId: string }[] | undefined;
     const show = async (...board: ReturnType<typeof summary>[]) => {
       await act(async () =>
         root.render(
@@ -344,6 +354,7 @@ describe("Console component safety & workflow guarantees", () => {
               incidentId="i"
               role={role}
               incidents={board}
+              escalations={waiting}
               onClose={() => {}}
               onMutated={() => {}}
             />
@@ -355,6 +366,7 @@ describe("Console component safety & workflow guarantees", () => {
     const heading = () => container.querySelector("dialog p")?.textContent;
 
     beforeEach(() => {
+      waiting = undefined;
       vi.useFakeTimers();
       client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     });
@@ -409,6 +421,66 @@ describe("Console component safety & workflow guarantees", () => {
       expect(mocks.acknowledgeEscalation).toHaveBeenCalledWith({ incidentId: "i", seq: 7n });
     });
 
+    describe("acknowledging", () => {
+      const offered = () => button(container, "Acknowledge through")?.textContent;
+      const settle = () => act(async () => vi.advanceTimersByTimeAsync(700));
+
+      it("is not offered again once it is done, until another escalation arrives", async () => {
+        mocks.acknowledgeEscalation.mockResolvedValue({});
+        mocks.getIncident.mockResolvedValue(detail(5n, undefined, [4n]));
+        waiting = [{ incidentId: "i" }];
+        await show(summary(5n));
+        await settle();
+        const pressed = button(container, "Acknowledge through #4");
+        pressed?.focus();
+        await press(pressed);
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        // The board still lists it, because its next reading has not arrived.
+        expect(offered()).toBeUndefined();
+        expect(container.querySelector("[role=status]")?.textContent).toContain(
+          "Escalation acknowledged.",
+        );
+        // The pressed button is gone, and focus stays with the work.
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Incident actions");
+
+        mocks.getIncident.mockResolvedValue(detail(7n, undefined, [4n, 7n]));
+        await show(summary(7n));
+        expect(offered()).toBe("Acknowledge through #7");
+      });
+
+      it("is not offered when somebody else has done it", async () => {
+        mocks.getIncident.mockResolvedValue(detail(5n, undefined, [4n]));
+        waiting = [{ incidentId: "i" }];
+        await show(summary(5n));
+        button(container, "Acknowledge through #4")?.focus();
+        waiting = [{ incidentId: "another" }];
+        await show(summary(5n));
+        expect(offered()).toBeUndefined();
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Incident actions");
+      });
+
+      it("is offered while the board does not know of the escalation yet", async () => {
+        mocks.getIncident.mockResolvedValue(detail(5n, undefined, [5n]));
+        waiting = [];
+        await show(summary(4n));
+        expect(offered()).toBe("Acknowledge through #5");
+        // A long queue is cut short, so an open incident can be missing from it.
+        await show();
+        expect(offered()).toBe("Acknowledge through #5");
+      });
+
+      it("is offered again when it was not confirmed", async () => {
+        mocks.acknowledgeEscalation.mockRejectedValue(new ConnectError("down", Code.Unavailable));
+        mocks.getIncident.mockResolvedValue(detail(5n, undefined, [4n]));
+        await show(summary(5n));
+        await settle();
+        await press(button(container, "Acknowledge through #4"));
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(container.textContent).toContain("Acknowledge escalation was not confirmed.");
+        expect(offered()).toBe("Acknowledge through #4");
+      });
+    });
+
     it("tells the server which reloads nobody asked for", async () => {
       mocks.getIncident.mockResolvedValueOnce(detail(1n)).mockResolvedValue(detail(2n));
       await show(summary(1n));
@@ -441,6 +513,68 @@ describe("Console component safety & workflow guarantees", () => {
     expect(container.textContent).not.toContain("No active incidents are waiting");
     expect(container.textContent).toContain("SD-3");
     expect(mocks.listTasks).toHaveBeenLastCalledWith({}, UNATTENDED);
+  });
+
+  describe("the responder registry", () => {
+    const [a, b] = ["responder-aaaa1111", "responder-bbbb2222"] as const;
+    const list = (onShift: string[]) =>
+      create(ListRespondersResponseSchema, {
+        responders: [a, b].map((id) => ({ id, role: "vht", onShiftNow: onShift.includes(id) })),
+      });
+    const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const row = (id: string) =>
+      Array.from(container.querySelectorAll("tr")).find((tr) =>
+        tr.textContent?.includes(id.slice(-8)),
+      ) ?? container;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      mocks.listResponders.mockResolvedValue(list([a, b]));
+      mocks.getResponderHistory.mockResolvedValue({ items: [] });
+      const role: ConsoleRole = "coordinator";
+      await act(async () => root.render(withQuery(<RespondersView role={role} />)));
+      await pass(1_000);
+    });
+
+    it("follows shifts that change elsewhere, and says that nobody asked for the reload", async () => {
+      await press(row(a).querySelector("button"));
+      await pass(10);
+      expect(row(b).textContent).toContain("Set off-shift");
+      mocks.listResponders.mockResolvedValue(list([a]));
+      await pass(30_000);
+      expect(row(b).textContent).toContain("Set on-shift");
+      expect(mocks.listResponders).toHaveBeenLastCalledWith({}, UNATTENDED);
+      expect(mocks.getResponderHistory).toHaveBeenLastCalledWith(
+        { responderId: a, limit: 25 },
+        UNATTENDED,
+      );
+    });
+
+    it("does not turn a press for off shift into one for on shift", async () => {
+      mocks.setResponderAvailability.mockResolvedValue({});
+      mocks.listResponders.mockResolvedValue(list([a]));
+      await pass(29_000);
+      await press(button(row(b), "Set on-shift"));
+      expect(mocks.setResponderAvailability).not.toHaveBeenCalled();
+      await pass(700);
+      await press(button(row(b), "Set on-shift"));
+      expect(mocks.setResponderAvailability).toHaveBeenCalledWith({
+        responderId: b,
+        available: true,
+      });
+    });
+
+    it("a shift change that gets no answer holds up no other", async () => {
+      mocks.setResponderAvailability.mockReturnValue(new Promise(() => {}));
+      await press(button(row(a), "Set off-shift"));
+      await press(button(row(b), "Set off-shift"));
+      await pass(10);
+      expect(mocks.setResponderAvailability).toHaveBeenCalledTimes(2);
+      expect([a, b].map((id) => button(row(id), "Set off-shift")?.ariaDisabled)).toEqual([
+        "true",
+        "true",
+      ]);
+    });
   });
 
   it("a half-filled task form survives reloads that keep failing", async () => {
@@ -700,6 +834,9 @@ describe("Console component safety & workflow guarantees", () => {
     await flush();
 
     expect(container.textContent).toContain("Location callbacks needed");
+    // Dispatch never waits for the place, so nobody may read here that it does.
+    expect(container.textContent).toContain("Dispatch does not wait for the exact place");
+    expect(container.textContent).not.toContain("before dispatch");
     expect(container.textContent).toContain("SD-9001");
     expect(container.textContent).toContain("Form 7: PDPO-F7-2026-01");
 
@@ -865,7 +1002,7 @@ describe("Console component safety & workflow guarantees", () => {
             role={coordRole}
             includeTerminal={false}
             onToggleTerminal={() => {}}
-            onRefresh={async () => {}}
+            onRefresh={async () => true}
           />,
         ),
       );
@@ -897,7 +1034,7 @@ describe("Console component safety & workflow guarantees", () => {
           role={role}
           includeTerminal={false}
           onToggleTerminal={() => {}}
-          onRefresh={async () => {}}
+          onRefresh={async () => true}
         />,
       );
     const settle = () => act(async () => vi.advanceTimersByTimeAsync(700));

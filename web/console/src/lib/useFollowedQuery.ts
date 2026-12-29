@@ -1,6 +1,6 @@
 import type { CallOptions } from "@connectrpc/connect";
 import { type QueryKey, useQuery } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { UNATTENDED } from "./activity";
 
 /** A query that can also be reloaded by the console itself, through `follow`. */
@@ -23,4 +23,21 @@ export function useFollowedQuery<T>(
     }
   }, [refetch]);
   return { query, follow };
+}
+
+/** One thing done and another added can leave the live board as it was. */
+const RECHECK_MS = 30_000;
+
+/** Reloads a list when what the live board says about it changes, and at intervals. */
+export function useListFollows(follow: () => Promise<void>, live = ""): void {
+  const seen = useRef(live);
+  useEffect(() => {
+    if (seen.current === live) return;
+    seen.current = live;
+    void follow();
+  }, [live, follow]);
+  useEffect(() => {
+    const timer = setInterval(() => void follow(), RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [follow]);
 }

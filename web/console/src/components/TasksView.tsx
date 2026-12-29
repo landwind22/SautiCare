@@ -1,12 +1,12 @@
 import { CircleAlert } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { IncidentSummary, TaskCounts } from "../gen/sauti/v1/console_pb";
+import { useCallback, useMemo, useState } from "react";
+import type { EscalationItem, IncidentSummary, TaskCounts } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canViewBreaches, canViewDSRs, canViewFollowUps } from "../lib/auth";
 import { consoleClient } from "../lib/client";
 import { formatEATDate } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
-import { useFollowedQuery } from "../lib/useFollowedQuery";
+import { useFollowedQuery, useListFollows } from "../lib/useFollowedQuery";
 import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Empty, OFFLINE } from "../ui/QueryState";
@@ -20,18 +20,25 @@ interface TasksViewProps {
   role: ConsoleRole | undefined;
   /** The loaded queue, so forms accept a reference instead of an internal ID. */
   incidents?: readonly IncidentSummary[];
+  escalations?: readonly EscalationItem[] | undefined;
   /** The live counts. The lists reload when these change. */
   counts?: TaskCounts | undefined;
   onMutated: () => void;
+  /** Open from the start, when a sign-in came back to it. */
+  initialIncidentId?: string | null;
 }
 
 const NO_INCIDENTS: readonly IncidentSummary[] = [];
-/** One task done and another added leaves the live counts as they were. */
-const RECHECK_MS = 30_000;
 
-export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }: TasksViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const outcome = useOutcome();
+export function TasksView({
+  role,
+  incidents = NO_INCIDENTS,
+  escalations,
+  counts,
+  onMutated,
+  initialIncidentId = null,
+}: TasksViewProps) {
+  const [selectedId, setSelectedId] = useState(initialIncidentId);
   const { query, follow } = useFollowedQuery(["tasks", role], async (options) =>
     consoleClient.listTasks({}, options),
   );
@@ -47,22 +54,14 @@ export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }:
         counts.expiringCertifications,
       ].join()
     : "";
-  const seenCounts = useRef(liveCounts);
-  useEffect(() => {
-    if (seenCounts.current === liveCounts) return;
-    seenCounts.current = liveCounts;
-    void follow();
-  }, [liveCounts, follow]);
-  useEffect(() => {
-    const timer = setInterval(() => void follow(), RECHECK_MS);
-    return () => clearInterval(timer);
-  }, [follow]);
+  useListFollows(follow, liveCounts);
 
   const { data, refetch } = query;
   const onChanged = useCallback(() => {
     onMutated();
     void refetch();
   }, [onMutated, refetch]);
+  const outcome = useOutcome(onChanged);
 
   const known = useMemo(
     () => [
@@ -127,6 +126,7 @@ export function TasksView({ role, incidents = NO_INCIDENTS, counts, onMutated }:
           incidentId={selectedId}
           role={role}
           incidents={incidents}
+          escalations={escalations}
           onClose={() => setSelectedId(null)}
           onMutated={onChanged}
         />

@@ -137,10 +137,14 @@ function CaseDialog({
     onError: (err) => {
       const failure = describeActionError(err, "Entering the case", ENTERED_ONCE);
       setError(failure);
-      if (failure.unconfirmed) setUnsure(true);
-      // Refused as they stand, so they must be corrected. If Sauti has the case after all,
-      // it refuses different answers under the same request ID.
-      else if (err instanceof ConnectError && err.code === Code.InvalidArgument) setUnsure(false);
+      if (failure.unconfirmed) {
+        setUnsure(true);
+        onEntered();
+      } else if (err instanceof ConnectError && err.code === Code.InvalidArgument) {
+        // Refused as they stand, so they must be corrected. If Sauti has the case after all,
+        // it refuses different answers under the same request ID.
+        setUnsure(false);
+      }
     },
   });
   const result = enter.data;

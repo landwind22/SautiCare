@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "./activity";
 import { consoleClient } from "./client";
+import { elapsedSince, type Moment, moment, noteServerTime } from "./clock";
+import { tsToDate } from "./format";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
 
@@ -13,12 +15,14 @@ export const STREAM_LABELS: Record<StreamStatus, string> = {
   error: "Fallback poll",
 };
 
-function snapshotFreshnessMs(snap: BoardSnapshot): number {
-  const ts = snap.generatedAt;
-  if (!ts) return Date.now();
-  const ms = Number(ts.seconds) * 1000 + Math.floor(ts.nanos / 1_000_000);
-  return Number.isFinite(ms) && ms > 0 ? Math.min(Date.now(), ms) : Date.now();
-}
+/** The server sends the board at least every 15 s, changed or not. */
+const LATE_AFTER_MS = 20_000;
+/** Two in a row are missing. A connection can die without a word from the network. */
+const DEAD_AFTER_MS = 40_000;
+const WATCH_EVERY_MS = 5_000;
+
+const isSignedOut = (err: unknown) =>
+  err instanceof ConnectError && err.code === Code.Unauthenticated;
 
 export function useBoardStream(
   enabled: boolean,
@@ -28,14 +32,16 @@ export function useBoardStream(
   snapshot: BoardSnapshot | null;
   status: StreamStatus;
   error: string | null;
-  lastReceivedMs: number | null;
-  refreshNow: () => Promise<void>;
+  /** When this device last got a board, from the stream or by asking. */
+  receivedAt: Moment | null;
+  /** Resolves to false when the board could not be read. */
+  refreshNow: () => Promise<boolean>;
   reconnectNow: () => void;
 } {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
-  const [lastReceivedMs, setLastReceivedMs] = useState<number | null>(null);
+  const [receivedAt, setReceivedAt] = useState<Moment | null>(null);
   const refreshSeqRef = useRef(0);
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
@@ -45,151 +51,156 @@ export function useBoardStream(
     reconnectRef.current?.();
   }, []);
 
+  const show = useCallback((board: BoardSnapshot) => {
+    const made = tsToDate(board.generatedAt);
+    if (made) noteServerTime(made.getTime());
+    setSnapshot(board);
+    setReceivedAt(moment());
+  }, []);
+
   const refreshNow = useCallback(async () => {
     const seq = refreshSeqRef.current + 1;
     refreshSeqRef.current = seq;
     try {
       const res = await consoleClient.getBoardSnapshot({ includeTerminal });
-      if (refreshSeqRef.current !== seq) return;
+      // Something newer is on the screen already.
+      if (refreshSeqRef.current !== seq) return true;
       if (res.snapshot) {
-        setSnapshot(res.snapshot);
-        setLastReceivedMs(snapshotFreshnessMs(res.snapshot));
+        show(res.snapshot);
         setError(null);
       }
+      return res.snapshot !== undefined;
     } catch (err) {
-      if (refreshSeqRef.current !== seq) return;
-      if (err instanceof ConnectError && err.code === Code.Unauthenticated) {
-        authExpiredRef.current?.();
-        return;
+      if (refreshSeqRef.current === seq) {
+        if (isSignedOut(err)) authExpiredRef.current?.();
+        else setError(err instanceof Error ? err.message : "Board refresh failed");
       }
-      setError(err instanceof Error ? err.message : "Board refresh failed");
+      return false;
     }
-  }, [includeTerminal]);
+  }, [includeTerminal, show]);
 
   useEffect(() => {
     refreshSeqRef.current += 1;
     if (!enabled) return;
-    let active = true;
+    /** The one stream that may run. Null between two tries, and once this effect is over. */
+    let current: AbortController | null = null;
+    let live = false;
+    let heardAt = moment();
     let attempt = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let controller = new AbortController();
-    let inFlight = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
-    const connect = async () => {
-      if (!active || inFlight) return;
-      inFlight = true;
-      const myController = new AbortController();
-      controller = myController;
-      setStatus(attempt === 0 ? "connecting" : "reconnecting");
+    /** The same during a try and between tries, or the alert would come and go. */
+    const statusWhileDown = () => (attempt > 3 ? "error" : "reconnecting");
+
+    const stop = () => {
+      clearTimeout(retry);
+      current?.abort();
+      current = null;
+      live = false;
+    };
+
+    const signedOut = () => {
+      stop();
+      setStatus("error");
+      setError("Session expired. Sign in again.");
+      authExpiredRef.current?.();
+    };
+
+    const connect = () => {
+      stop();
+      const mine = new AbortController();
+      current = mine;
+      heardAt = moment();
+      setStatus(attempt === 0 ? "connecting" : statusWhileDown());
+      void follow(mine);
+    };
+
+    const follow = async (mine: AbortController) => {
       try {
-        for await (const msg of consoleClient.watchBoard(
+        for await (const { snapshot: board } of consoleClient.watchBoard(
           { includeTerminal },
-          { signal: myController.signal },
+          // Zero means no deadline: this call is meant to last.
+          { signal: mine.signal, timeoutMs: 0 },
         )) {
-          if (!active || myController.signal.aborted) return;
-          if (msg.snapshot) {
-            refreshSeqRef.current += 1;
-            setSnapshot(msg.snapshot);
-            setLastReceivedMs(snapshotFreshnessMs(msg.snapshot));
-            setStatus("live");
-            setError(null);
-            attempt = 0;
-          }
+          if (current !== mine) return;
+          if (!board) continue;
+          heardAt = moment();
+          live = true;
+          attempt = 0;
+          refreshSeqRef.current += 1;
+          show(board);
+          setStatus("live");
+          setError(null);
         }
-        if (!active || myController.signal.aborted) return;
-        attempt += 1;
-        setStatus("reconnecting");
+        if (current === mine) tryLater();
       } catch (err) {
-        if (!active || myController.signal.aborted) return;
-        if (err instanceof ConnectError && err.code === Code.Unauthenticated) {
-          setStatus("error");
-          setError("Session expired. Sign in again.");
-          authExpiredRef.current?.();
-          return;
-        }
-        attempt += 1;
-        setStatus(attempt > 3 ? "error" : "reconnecting");
-        setError(err instanceof Error ? err.message : "Live stream disconnected");
-        const fallbackSeq = refreshSeqRef.current + 1;
-        refreshSeqRef.current = fallbackSeq;
-        try {
-          const fallback = await consoleClient.getBoardSnapshot({ includeTerminal }, UNATTENDED);
-          if (
-            active &&
-            !myController.signal.aborted &&
-            refreshSeqRef.current === fallbackSeq &&
-            fallback.snapshot
-          ) {
-            setSnapshot(fallback.snapshot);
-            setLastReceivedMs(snapshotFreshnessMs(fallback.snapshot));
-          }
-        } catch (fbErr) {
-          if (!active || myController.signal.aborted) {
-            return;
-          }
-          if (
-            refreshSeqRef.current === fallbackSeq &&
-            fbErr instanceof ConnectError &&
-            fbErr.code === Code.Unauthenticated
-          ) {
-            setStatus("error");
-            setError("Session expired. Sign in again.");
-            authExpiredRef.current?.();
-            return;
-          }
-        }
-      } finally {
-        if (controller === myController) {
-          inFlight = false;
-        }
-      }
-      if (active && controller === myController) {
-        const baseMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
-        const delayMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
-        timer = setTimeout(() => {
-          timer = undefined;
-          void connect();
-        }, delayMs);
+        if (current === mine) lost(err);
       }
     };
 
-    const handleReconnectNow = () => {
-      if (!active) return;
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      attempt = 0;
-      if (inFlight) {
-        controller.abort();
-        inFlight = false;
-      }
-      void connect();
+    const tryLater = () => {
+      stop();
+      attempt += 1;
+      setStatus(statusWhileDown());
+      const baseMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
+      retry = setTimeout(connect, Math.round(baseMs * (0.75 + Math.random() * 0.5)));
     };
-    const handleOnline = () => {
-      if (timer) handleReconnectNow();
+
+    const lost = (err: unknown) => {
+      if (isSignedOut(err)) {
+        signedOut();
+        return;
+      }
+      tryLater();
+      setError(err instanceof Error ? err.message : "Live stream disconnected");
+      void askOnce();
+    };
+
+    /** While there is no stream, the board is at least read once for each failure. */
+    const askOnce = async () => {
+      const seq = refreshSeqRef.current + 1;
+      refreshSeqRef.current = seq;
+      try {
+        const { snapshot: board } = await consoleClient.getBoardSnapshot(
+          { includeTerminal },
+          UNATTENDED,
+        );
+        if (refreshSeqRef.current === seq && board) show(board);
+      } catch (err) {
+        if (refreshSeqRef.current === seq && isSignedOut(err)) signedOut();
+      }
+    };
+
+    const reconnect = () => {
+      attempt = 0;
+      connect();
+    };
+    const reconnectIfNotWell = () => {
+      if (!live || elapsedSince(heardAt) >= LATE_AFTER_MS) reconnect();
     };
     const handleVisibility = () => {
-      if (document.visibilityState === "visible" && timer) {
-        handleReconnectNow();
-      }
+      if (document.visibilityState === "visible") reconnectIfNotWell();
     };
+    const watch = setInterval(() => {
+      if (current && elapsedSince(heardAt) >= DEAD_AFTER_MS) {
+        lost(new Error("The live stream went silent."));
+      }
+    }, WATCH_EVERY_MS);
 
-    reconnectRef.current = handleReconnectNow;
-    window.addEventListener("online", handleOnline);
+    reconnectRef.current = reconnect;
+    window.addEventListener("online", reconnectIfNotWell);
     document.addEventListener("visibilitychange", handleVisibility);
-    void connect();
+    connect();
 
     return () => {
-      active = false;
+      stop();
+      clearInterval(watch);
       reconnectRef.current = null;
       refreshSeqRef.current += 1;
-      controller.abort();
-      if (timer) clearTimeout(timer);
-      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("online", reconnectIfNotWell);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [enabled, includeTerminal]);
+  }, [enabled, includeTerminal, show]);
 
-  return { snapshot, status, error, lastReceivedMs, refreshNow, reconnectNow };
+  return { snapshot, status, error, receivedAt, refreshNow, reconnectNow };
 }

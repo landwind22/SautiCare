@@ -22,7 +22,7 @@ import { Empty, QueryState } from "../ui/QueryState";
 interface AuditViewProps {
   snapshot: BoardSnapshot | null;
   role: ConsoleRole | undefined;
-  onMutated: () => Promise<void>;
+  onMutated: () => Promise<unknown>;
 }
 
 const CONTROL_COLUMNS: Column<ListControlLogResponse["entries"][number]>[] = [
@@ -52,7 +52,7 @@ function DispatchControl({ suspended, onChanged }: { suspended: boolean; onChang
   const [reason, setReason] = useState("");
   const [confirming, setConfirming] = useState(false);
   const reasonField = useFieldError();
-  const outcome = useOutcome();
+  const outcome = useOutcome(onChanged);
 
   const toggleMut = useMutation({
     mutationFn: async (suspend: boolean) => {
