@@ -569,7 +569,7 @@ func TestStackMigratesAfterMainsHistory(t *testing.T) {
 func TestTheControlLogAfterMainsHistory(t *testing.T) {
 	ctx := pgtest.Context(t)
 	full := operationalUpTo(t, "9999")
-	onMain := operationalUpTo(t, "9999")
+	onMain := operationalUpTo(t, "0056")
 	delete(onMain, "migrations/0055_control_changes.sql")
 	fresh, _ := emptyOperational(t)
 	if _, err := migrate.Run(ctx, fresh, string(pg.StoreOperational), full); err != nil {
@@ -579,7 +579,7 @@ func TestTheControlLogAfterMainsHistory(t *testing.T) {
 	if _, err := migrate.Run(ctx, late, string(pg.StoreOperational), onMain); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := migrate.Run(ctx, late, string(pg.StoreOperational), full); err != nil || len(got) != 1 {
+	if got, err := migrate.Run(ctx, late, string(pg.StoreOperational), full); err != nil || len(got) != len(full)-len(onMain) || got[0] != "0055_control_changes" {
 		t.Fatalf("after main's history: applied %v, %v", got, err)
 	}
 	catalogue := func(owner *pgx.Conn) []string {
