@@ -1549,8 +1549,8 @@ func (x *TaskCounts) GetDeskWaiting() int32 {
 
 type BoardSnapshot struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Counted by the database. Of two boards, the one with the larger number sees more,
-	// whatever their times say: a clock can be set back.
+	// Counted by the database, and larger for each later read. Of two boards, the one with
+	// the larger number is the newer one, whatever their times say: a clock can be set back.
 	Sequence                  int64                  `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
 	GeneratedAt               *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
 	Control                   *DispatchControlState  `protobuf:"bytes,3,opt,name=control,proto3" json:"control,omitempty"`

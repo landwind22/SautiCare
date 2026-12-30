@@ -143,7 +143,8 @@ func TestACaseThatCannotBeEnteredSaysWhy(t *testing.T) {
 		}
 		return r
 	}, l)
-	if strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") || strings.Contains(digits, "772123456") || strings.Contains(l, "the well") {
+	if strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") || strings.Contains(digits, "772123456") ||
+		strings.Contains(l, "123456") || strings.Contains(l, "the well") {
 		t.Errorf("log: %s", l)
 	}
 	if _, err := s.EnterCase(context.Background(), caseRequest()); code(err) != connect.CodeUnauthenticated {

@@ -48,6 +48,10 @@ Asked by the coordinator and the Medical Director's role, from an open incident,
 
 > Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone.
 
+If another health centre took the case before, or the patient has left the scene, the second paragraph reads:
+
+> Sauti calls no other health centre for this case. It sends the caller no SMS about this one, so tell them yourself. This cannot be undone.
+
 The button reads:
 
 > Record that it takes the case

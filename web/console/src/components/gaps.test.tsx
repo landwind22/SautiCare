@@ -206,6 +206,31 @@ it("records that a health centre took the case by phone, after a question", asyn
   expect(text()).toContain("Kisenyi HC IV is recorded as taking this case.");
 });
 
+it.each([
+  ["dispatching", false, true],
+  ["assigned", false, true],
+  ["on_scene", false, true],
+  ["transporting", false, false],
+  ["at_facility", false, false],
+  ["dispatching", true, false],
+])(
+  "says whether the caller gets an SMS: %s, another centre took it: %s",
+  async (state, taken, told) => {
+    mocks.getIncident.mockResolvedValue({
+      detail: create(IncidentDetailSchema, {
+        incident: { ...FORWARDED.incident, state },
+        forwards: FORWARDED.forwards.filter((f) => taken || f.facilityId !== "hc-2"),
+      }),
+    });
+    await show(drawer("coordinator"));
+    await press("Took the case by phone Kisenyi HC IV");
+    expect(text()).toContain(told ? "tries to tell the caller by SMS" : "so tell them yourself");
+    expect(text()).not.toContain(
+      told ? "so tell them yourself" : "tries to tell the caller by SMS",
+    );
+  },
+);
+
 it("offers it only to who runs dispatch, and only while the case is open", async () => {
   mocks.getIncident.mockResolvedValue({ detail: create(IncidentDetailSchema, FORWARDED) });
   await show(drawer("readonly_observer"));

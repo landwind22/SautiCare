@@ -303,7 +303,7 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	}
 }
 
-// The consoles put boards in order by their time. One that was read before a change
+// The consoles show the age of a board by its time. One that was read before a change
 // must not have a later time than the change, however long it took to read.
 func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	r := newDispatchRig(t)
@@ -348,6 +348,24 @@ func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	}
 }
 
+// Counts and overdue calls change with the time alone, so the consoles must know the
+// newer one of two boards also when nothing was written between them.
+func TestALaterBoardHasALargerNumberAlsoWhenNothingWasWritten(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := bounded(t)
+	var last int64
+	for i := range 20 {
+		b, err := r.console.ConsoleBoardSnapshot(ctx, i%2 == 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Sequence <= last {
+			t.Fatalf("board %d has number %d after %d", i, b.Sequence, last)
+		}
+		last = b.Sequence
+	}
+}
+
 // The coordinators call back who did not get an SMS. The query for that is in a
 // runbook, and it must also find a message that nobody settled.
 func TestTheRunbookFindsEachCallerWhoMayHaveNoSMS(t *testing.T) {
@@ -372,10 +390,15 @@ func TestTheRunbookFindsEachCallerWhoMayHaveNoSMS(t *testing.T) {
 		want             int
 	}{
 		{"claimed", "", 0, 0},
-		{"claimed", "", 2 * time.Minute, 1},
+		{"claimed", "", 50 * time.Second, 0},
+		{"claimed", "", 70 * time.Second, 1},
+		{"claimed", "", 110 * time.Minute, 1},
+		{"claimed", "", 130 * time.Minute, 0},
 		{"sent", "", 2 * time.Minute, 0},
 		{"sent", "Success", 2 * time.Minute, 0},
 		{"sent", "Failed", 2 * time.Minute, 1},
+		{"sent", "Rejected", 2 * time.Minute, 1},
+		{"sent", "Expired", 2 * time.Minute, 1},
 		{"failed", "", 0, 1},
 		{"unknown", "", 0, 1},
 	} {

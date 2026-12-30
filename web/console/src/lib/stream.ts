@@ -28,19 +28,16 @@ const LATE_AFTER_MS = 20_000;
 const DEAD_AFTER_MS = 40_000;
 const WATCH_EVERY_MS = 5_000;
 
-/** When the server made a board, on its own clock. To the microsecond, because it orders them. */
-/** The order of boards is counted in the database. A time cannot tell it: a clock can be set. */
 interface Version {
+  /** The database counts it, and a later board has a larger one. It alone tells the order. */
   sequence: bigint;
+  /** On the server's clock, which can be set back. */
   serverMs: number;
 }
 
 const versionOf = ({ sequence, generatedAt }: BoardSnapshot): Version => ({
   sequence,
-  serverMs:
-    tsToDate(generatedAt) && generatedAt
-      ? Number(generatedAt.seconds) * 1000 + generatedAt.nanos / 1_000_000
-      : serverNow(),
+  serverMs: tsToDate(generatedAt)?.getTime() ?? serverNow(),
 });
 
 const isSignedOut = (err: unknown) =>
@@ -109,7 +106,7 @@ export function useBoardStream(
           const shown = shownRef.current;
           // One that was there before the question is older, also when the database counts
           // from a lower number since, because it was restored from a copy.
-          if (!shown || shown === before || version.sequence > shown.sequence) {
+          if (!shown || shown === before || version.sequence >= shown.sequence) {
             show(board, version);
           }
           return true;
@@ -187,25 +184,19 @@ export function useBoardStream(
           const version = versionOf(board);
           const shown = shownRef.current;
           const aheadMs = version.serverMs - serverNow();
-          // With equal numbers nothing was written between the two, and the time decides. One
-          // that is ahead of the server's clock can be from before that was set back.
-          const isNewest =
-            !shown ||
-            (version.sequence === shown.sequence
-              ? version.serverMs >= shown.serverMs && aheadMs < LATE_AFTER_MS
-              : version.sequence > shown.sequence);
+          const isOlder = shown !== null && version.sequence < shown.sequence;
           // It was long on its way, or a clock or the database was set back. Only an answer
           // can tell.
           const isOff =
             Math.abs(aheadMs) >= LATE_AFTER_MS ||
             (shown !== null && version.serverMs < shown.serverMs);
-          if (isNewest) {
+          if (!isOlder) {
             noteServerTime(version.serverMs);
             show(board, version);
           }
           setStatus("live");
           setError(null);
-          if (!isNewest || isOff || !serverTimeIsSure()) void askOnce();
+          if (isOlder || isOff || !serverTimeIsSure()) void askOnce();
         }
         if (current === mine) tryLater();
       } catch (err) {

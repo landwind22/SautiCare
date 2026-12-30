@@ -48,6 +48,17 @@ function payloadText(payloadJson: string, key: string): string {
 }
 
 /** The code stands in for a centre that has left the gazetteer. */
+/**
+ * Dispatch tells the caller of the first centre that takes the case, and of none once the
+ * patient has left the scene.
+ */
+function callerIsToldOfCentre(state: string, forwards: ForwardView[]): boolean {
+  return (
+    ["dispatching", "assigned", "on_scene"].includes(state) &&
+    !forwards.some((forward) => forward.acknowledgedAt)
+  );
+}
+
 function centreName(forward: ForwardView): string {
   return forward.name || forward.facilityId;
 }
@@ -475,7 +486,11 @@ export function IncidentDrawer({
                             busy={forwardMut.isPending}
                             subject={fw.facilityId}
                             confirmTitle={`Did ${centreName(fw)} say by phone that it takes ${inc.reference}?`}
-                            consequence="Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone."
+                            consequence={
+                              callerIsToldOfCentre(inc.state, detail.forwards)
+                                ? "Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone."
+                                : "Sauti calls no other health centre for this case. It sends the caller no SMS about this one, so tell them yourself. This cannot be undone."
+                            }
                             confirmLabel="Record that it takes the case"
                             onConfirm={() => forwardMut.mutate(fw)}
                           >

@@ -17,7 +17,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
 - dispatch-worker's log has one line for each message that did not go: `alert SMS not sent`, `caller SMS not sent`, `facility SMS not sent` or `availability reminder failed`. The line names the incident and the provider's reason, never the number.
 - As `op_readonly`: `SELECT status, count(*) FROM op.alert_attempts WHERE channel = 'sms' AND claimed_at > now() - interval '30 minutes' GROUP BY status;` (also `op.notice_attempts` and `op.forward_attempts`).
 - Delivery reports: `SELECT delivery_status, delivery_failure, count(*) FROM op.alert_attempts WHERE delivery_at > now() - interval '30 minutes' GROUP BY 1, 2;` (also `op.notice_attempts` and `op.forward_attempts`).
-- Callers whose SMS did not go out, or may not have, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator). A message that is still `claimed` after a minute was not settled, because dispatch-worker stopped. It may have gone out or not, and it is not sent again:
+- Callers whose SMS did not go out, or may not have, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator). Set `2 hours` to the time since the outage began. Run the query again every few minutes until SMS works, and once more two minutes after that, because a message is listed as `claimed` only after a minute. Such a message was not settled: dispatch-worker stopped, or it could not write the result. It may have gone out or not, and it is not sent again:
 
   ```sql
   SELECT i.reference, n.kind, n.status, n.delivery_status, n.claimed_at
@@ -27,6 +27,8 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
           OR (n.status = 'claimed' AND n.claimed_at < now() - interval '1 minute'))
    ORDER BY n.claimed_at;
   ```
+
+  The list has only messages that Sauti tried to send. A health centre that took the case by phone after another one, or after the patient left the scene, causes no SMS to the caller, so nothing is listed for it. The coordinator who records it tells the caller.
 - intake-gw's delivery-report callback answers 503 when it cannot store a report; the provider then retries.
 
 ## Impact
@@ -51,7 +53,7 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
      | 100, 101, 102 | Processed, Sent, Queued | `sent` | none: the delivery report follows |
      | 401 | RiskHold | `failed` | Africa's Talking holds the message for risk review: contact their support. **Not** a credential problem |
      | 402 | InvalidSenderId | `failed` | `SAUTI_AT_SENDER_ID` is not approved for this account: correct it, or have it registered. Production does not start without one, so do not unset it |
-     | 403 | InvalidPhoneNumber | `failed` | the stored number is not a valid mobile number: the coordinators check the responder's registration or call the caller back through the console's audited reveal (a caller's number is seen only there). The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8, and Sauti may have texted the other one. If nobody answers, the caller gets no message. Dispatch does not wait for it. Do not look for the number elsewhere |
+     | 403 | InvalidPhoneNumber | `failed` | the stored number is not a valid mobile number: the coordinators check the responder's registration or call the caller back through the console's audited reveal (a caller's number is seen only there). If the caller gave a call-back number on screen 8, the reveal offers that one first, and also the number that the case was reported from. Sauti texted the call-back number, so if nobody answers there, reveal the other one. If nobody answers at all, the caller gets no message. Dispatch does not wait for it. Do not look for the number elsewhere |
      | 404 | UnsupportedNumberType | `failed` | the number's type cannot receive this SMS: contact support |
      | 405 | InsufficientBalance | `failed` | top up (Mitigation step 2) |
      | 406 | UserInBlacklist | `failed` | the recipient blocked the sender: coordinators reach them by phone |

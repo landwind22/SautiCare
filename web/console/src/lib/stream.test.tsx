@@ -196,8 +196,6 @@ describe("useBoardStream", () => {
     let ahead: number;
     /** What the database has forgotten of its count. */
     let lost: bigint;
-    /** The count while nothing is written. An older console-api always sends 0. */
-    let still: bigint | null;
     const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
     const active = () => latest?.snapshot?.totalActiveCount;
     const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
@@ -208,7 +206,7 @@ describe("useBoardStream", () => {
       forgotten = lost,
     ) =>
       create(BoardSnapshotSchema, {
-        sequence: still ?? BigInt(madeAtMs) - forgotten,
+        sequence: BigInt(madeAtMs) - forgotten,
         generatedAt: timestampFromMs(madeAtMs + clockAhead),
         totalActiveCount,
       });
@@ -217,7 +215,6 @@ describe("useBoardStream", () => {
       vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
       ahead = 0;
       lost = 0n;
-      still = null;
       const boards: ReturnType<typeof board>[] = [];
       let wake = () => {};
       mocks.watchBoard.mockImplementation(async function* () {
@@ -324,20 +321,29 @@ describe("useBoardStream", () => {
       expect(active()).toBe(2);
     });
 
-    it("shows the answer after the server's clock was set back and nothing was written", async () => {
-      still = 0n;
-      await send(0, 1);
-      await answers[0]?.ok(1);
-      await pass(15_000);
-      ahead = -HOUR;
-      await send(0, 2);
-      expect([active(), answers.length]).toEqual([1, 2]); // it looks like an old one
-      await answers[1]?.ok(2);
-      expect([active(), age()]).toEqual([2, 0]);
-      await pass(15_000);
-      await send(0, 3);
-      expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
-    });
+    // Boards that are only a little ahead of the clock look like fresh ones.
+    it.each([5_000, 30_000])(
+      "no board from before the server's clock was set back by %d ms replaces a newer one",
+      async (back) => {
+        await send(0, 1);
+        await answers[0]?.ok(1);
+        await pass(back);
+        ahead = -back;
+        await refresh();
+        await answers[1]?.ok(3);
+        await pass(100);
+        await send(back, 2, 0);
+        expect(active()).toBe(3);
+        await pass(back / 2);
+        await send(back / 2 + 200, 2, 0);
+        expect(active()).toBe(3);
+        await answers[2]?.ok(4);
+        expect([active(), age()]).toEqual([4, back / 2]);
+        await pass(1_000);
+        await send(0, 5);
+        expect([active(), age()]).toEqual([5, 0]);
+      },
+    );
 
     describe("when the server's clock was set back by an hour", () => {
       beforeEach(async () => {
@@ -358,9 +364,8 @@ describe("useBoardStream", () => {
         expect([active(), age(), answers.length]).toEqual([4, 0, 3]);
       });
 
-      it("an answer from before that does not replace a board when nothing was written since", async () => {
+      it("an answer from before that does not replace a newer board", async () => {
         await pass(1_000);
-        still = BigInt(Date.now());
         await refresh();
         ahead = -HOUR;
         await pass(1_000);
@@ -386,19 +391,6 @@ describe("useBoardStream", () => {
         expect([active(), age(), answers.length]).toEqual([5, 0, 3]);
       });
 
-      it("a board of the stream from before that waits when nothing was written since", async () => {
-        still = BigInt(Date.now());
-        ahead = -HOUR;
-        await pass(1_000);
-        await refresh();
-        await answers[1]?.ok(3);
-        await send(900, 2, 0);
-        await send(500, 2, 0);
-        expect([active(), age(), answers.length]).toEqual([3, 0, 3]);
-        await answers[2]?.ok(4);
-        expect([active(), age()]).toEqual([4, 0]);
-      });
-
       it("the first board of another list asks for a fresh one if it is from before that", async () => {
         ahead = -HOUR;
         await pass(1_000);
@@ -419,20 +411,6 @@ describe("useBoardStream", () => {
         await answers[1]?.ok(3);
         expect([active(), age()]).toEqual([3, 0]);
       });
-    });
-
-    it("shows the answer after the server's clock was put forward and nothing was written", async () => {
-      still = 0n;
-      await send(0, 1);
-      await answers[0]?.ok(1);
-      await pass(15_000);
-      ahead = HOUR;
-      await send(0, 2);
-      expect([active(), answers.length]).toEqual([1, 2]);
-      await answers[1]?.ok(3);
-      await pass(15_000);
-      await send(0, 4);
-      expect([active(), age(), answers.length]).toEqual([4, 0, 2]);
     });
 
     it("shows a board at once after the server's clock was put forward", async () => {
@@ -511,22 +489,6 @@ describe("useBoardStream", () => {
         [newerWorks],
         newerWorks ? 4 : undefined,
       ]);
-    });
-
-    it("two boards of the same millisecond that cross each other leave the newer one", async () => {
-      const at = (nanos: number, totalActiveCount: number) => {
-        const seconds = BigInt(Math.floor(Date.now() / 1000));
-        return create(BoardSnapshotSchema, { generatedAt: { seconds, nanos }, totalActiveCount });
-      };
-      const answer: ((snapshot: ReturnType<typeof board>) => void)[] = [];
-      mocks.getBoardSnapshot.mockImplementation(
-        () => new Promise((resolve) => answer.push((snapshot) => resolve({ snapshot }))),
-      );
-      await refresh();
-      await refresh();
-      await act(async () => answer[1]?.(at(7_654_000, 2)));
-      await act(async () => answer[0]?.(at(7_653_000, 1)));
-      expect(active()).toBe(2);
     });
 
     it("two answers that cross each other leave the newer board", async () => {

@@ -165,6 +165,7 @@ const consoleBoardMoment = `-- name: ConsoleBoardMoment :one
 SELECT clock_timestamp()::timestamptz AS now,
        (pg_snapshot_xmax(s)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(s)))::bigint AS finished
   FROM pg_current_snapshot() AS s
+ WHERE pg_current_xact_id() IS NOT NULL
 `
 
 type ConsoleBoardMomentRow struct {
@@ -174,6 +175,8 @@ type ConsoleBoardMomentRow struct {
 
 // The time, and how many transactions had finished when this snapshot was taken. That
 // number belongs to the data that the snapshot sees, and every commit makes it larger.
+// The read takes a transaction number itself and so counts as one: a later board has a
+// larger number also when nothing was written since. Only the primary can give one.
 func (q *Queries) ConsoleBoardMoment(ctx context.Context) (ConsoleBoardMomentRow, error) {
 	row := q.db.QueryRow(ctx, consoleBoardMoment)
 	var i ConsoleBoardMomentRow
