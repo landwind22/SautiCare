@@ -212,6 +212,7 @@ func TestLapsedAlertWithTheRoleOpenIsOfferedOnTheMenu(t *testing.T) {
 type menuRig struct {
 	*dispatchRig
 	menu        *respond.Service
+	copy        config.Responder
 	transporter uuid.UUID
 }
 
@@ -237,7 +238,7 @@ func newMenuRig(t *testing.T) menuRig {
 	}
 	tr := r.responder(t, responder.RoleTransporter)
 	r.issue(t, r.incident, tr, responder.RoleTransporter)
-	return menuRig{r, menu, tr}
+	return menuRig{r, menu, b.Responder, tr}
 }
 
 func (r menuRig) press(t *testing.T, session, text string) intake.Screen {
@@ -374,7 +375,8 @@ func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
 	if _, err := r.console.ConsoleCloseIncident(t.Context(), r.incident, "coordinator_closed", uuid.NewV7()); err != nil {
 		t.Fatal(err)
 	}
-	if sc := r.press(t, "accept", "1"); !sc.End || sc == accepted || !slices.Equal(r.events(t), want) {
+	noLonger := intake.Screen{Text: r.copy.Text("no_longer_needed", ""), End: true}
+	if sc := r.press(t, "accept", "1"); sc != noLonger || !slices.Equal(r.events(t), want) {
 		t.Errorf("after the closure, the acceptance is answered %q, with the events %v", sc.Text, r.events(t))
 	}
 	r.noDrift(t)
