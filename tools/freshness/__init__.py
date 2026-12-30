@@ -2,8 +2,9 @@
 
 `python3 -m tools.freshness --check` fails when living documentation drifts
 from the code:
-  * a backticked repository path in docs/ or README.md does not exist, or a
-    Markdown link there points to a file that does not;
+  * a backticked repository path in docs/ or README.md does not exist or has
+    a `.`, `..` or `//` in it, or a Markdown link there points to a file that
+    does not exist;
   * an ADR is not indexed in docs/adr/README.md or lacks a mandatory MADR
     section;
   * a runbook lacks a template section or its "Last reviewed:" line;
@@ -15,13 +16,16 @@ from the code:
 docs/superpowers/ (design history: specs and plans) is exempt from the path
 check because it describes code that later milestones will create.
 """
+import posixpath
 import re
 from pathlib import Path
 
 from tools.freshness.pointers import resolve
 
-TOP_DIRS = ("internal", "cmd", "db", "docs", "config", "governance", "threat-model",
-            "tools", "scripts", "tests", "build", ".github")
+TOP_DIRS = (".github", "analytics", "api", "build", "cmd", "config", "db", "deploy", "docs", "governance", "internal",
+            "scripts", "telephony", "tests", "threat-model", "tools", "triage-rules", "web")
+# What a build writes. It is not in the repository, so no check can find the folder or a file in it.
+BUILD_OUTPUT = ("web/console/dist/",)
 PATH_TOKEN = re.compile(r"`((?:" + "|".join(re.escape(d) for d in TOP_DIRS) + r")/[^`\s]+)`")
 # A Markdown link to a file: no scheme (https:, mailto:), not only an anchor.
 FILE_LINK = re.compile(r"\]\((?![a-z][a-z+.-]*:|#)([^)\s#]+)[^)]*\)")
@@ -60,9 +64,14 @@ def check(root: Path) -> list[str]:
             if not (f.parent / link).exists():
                 errors.append(f"{rel}: link to `{link}` does not exist")
         for token in PATH_TOKEN.findall(text):
-            path = token.split("::")[0].rstrip(".,;:)")
+            path = token.split("::")[0]
+            if posixpath.normpath(path) != path.removesuffix("/"):
+                errors.append(f"{rel}: write the path `{token}` without `.`, `..` and `//`")
+                continue
             path = re.sub(r":\d+(-\d+)?$", "", path)
             if any(ch in path for ch in "*?<>{}") or path.endswith("/..."):
+                continue
+            if (path + "/").startswith(BUILD_OUTPUT):
                 continue
             if not (root / path).exists():
                 errors.append(f"{rel}: path `{path}` does not exist")

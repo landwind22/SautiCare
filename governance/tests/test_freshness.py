@@ -1,7 +1,9 @@
+import itertools
+import subprocess
 import unittest
 
-from governance.tests.helpers import GO_TEST, Tree
-from tools.freshness import check
+from governance.tests.helpers import GO_TEST, ROOT, Tree
+from tools.freshness import TOP_DIRS, check
 
 ADR = """---
 status: accepted
@@ -54,6 +56,32 @@ class FreshnessTest(unittest.TestCase):
     def test_missing_path_fails(self):
         t = self.tree().write("docs/reference/y.md", "Read `internal/gone/file.go`.\n")
         self.assertTrue(any("internal/gone/file.go" in e for e in check(t.root)))
+
+    def test_missing_path_of_the_console_fails(self):
+        t = self.tree().write("docs/reference/y.md", "`web/console/src/gone.test.ts`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/src/gone.test.ts` does not exist"])
+
+    def test_what_a_build_writes_is_exempt(self):
+        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html` "
+                              "and `web/console/distant/x.ts`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist"])
+
+    def test_a_path_has_one_spelling(self):
+        # Every way to go on from a folder in up to three parts.
+        paths = ["/".join((top, *parts)) for top in ("docs/adr", "web/console/dist") for size in (1, 2, 3)
+                 for parts in itertools.product(("README.md", "", ".", ".."), repeat=size)]
+        detours = [p for p in paths if "//" in p or {".", ".."} & set(p.split("/"))]
+        t = self.tree().write("docs/reference/y.md", "".join(f"`{p}`\n" for p in paths))
+        self.assertEqual([e for e in check(t.root) if "does not exist" not in e],
+                         [f"docs/reference/y.md: write the path `{d}` without `.`, `..` and `//`" for d in detours])
+
+    def test_punctuation_is_part_of_a_path(self):
+        t = self.tree().write("docs/reference/y.md", "`docs/adr/README.md.` `docs/adr/README.md:3-5` `internal/...`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `docs/adr/README.md.` does not exist"])
+
+    def test_paths_of_every_top_folder_are_checked(self):
+        tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        self.assertEqual({f.split("/")[0] for f in tracked.split("\0") if "/" in f} - set(TOP_DIRS), set())
 
     def test_broken_link_fails(self):
         t = self.tree().write("docs/reference/y.md", "[a](../adr/ADR-0009-gone.md#part) [b](x.md#part) [c](#part) "
