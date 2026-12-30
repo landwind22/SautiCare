@@ -17,7 +17,7 @@ Every state change is one row in `op.incident_events`, written only by `op.open_
 | `alert.no_response` | — | exactly `alert` | `op.close_alert` at the cascade timeout; a later acceptance still counts while the role is open |
 | `alert.stood_down` | — | exactly `alert` | `op.close_alert` after the role is taken or the incident ends; an incident cannot close while an alert is pending |
 | `incident.forwarded` | — | exactly `facility` (gazetteer ID) | `op.record_forward`: a forwarding-enabled facility of the given gazetteer version (amended mode); refused while dispatch is suspended |
-| `incident.forward_acknowledged` | — | exactly `facility` | `op.acknowledge_forward` (op_ivr: the facility pressed 1); a late acknowledgement counts |
+| `incident.forward_acknowledged` | — | exactly `facility` | `op.acknowledge_forward` (op_ivr: the facility pressed 1) or, with the staff ID, `op.acknowledge_forward_console` (op_console: the facility told a coordinator by telephone). A late acknowledgement counts. The first of the two is recorded |
 | `incident.forward_timed_out` | — | exactly `facility` | `op.time_out_forward` after 60 s without acknowledgement |
 | `caller.notified` | — | exactly `kind` (`helper_on_the_way`, or `forwarded_to_facility` with `facility`) | `op.notify_caller`, once per kind |
 | `responder.arrived` | **T5** (first, attested) | `role` | verification in M3 |
@@ -42,7 +42,7 @@ The audit ledger also holds what people and Sauti's own programs did outside the
 |---|---|---|
 | `dispatch.suspended`, `dispatch.resumed` | dispatch was stopped, by staff or by the stopping rule, or started again, by staff only | `op.dispatch_control_log` |
 | `dispatch.stopping_rule_breached` | more red cases failed than the stopping rule allows. Sauti then suspends dispatch | `op.dispatch_control_log` |
-| `privacy.phone_revealed` | a member of staff opened a caller's number, with the reason | `op.reveal_log` |
+| `privacy.phone_revealed` | a member of staff opened a caller's number, with the reason, and `number: callback` when it was the other number that the caller gave | `op.reveal_log` |
 | `escalation.acknowledged` | a coordinator acknowledged an escalation on the console | `op.console_audit_events` |
 | `consent.updated`, `followup.attempted` | consent for a follow-up was recorded, or a call to follow up was tried | `op.console_audit_events` |
 | `dsr.created`, `dsr.updated` | a person's request about their data was opened or moved on | `op.console_audit_events` |

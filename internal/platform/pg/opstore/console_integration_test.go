@@ -3,6 +3,7 @@
 package opstore_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,13 +75,11 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 		t.Fatal("op_console must not have direct SELECT on op.sessions")
 	}
 
-	rev, err := console.ConsoleRevealCallerPhone(ctx, opened.IncidentID, "callback", staff)
+	rev, err := console.ConsoleRevealCallerPhone(ctx, opened.IncidentID, opstore.NumberRangFrom, "callback", staff)
 	if err != nil {
 		t.Fatalf("reveal caller phone: %v", err)
 	}
-	plain, err := ids.Env.Open(ctx, rev.Sealed, crypto.AAD{
-		Store: "operational", Table: "sessions", Column: "phone", RowID: rev.SessionID.String(),
-	})
+	plain, err := ids.Env.Open(ctx, rev.Contact.Sealed, rev.Contact.AAD)
 	if err != nil {
 		t.Fatalf("open revealed phone ciphertext: %v", err)
 	}
@@ -91,7 +90,7 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(revLog) != 1 || revLog[0].Reason != "callback" || revLog[0].StaffID != staff {
+	if len(revLog) != 1 || revLog[0].Reason != "callback" || revLog[0].Number != opstore.NumberRangFrom || revLog[0].StaffID != staff {
 		t.Fatalf("unexpected reveal log: %+v", revLog)
 	}
 
@@ -331,10 +330,24 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 	}, 100); err != nil {
 		t.Fatal(err)
 	}
+	unknown, ranOut := sha256.Sum256([]byte("never begun")), sha256.Sum256([]byte("ran out"))
+	if err := sessStore.ConsolePutPendingAuth(ctx, ranOut[:], opstore.ConsolePendingAuth{
+		Nonce: "n2", Verifier: "v2", BindingHash: bindHash[:], ExpiresAt: time.Now().UTC().Add(-time.Second),
+	}, 100); err != nil {
+		t.Fatal(err)
+	}
+	stillOpen := func(want int) {
+		t.Helper()
+		if open, err := sessStore.ConsoleOpenPendingAuths(ctx, [][]byte{stHash[:], unknown[:], ranOut[:]}); err != nil || len(open) != want || want == 1 && !bytes.Equal(open[0], stHash[:]) {
+			t.Fatalf("open sign-ins: %x, %v, want %d", open, err, want)
+		}
+	}
+	stillOpen(1)
 	pa, ok, err := sessStore.ConsoleConsumePendingAuth(ctx, stHash[:])
 	if err != nil || !ok || pa.Nonce != "n1" || pa.Verifier != "v1" {
 		t.Fatalf("consume pending auth mismatch: %+v ok=%v err=%v", pa, ok, err)
 	}
+	stillOpen(0)
 	if _, ok, err := sessStore.ConsoleConsumePendingAuth(ctx, stHash[:]); err != nil || ok {
 		t.Fatalf("pending auth must be single-use, got ok=%v err=%v", ok, err)
 	}

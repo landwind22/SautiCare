@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +15,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"sautihealth.com/sauti/internal/financing"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1/sautiv1connect"
 	"sautihealth.com/sauti/internal/platform/metrics"
@@ -35,6 +39,7 @@ const (
 	defaultIdleTimeout  = 30 * time.Minute
 	pendingAuthTTL      = 5 * time.Minute
 	maxPendingAuths     = 1024
+	maxPendingPerNet    = 32
 	maxRequestBodyBytes = 1 << 20
 	maxCSPReportBytes   = 8 << 10
 )
@@ -70,6 +75,7 @@ type SessionStore interface {
 	ConsoleRevokeSessionsBySubject(ctx context.Context, subject string) (int, error)
 	ConsolePutPendingAuth(ctx context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error
 	ConsoleConsumePendingAuth(ctx context.Context, stateHash []byte) (opstore.ConsolePendingAuth, bool, error)
+	ConsoleOpenPendingAuths(ctx context.Context, stateHashes [][]byte) ([][]byte, error)
 	ConsoleApplyBackchannelLogout(ctx context.Context, issuer, jti, sid, subject string, expiresAt time.Time) (bool, int, error)
 }
 
@@ -108,8 +114,18 @@ type ServerConfig struct {
 	Cases CaseDesk
 }
 
+// Handler serves the console. Register Close with the server's RegisterOnShutdown:
+// an open board would otherwise hold up an orderly stop until its time limit.
+type Handler struct {
+	http.Handler
+	svc *Service
+}
+
+// Close ends every open board. The browsers connect again.
+func (h *Handler) Close() { h.svc.Close() }
+
 // NewHandler constructs the full Console API + BFF + optional static SPA handler.
-func NewHandler(cfg ServerConfig) (http.Handler, error) {
+func NewHandler(cfg ServerConfig) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("consoleapi: store is required")
 	}
@@ -157,6 +173,7 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 		loginLimit:    newRateLimiter(20, 10),
 		revealLimiter: newRateLimiter(cfg.RevealRPM, 5),
 		cspLimit:      newRateLimiter(60, 20),
+		signIns:       openSignIns{byState: map[string]openSignIn{}},
 	}
 
 	browserMux := http.NewServeMux()
@@ -172,7 +189,7 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 	browserMux.HandleFunc("POST /api/v1/csp-report", b.handleCSPReport)
 
 	rpcMux := http.NewServeMux()
-	connectServer := connect.NewServer(authInterceptor(b.revealLimiter, cfg.StepUpMaxAge, m))
+	connectServer := connect.NewServer(authInterceptor(b.revealLimiter, cfg.StepUpMaxAge, m, cfg.Logger))
 	sautiv1connect.RegisterConsoleServiceHandler(connectServer, svc)
 	connecthttp.Mount(rpcMux, connectServer, connecthttp.WithReadMaxBytes(maxRequestBodyBytes))
 	browserMux.Handle("/sauti.v1.ConsoleService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +207,7 @@ func NewHandler(cfg ServerConfig) (http.Handler, error) {
 	rootMux.Handle("/", b.browserCSRFMiddleware(browserMux))
 
 	csp := buildCSP(cfg.TileOrigin)
-	return securityHeaders(b.rateAndBodyMiddleware(rootMux), csp, cfg.SecureCookies), nil
+	return &Handler{Handler: securityHeaders(b.rateAndBodyMiddleware(rootMux), csp, cfg.SecureCookies), svc: svc}, nil
 }
 
 type bff struct {
@@ -204,11 +221,94 @@ type bff struct {
 	loginLimit    *rateLimiter
 	revealLimiter *rateLimiter
 	cspLimit      *rateLimiter
+	signIns       openSignIns
+}
+
+// openSignIns counts the sign-ins that each network has begun and not finished,
+// so that one network cannot use up op.console_pending_auth and keep everybody
+// else out. Each process counts its own; the table's limit holds for all.
+type openSignIns struct {
+	mu      sync.Mutex
+	byState map[string]openSignIn
+}
+
+type openSignIn struct {
+	network string
+	until   time.Time
+	stored  bool // in the table, where another instance can finish it
+}
+
+func (o *openSignIns) begin(state []byte, network string, now, until time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	open := 0
+	for s, other := range o.byState {
+		switch {
+		case !now.Before(other.until):
+			delete(o.byState, s)
+		case other.network == network:
+			open++
+		}
+	}
+	if open >= maxPendingPerNet {
+		return false
+	}
+	o.byState[string(state)] = openSignIn{network: network, until: until}
+	return true
+}
+
+func (o *openSignIns) end(state []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.byState, string(state))
+}
+
+func (o *openSignIns) stored(state []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s, ok := o.byState[string(state)]; ok {
+		s.stored = true
+		o.byState[string(state)] = s
+	}
+}
+
+// storedOf returns the states of the sign-ins that network has begun here. One
+// that is still on its way to the table is left out: it is not finished.
+func (o *openSignIns) storedOf(network string) [][]byte {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var states [][]byte
+	for s, other := range o.byState {
+		if other.stored && other.network == network {
+			states = append(states, []byte(s))
+		}
+	}
+	return states
+}
+
+// beginSignIn takes one of the network's places. When none is left, it gives back
+// those whose sign-in was finished on another instance, which only the store knows.
+func (b *bff) beginSignIn(ctx context.Context, state []byte, network string, now, until time.Time) bool {
+	if b.signIns.begin(state, network, now, until) {
+		return true
+	}
+	begun := b.signIns.storedOf(network)
+	open, err := b.cfg.SessionStore.ConsoleOpenPendingAuths(ctx, begun)
+	if err != nil {
+		b.cfg.Logger.ErrorContext(ctx, "the open sign-ins could not be read", "err", err)
+		return false
+	}
+	for _, s := range begun {
+		if !slices.ContainsFunc(open, func(o []byte) bool { return bytes.Equal(o, s) }) {
+			b.signIns.end(s)
+		}
+	}
+	return b.signIns.begin(state, network, now, until)
 }
 
 func (b *bff) rateAndBodyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !b.generalLimit.allow("ip:" + clientIP(r, b.trustedNets)) {
+		if !b.generalLimit.allow("ip:" + clientNetwork(r, b.trustedNets)) {
 			if b.metrics != nil {
 				b.metrics.rateLimited.Add(1)
 			}
@@ -266,7 +366,15 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OIDC is not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if !b.loginLimit.allow("login:" + clientIP(r, b.trustedNets)) {
+	// The browser does not send the SameSite=Strict session cookie when a link on
+	// another site leads here, so the session that this sign-in replaces would stay
+	// valid. The console's own page knows whether there is one, and offers the sign-in.
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	network := clientNetwork(r, b.trustedNets)
+	if !b.loginLimit.allow("login:" + network) {
 		if b.metrics != nil {
 			b.metrics.rateLimited.Add(1)
 		}
@@ -304,13 +412,29 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "identity provider unavailable", http.StatusBadGateway)
 		return
 	}
-	exp := time.Now().UTC().Add(pendingAuthTTL)
-	if err := b.cfg.SessionStore.ConsolePutPendingAuth(r.Context(), oidc.SessionHash(state), opstore.ConsolePendingAuth{
+	// The browser does not send the session cookie either when the identity provider,
+	// another site, sends it back here. The transaction cookie therefore names the session that this sign-in replaces, and the
+	// binding hash covers it.
+	if hash := b.sessionCookieHash(r); hash != nil {
+		bindingToken += "." + hex.EncodeToString(hash)
+	}
+	now := time.Now().UTC()
+	exp := now.Add(pendingAuthTTL)
+	stateHash := oidc.SessionHash(state)
+	if !b.beginSignIn(r.Context(), stateHash, network, now, exp) {
+		if b.metrics != nil {
+			b.metrics.rateLimited.Add(1)
+		}
+		http.Error(w, "too many unfinished sign-ins from this network; wait five minutes", http.StatusTooManyRequests)
+		return
+	}
+	if err := b.cfg.SessionStore.ConsolePutPendingAuth(r.Context(), stateHash, opstore.ConsolePendingAuth{
 		Nonce:       nonce,
 		Verifier:    pkce.Verifier,
 		BindingHash: oidc.SessionHash(bindingToken),
 		ExpiresAt:   exp,
 	}, maxPendingAuths); err != nil {
+		b.signIns.end(stateHash)
 		if errors.Is(err, opstore.ErrTooManyPendingAuths) {
 			http.Error(w, "too many pending logins", http.StatusServiceUnavailable)
 			return
@@ -319,6 +443,7 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
+	b.signIns.stored(stateHash)
 	b.setTxCookie(w, bindingToken, exp, int(pendingAuthTTL.Seconds()))
 	http.Redirect(w, r, urlStr, http.StatusFound)
 }
@@ -334,12 +459,14 @@ func (b *bff) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing state", http.StatusBadRequest)
 		return
 	}
-	pa, ok, err := b.cfg.SessionStore.ConsoleConsumePendingAuth(r.Context(), oidc.SessionHash(state))
+	stateHash := oidc.SessionHash(state)
+	pa, ok, err := b.cfg.SessionStore.ConsoleConsumePendingAuth(r.Context(), stateHash)
 	if err != nil {
 		b.cfg.Logger.Error("pending auth lookup failed", "err", err)
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
+	b.signIns.end(stateHash)
 	if err := b.cfg.OIDC.CheckAuthorizationIssuer(r.Context(), r.URL.Query().Get("iss")); err != nil {
 		if b.metrics != nil {
 			b.metrics.authFailures.Add(1)
@@ -393,7 +520,9 @@ func (b *bff) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
-	if err := b.issueSession(r.Context(), w, r, principal); err != nil {
+	_, replaced, _ := strings.Cut(txCookie.Value, ".")
+	previous, _ := hex.DecodeString(replaced) // written by handleLogin, and bound above
+	if err := b.issueSession(r.Context(), w, r, principal, pa.ExpiresAt.Add(-pendingAuthTTL), previous); err != nil {
 		if errors.Is(err, oidc.ErrUnauthenticated) {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
@@ -458,7 +587,7 @@ func (b *bff) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown role", http.StatusBadRequest)
 		return
 	}
-	if err := b.issueSession(r.Context(), w, r, principal); err != nil {
+	if err := b.issueSession(r.Context(), w, r, principal, time.Now()); err != nil {
 		b.cfg.Logger.Error("dev session creation failed", "err", err)
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
@@ -466,7 +595,21 @@ func (b *bff) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b.sessionPayload(principal))
 }
 
-func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal) error {
+// sessionCookieHash names the session of the incoming cookie, or is nil.
+func (b *bff) sessionCookieHash(r *http.Request) []byte {
+	c, err := r.Cookie(b.cookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	return oidc.SessionHash(c.Value)
+}
+
+// issueSession ends the sessions that the new cookie replaces, which are the one of
+// the incoming cookie and those in previous, and signs p in. One that cannot be
+// ended stops the sign-in: later nobody could name it, and it would stay valid
+// beside the new one. The session has its own limits. How long the ID token is
+// valid does not matter once it is verified.
+func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal, began time.Time, previous ...[]byte) error {
 	rawToken, err := oidc.RandomToken(32)
 	if err != nil {
 		return err
@@ -480,14 +623,16 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 		dpopJKT = jkt
 	}
+	for _, hash := range append(previous, b.sessionCookieHash(r)) {
+		if len(hash) == 0 {
+			continue
+		}
+		if err := b.cfg.SessionStore.ConsoleDeleteSession(ctx, hash); err != nil {
+			return fmt.Errorf("end the session before it: %w", err)
+		}
+	}
 	now := time.Now().UTC()
 	exp := now.Add(sessionTTL)
-	if !p.ExpiresAt.IsZero() && p.ExpiresAt.Before(exp) {
-		exp = p.ExpiresAt
-	}
-	if !exp.After(now) {
-		return fmt.Errorf("%w: token already expired", oidc.ErrUnauthenticated)
-	}
 	idleExp := now.Add(b.cfg.SessionIdleTimeout)
 	if idleExp.After(exp) {
 		idleExp = exp
@@ -504,7 +649,11 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 		AMR:           p.AMR,
 		ExpiresAt:     exp,
 		IdleExpiresAt: idleExp,
-	}); err != nil {
+		SignInBegan:   began.UTC(),
+	}); errors.Is(err, incident.ErrForbidden) {
+		// The identity provider has signed this person out since it issued the token.
+		return fmt.Errorf("%w: %w", oidc.ErrUnauthenticated, err)
+	} else if err != nil {
 		return err
 	}
 	b.setSessionCookie(w, rawToken, exp, max(1, int(time.Until(exp).Seconds())))
@@ -654,7 +803,7 @@ func sanitizeCSPDisposition(raw string) string {
 }
 
 func (b *bff) handleCSPReport(w http.ResponseWriter, r *http.Request) {
-	if !b.cspLimit.allow("csp:" + clientIP(r, b.trustedNets)) {
+	if !b.cspLimit.allow("csp:" + clientNetwork(r, b.trustedNets)) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -738,11 +887,18 @@ func (b *bff) handleMoHCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := b.svc.buildMoHReport(r.Context(), fyStr, qStr, minCell)
 	if err != nil {
-		if errors.Is(err, errReportingUnavailable) {
+		var input *reporting.InputError
+		switch {
+		case errors.As(err, &input):
+			http.Error(w, input.Error(), http.StatusBadRequest)
+		case errors.Is(err, errReportingUnavailable):
 			http.Error(w, "reporting store unavailable", http.StatusServiceUnavailable)
-			return
+		default:
+			if r.Context().Err() == nil {
+				b.cfg.Logger.ErrorContext(r.Context(), "report export failed", "err", err)
+			}
+			http.Error(w, "report failed", http.StatusInternalServerError)
 		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var buf bytes.Buffer

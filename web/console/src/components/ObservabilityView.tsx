@@ -31,6 +31,8 @@ interface OpsSnapshot {
   };
 }
 
+const OPS_ANSWER_WITHIN_MS = 15_000;
+
 export function ObservabilityView({ snapshot, role, streamStatus }: ObservabilityViewProps) {
   const opsQuery = useQuery({
     queryKey: ["ops-snapshot", role],
@@ -38,6 +40,8 @@ export function ObservabilityView({ snapshot, role, streamStatus }: Observabilit
       const res = await fetch("/api/v1/ops/snapshot", {
         credentials: "same-origin",
         headers: { Accept: "application/json" },
+        // One that hangs would also hold back every later reading.
+        signal: AbortSignal.timeout(OPS_ANSWER_WITHIN_MS),
       });
       if (!res.ok) {
         throw new Error(`ops snapshot failed (${res.status})`);

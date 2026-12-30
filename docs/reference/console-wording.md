@@ -1,6 +1,6 @@
 # Console wording for sign-off
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-27 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Decision:** [P-10](open-decisions.md#p-10-confirmation-wording-and-the-escalation-chime) · **Status:** not yet approved
 
 This page lists the words that a coordinator reads before an action that cannot be undone, when the console, its connection or a session has a problem, and about [912](#912). Engineers wrote them. The people who run dispatch have not approved them.
 
@@ -40,6 +40,22 @@ When the console cannot read how the call was merged, the button is off and this
 
 > Unable to check how this call was merged, so it cannot be split yet.
 
+## Record that a health centre took the case
+
+Asked by the coordinator and the Medical Director's role, from an open incident, for each health centre that has the request and has not acknowledged it. The coordinator presses "Took the case by phone" when somebody at the centre has said so on the telephone.
+
+> Did {health centre} say by phone that it takes {reference}?
+
+> Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone.
+
+If another health centre took the case before, or the patient has left the scene, the second paragraph reads:
+
+> Sauti calls no other health centre for this case. It may not tell the caller about this one, so tell them yourself. This cannot be undone.
+
+The button reads:
+
+> Record that it takes the case
+
 ## Suspend dispatch
 
 > Suspend dispatch for every incident?
@@ -53,6 +69,20 @@ When the console cannot read how the call was merged, the button is off and this
 The button reads:
 
 > Suspend dispatch now
+
+## Resume dispatch
+
+> Resume dispatch for every incident?
+
+> Responders are alerted at once about every incident that is still open.
+
+> Dispatch was suspended at {time}: {reason}. Check first that the cause is gone.
+
+> Recorded reason: {reason}
+
+The button reads:
+
+> Resume dispatch now
 
 ## Take a responder off active duty
 
@@ -152,11 +182,33 @@ A screen reader announces it once, without the age:
 
 > This part of the page could not be shown ({fault}). This message does not show whether dispatch is working.
 
-**The server did not say whether an action took effect.**
+**The server did not say whether an action took effect.** The console reads the record again by itself. The second line shows when no answer came in 20 seconds.
 
 > {action} was not confirmed.
 
+> The server did not answer in time.
+
 > It may or may not have been recorded. Refresh and check the record before you try again.
+
+**An action needs a fresh sign-in.** The console leaves for the sign-in page and comes back. The first line shows when an incident is open, and the second when none is.
+
+> You come back to this incident. The console does not keep what you entered.
+
+> You come back to this section. The console does not keep what you entered.
+
+**An action was pressed while the device is offline.** The console does not keep it to send later.
+
+> {action} was not sent, because this device is offline. Try again when the connection is back.
+
+**A press on "Refresh" could not read the board.** It follows "Board refresh failed."
+
+> The board shows the last data received.
+
+## Incidents without an exact place
+
+"Tasks & Tool 4" lists the incidents that Sauti placed only by their ward. Dispatch has started on every one of them ([source](../../internal/intake/service.go)).
+
+> Sauti knows only the ward of these incidents. Dispatch does not wait for the exact place: it searches the whole ward. Call the caller back to ask for a landmark.
 
 ## 912
 

@@ -5,7 +5,7 @@
 | Owner | coordinator on duty |
 | Severity | SEV-2 per incident; SEV-1 if it repeats in one area within an hour |
 | Alert / trigger | the coordinator line rings about an `incident.escalated` event (every reason in the table below); `sautictl escalations`; the page `SautiEscalationUnacknowledged` (intake-gw's `sauti_escalation_oldest_unacknowledged_seconds` over 600 s for 1 minute) |
-| Last reviewed: | 2026-11-14 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -60,9 +60,9 @@ The incident is recorded and the search goes on: a responder who switches availa
 3. Was the location ward-level (no landmark)? The search then runs from every zone of the ward, and the location call-back task also applies.
 
 ## Mitigation
-1. Call the caller back through the console's audited reveal. Confirm the location and the patient's condition. The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8. There is none if every call about this case hid its number. If nobody can be reached, go on with steps 2 and 3.
+1. Call the caller back through the console's audited reveal. Confirm the location and the patient's condition. If the caller gave another number to be called back on (screen 8), the dialog offers it first. Otherwise it shows the newest number that this case was reported from. There is none if every call about this case hid its number. If nobody can be reached, go on with steps 2 and 3.
 2. Phone responders known to be near, even those who are not marked available. The console does not show their numbers. A responder whose alert lapsed can still accept it while the role is open.
-3. For a red incident with no transport, call the nearest health centre or ambulance service directly.
+3. For a red incident with no transport, call the nearest health centre or ambulance service directly. If Sauti has sent the case to that centre, and it says that it takes it, record that on the open case with **Took the case by phone**. Sauti then calls no other centre, also when it had given up on this one and gone on to the next. A call that Sauti is already making still arrives, also if the telephone has not rung yet.
 4. Acknowledge the escalation on the console. That records your staff ID, unless somebody has acknowledged it already, on the console or by pressing 1 on the phone. The console has no field for notes. Do not edit alerts or assignments by hand.
 5. If one area keeps escalating, tell the coordinator lead: the area may need more responders, or the stopping rule may be approaching.
 

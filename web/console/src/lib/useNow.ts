@@ -8,10 +8,11 @@ interface Ticker {
 const tickers = new Map<number, Ticker>();
 
 /**
- * The current time, rounded down to `intervalMs`. All callers with the same
- * interval share one timer, so only the component that shows a time re-renders.
+ * What `read` gives now, rounded down to `intervalMs`: this device's time, unless told
+ * otherwise. All callers with the same interval share one timer, so only the component
+ * that shows a time re-renders.
  */
-export function useNow(intervalMs: number): number {
+export function useNow(intervalMs: number, read: () => number = Date.now): number {
   const subscribe = useCallback(
     (listener: () => void) => {
       let ticker = tickers.get(intervalMs);
@@ -37,5 +38,5 @@ export function useNow(intervalMs: number): number {
     },
     [intervalMs],
   );
-  return useSyncExternalStore(subscribe, () => Math.floor(Date.now() / intervalMs) * intervalMs);
+  return useSyncExternalStore(subscribe, () => Math.floor(read() / intervalMs) * intervalMs);
 }

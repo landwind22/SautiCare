@@ -343,16 +343,7 @@ func run(log *slog.Logger) error {
 
 	httpAddr := env.Default("SAUTI_HTTP_ADDR", "127.0.0.1:8081")
 	adminAddr := env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9104")
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
-	apiSrv := &http.Server{
-		Addr:              httpAddr,
-		Handler:           obshttp.Wrap(handler, obshttp.Options{Registry: reg, Service: "console-api"}),
-		Protocols:         protocols,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
+	apiSrv := newAPIServer(httpAddr, handler, reg)
 	adminSrv := &http.Server{
 		Addr:              adminAddr,
 		Handler:           adminMux,
@@ -383,6 +374,23 @@ func run(log *slog.Logger) error {
 	_ = apiSrv.Shutdown(shutCtx)
 	_ = adminSrv.Shutdown(shutCtx)
 	return err
+}
+
+// newAPIServer serves the console. Its Shutdown takes no new connection and then
+// ends every open board, so that the browsers connect to another server at once.
+func newAPIServer(addr string, h *consoleapi.Handler, reg *metrics.Registry) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           obshttp.Wrap(h, obshttp.Options{Registry: reg, Service: "console-api"}),
+		Protocols:         protocols,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	srv.RegisterOnShutdown(h.Close)
+	return srv
 }
 
 // caseDesk builds intake as intake-gw does, with the same rules, places and

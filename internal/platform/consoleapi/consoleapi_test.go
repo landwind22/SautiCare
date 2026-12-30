@@ -76,10 +76,14 @@ type fakeStore struct {
 	snapshotCalls int
 	cursor        int64
 	delErr        error
+	putErr        error
+	refusedPut    opstore.ConsoleSession
+	beforePut     func() // runs before a sign-in is stored
 	incID         uuid.UUID
 	ref           incident.Reference
 	control       opstore.ConsoleDispatchControl
 	phonedIn      map[uuid.UUID]uuid.UUID // incident → who entered it
+	forwardAcks   map[string]uuid.UUID    // health centre → who recorded its answer
 }
 
 func newFakeStore() *fakeStore {
@@ -106,6 +110,7 @@ func (f *fakeStore) ConsoleBoardSnapshot(_ context.Context, _ bool, _ int) (opst
 		Cursor:     opstore.ConsoleBoardCursor{IncidentCount: f.cursor},
 		Control:    f.control,
 		ServerTime: time.Now().UTC(),
+		Sequence:   7_000 + f.cursor,
 		Counts: opstore.ConsoleTaskCounts{
 			ActiveIncidents:   1,
 			LocationCallbacks: 1,
@@ -151,7 +156,7 @@ func (f *fakeStore) ConsoleListLocationCallbacks(_ context.Context, _ int) ([]op
 func (f *fakeStore) ConsoleListRevealLog(_ context.Context, _ int) ([]opstore.ConsoleRevealEntry, error) {
 	return nil, nil
 }
-func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, reason string, _ uuid.UUID) (opstore.ConsoleRevealedPhone, error) {
+func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, number opstore.CallerNumber, reason string, _ uuid.UUID) (opstore.ConsoleRevealedPhone, error) {
 	if id != f.incID || reason == "" {
 		return opstore.ConsoleRevealedPhone{}, incident.ErrNotFound
 	}
@@ -159,10 +164,25 @@ func (f *fakeStore) ConsoleRevealCallerPhone(_ context.Context, id uuid.UUID, re
 	f.reveals++
 	f.mu.Unlock()
 	return opstore.ConsoleRevealedPhone{
-		SessionID:  uuid.NewV7(),
-		Sealed:     crypto.Sealed{Ciphertext: []byte("ct"), KeyID: "dev:1"},
+		Contact:    incident.SealedContact{Sealed: crypto.Sealed{Ciphertext: []byte("ct"), KeyID: "dev:1"}, AAD: crypto.AAD{Table: string(number)}},
 		RevealedAt: time.Now().UTC(),
 	}, nil
+}
+func (f *fakeStore) ConsoleFindIncident(_ context.Context, ref incident.Reference) (uuid.UUID, bool, error) {
+	return f.incID, ref == f.ref, nil
+}
+func (f *fakeStore) ConsoleAcknowledgeForward(_ context.Context, id uuid.UUID, facility string, staff uuid.UUID) (bool, error) {
+	if id != f.incID {
+		return false, incident.ErrNotFound
+	}
+	if _, ok := f.forwardAcks[facility]; ok {
+		return false, nil
+	}
+	if f.forwardAcks == nil {
+		f.forwardAcks = map[string]uuid.UUID{}
+	}
+	f.forwardAcks[facility] = staff
+	return true, nil
 }
 func (f *fakeStore) ConsoleAcknowledgeEscalation(_ context.Context, _ uuid.UUID, _ int64, _ uuid.UUID) error {
 	return nil
@@ -226,6 +246,10 @@ func (f *fakeStore) ConsoleUpdateBreachStage(_ context.Context, id uuid.UUID, st
 	}, nil
 }
 func (f *fakeStore) ConsoleUpsertSession(_ context.Context, hash []byte, sess opstore.ConsoleSession) error {
+	if f.putErr != nil {
+		f.refusedPut = sess
+		return f.putErr
+	}
 	f.mu.Lock()
 	f.sessions[string(hash)] = sess
 	f.mu.Unlock()
@@ -270,10 +294,16 @@ func (f *fakeStore) ConsoleRevokeSessionsBySubject(_ context.Context, subject st
 	}
 	return n, nil
 }
-func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, _ int32) error {
+func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error {
+	if f.beforePut != nil {
+		f.beforePut()
+	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.pending) >= int(maxRows) {
+		return opstore.ErrTooManyPendingAuths
+	}
 	f.pending[string(stateHash)] = pa
-	f.mu.Unlock()
 	return nil
 }
 func (f *fakeStore) ConsoleConsumePendingAuth(_ context.Context, stateHash []byte) (opstore.ConsolePendingAuth, bool, error) {
@@ -282,6 +312,14 @@ func (f *fakeStore) ConsoleConsumePendingAuth(_ context.Context, stateHash []byt
 	pa, ok := f.pending[string(stateHash)]
 	delete(f.pending, string(stateHash))
 	return pa, ok, nil
+}
+func (f *fakeStore) ConsoleOpenPendingAuths(_ context.Context, stateHashes [][]byte) ([][]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(stateHashes), func(h []byte) bool {
+		_, ok := f.pending[string(h)]
+		return !ok
+	}), nil
 }
 func (f *fakeStore) ConsoleApplyBackchannelLogout(_ context.Context, issuer, jti, sid, subject string, expiresAt time.Time) (bool, int, error) {
 	f.mu.Lock()
@@ -304,16 +342,15 @@ func (f *fakeStore) ConsoleApplyBackchannelLogout(_ context.Context, issuer, jti
 func (f *fakeStore) ConsoleGazetteerSnapshot(_ context.Context) (opstore.ConsoleGazetteer, error) {
 	return opstore.ConsoleGazetteer{Version: "test-v1", Status: "placeholder"}, nil
 }
-func (f *fakeStore) SuspendDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
+
+// DecideDispatch keeps the rule of op.decide_dispatch.
+func (f *fakeStore) DecideDispatch(_ context.Context, suspend bool, reason string, staff uuid.UUID, seen dispatch.Control) (bool, error) {
 	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: true, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
-	return true, nil
-}
-func (f *fakeStore) ResumeDispatch(_ context.Context, reason string, staff uuid.UUID) (bool, error) {
-	f.mu.Lock()
-	f.control = opstore.ConsoleDispatchControl{Suspended: false, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	if !f.control.ChangedAt.Equal(seen.At) || f.control.Suspended == suspend {
+		return false, nil
+	}
+	f.control = opstore.ConsoleDispatchControl{Suspended: suspend, Reason: reason, StaffID: &staff, ChangedAt: time.Now().UTC()}
 	return true, nil
 }
 func (f *fakeStore) AlertHistoryFor(_ context.Context, _ uuid.UUID, _ int) ([]dispatch.AlertHistory, error) {
@@ -571,7 +608,7 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 	first, err := stream.Receive()
-	if err != nil || first.GetSnapshot().GetSequence() == 0 {
+	if err != nil || first.GetSnapshot().GetSequence() < 7_000 {
 		t.Fatalf("WatchBoard first frame failed: %v", err)
 	}
 	st.mu.Lock()
@@ -606,9 +643,16 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = logoutResp.Body.Close()
-	_, err = stream.Receive()
-	var ce *connect.Error
-	if !errors.As(err, &ce) || ce.Code() != connect.CodeUnauthenticated {
+	// The board ends without an error, because the browser may hold a new session.
+	// This one does not, and opens no other.
+	if _, err = stream.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected WatchBoard to end after logout, got %v", err)
+	}
+	again, err := coordClient.WatchBoard(context.Background(), &v1.WatchBoardRequest{})
+	if err == nil {
+		_, err = again.Receive()
+	}
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("expected WatchBoard Unauthenticated after logout, got %v", err)
 	}
 

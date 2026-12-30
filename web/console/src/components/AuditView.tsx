@@ -1,16 +1,20 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { PauseCircle, PlayCircle, ShieldCheck } from "lucide-react";
 import { useState } from "react";
-import type {
-  BoardSnapshot,
-  ListControlLogResponse,
-  ListRevealLogResponse,
+import {
+  type BoardSnapshot,
+  CallerNumber,
+  type DispatchControlState,
+  type ListControlLogResponse,
+  type ListRevealLogResponse,
 } from "../gen/sauti/v1/console_pb";
 import { type ConsoleRole, canControlDispatch, canViewRevealLog, ROLE_LABELS } from "../lib/auth";
 import { consoleClient } from "../lib/client";
+import { codeProblem } from "../lib/codes";
 import { formatEAT } from "../lib/format";
 import { shortId } from "../lib/ids";
 import { labelFor } from "../lib/labels";
+import { useFollowedQuery, useListFollows } from "../lib/useFollowedQuery";
 import { Button } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -22,7 +26,7 @@ import { Empty, QueryState } from "../ui/QueryState";
 interface AuditViewProps {
   snapshot: BoardSnapshot | null;
   role: ConsoleRole | undefined;
-  onMutated: () => Promise<void>;
+  onMutated: () => Promise<unknown>;
 }
 
 const CONTROL_COLUMNS: Column<ListControlLogResponse["entries"][number]>[] = [
@@ -44,29 +48,51 @@ const REVEAL_COLUMNS: Column<ListRevealLogResponse["entries"][number]>[] = [
     ),
   },
   { header: "Reason", cell: (e) => labelFor(e.reason) },
+  {
+    header: "Number",
+    cell: (e) => (e.number === CallerNumber.CALLBACK ? "To call back" : "Rang from"),
+  },
   { header: "Staff", cell: (e) => <span className="font-mono">{shortId(e.staffId)}</span> },
   { header: "Time (EAT)", cell: (e) => formatEAT(e.revealedAt) },
 ];
 
-function DispatchControl({ suspended, onChanged }: { suspended: boolean; onChanged: () => void }) {
+function DispatchControl({
+  control,
+  onChanged,
+}: {
+  control: DispatchControlState;
+  onChanged: () => void;
+}) {
+  const { suspended } = control;
   const [reason, setReason] = useState("");
-  const [confirming, setConfirming] = useState(false);
+  // The state that the question was asked about. A newer one may arrive behind the open
+  // dialog, and the answer must not count for it: the server refuses it then.
+  const [asked, setAsked] = useState<DispatchControlState | null>(null);
   const reasonField = useFieldError();
   const outcome = useOutcome();
 
-  const toggleMut = useMutation({
-    mutationFn: async (suspend: boolean) => {
-      const request = { reason: reason.trim() };
-      if (suspend) await consoleClient.suspendDispatch(request);
-      else await consoleClient.resumeDispatch(request);
+  const decide = useMutation({
+    mutationFn: async (seen: DispatchControlState) => {
+      const request = { reason: reason.trim(), seenChangedAt: seen.changedAt };
+      if (seen.suspended) await consoleClient.resumeDispatch(request);
+      else await consoleClient.suspendDispatch(request);
     },
-    onSuccess: (_data, suspend) => {
+    onSuccess: (_data, seen) => {
       setReason("");
-      outcome.succeed(suspend ? "Dispatch suspended." : "Dispatch resumed.");
-      onChanged();
+      outcome.succeed(seen.suspended ? "Dispatch resumed." : "Dispatch suspended.");
     },
-    onError: (err, suspend) => outcome.fail(err, suspend ? "Suspend dispatch" : "Resume dispatch"),
+    onError: (err, seen) =>
+      outcome.fail(err, seen.suspended ? "Resume dispatch" : "Suspend dispatch"),
+    // After a refusal too: another decision then stands, and the page must show it.
+    onSettled: onChanged,
   });
+  const question = {
+    onCancel: () => setAsked(null),
+    onConfirm: () => {
+      setAsked(null);
+      if (asked) decide.mutate(asked);
+    },
+  };
 
   return (
     <div className="space-y-3">
@@ -75,14 +101,16 @@ function DispatchControl({ suspended, onChanged }: { suspended: boolean; onChang
         className="flex flex-col gap-2 sm:flex-row sm:items-end"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!reasonField.check(reason.trim() ? null : "Enter a reason for the register")) return;
-          if (suspended) toggleMut.mutate(false);
-          else setConfirming(true);
+          const problem = reason.trim()
+            ? codeProblem(reason, "outcome")
+            : "Enter a reason for the register";
+          if (reasonField.check(problem)) setAsked(control);
         }}
       >
         <TextField
           label="Dispatch control reason"
           hideLabel
+          hint="A short code for the register, such as network_outage or drill_over"
           placeholder={
             suspended ? "Reason for resuming dispatch" : "Reason for suspending dispatch"
           }
@@ -96,21 +124,17 @@ function DispatchControl({ suspended, onChanged }: { suspended: boolean; onChang
           type="submit"
           variant={suspended ? "primary" : "danger"}
           icon={suspended ? PlayCircle : PauseCircle}
-          busy={toggleMut.isPending}
+          busy={decide.isPending}
         >
           {suspended ? "Resume dispatch" : "Suspend dispatch"}
         </Button>
       </form>
       <OutcomeNotice controls={outcome} />
-      {confirming ? (
+      {asked && !asked.suspended ? (
         <ConfirmDialog
           title="Suspend dispatch for every incident?"
           confirmLabel="Suspend dispatch now"
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
-            setConfirming(false);
-            toggleMut.mutate(true);
-          }}
+          {...question}
         >
           <p>
             Intake continues and records are kept, but no responder is alerted and nothing new is
@@ -123,22 +147,41 @@ function DispatchControl({ suspended, onChanged }: { suspended: boolean; onChang
           </p>
         </ConfirmDialog>
       ) : null}
+      {asked?.suspended ? (
+        <ConfirmDialog
+          title="Resume dispatch for every incident?"
+          confirmLabel="Resume dispatch now"
+          {...question}
+        >
+          <p>Responders are alerted at once about every incident that is still open.</p>
+          <p>
+            Dispatch was suspended at {formatEAT(asked.changedAt)}: <strong>{asked.reason}</strong>.
+            Check first that the cause is gone.
+          </p>
+          <p>
+            Recorded reason: <strong>{reason.trim()}</strong>
+          </p>
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }
 
 export function AuditView({ snapshot, role, onMutated }: AuditViewProps) {
-  const controlLogQuery = useQuery({
-    queryKey: ["control-log", role],
-    queryFn: async () => consoleClient.listControlLog({ limit: 100 }),
-  });
-  const revealLogQuery = useQuery({
-    queryKey: ["reveal-log", role],
-    queryFn: async () => consoleClient.listRevealLog({ limit: 100 }),
-    enabled: canViewRevealLog(role),
-  });
-
   const control = snapshot?.control;
+  const controlLog = useFollowedQuery(["control-log", role], async (options) =>
+    consoleClient.listControlLog({ limit: 100 }, options),
+  );
+  const controlLogQuery = controlLog.query;
+  useListFollows(controlLog.follow, String(control?.changedAt?.seconds ?? ""));
+  const revealLog = useFollowedQuery(
+    ["reveal-log", role],
+    async (options) => consoleClient.listRevealLog({ limit: 100 }, options),
+    canViewRevealLog(role),
+  );
+  const revealLogQuery = revealLog.query;
+  useListFollows(revealLog.follow);
+
   const [state, stateClass] = !control
     ? ["Unavailable", "text-muted"]
     : control.suspended
@@ -164,7 +207,7 @@ export function AuditView({ snapshot, role, onMutated }: AuditViewProps) {
           </p>
         ) : control ? (
           <DispatchControl
-            suspended={control.suspended}
+            control={control}
             onChanged={() => {
               void controlLogQuery.refetch();
               void onMutated();

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -38,6 +39,41 @@ func sendWithDeadline(ctx context.Context, send func(*v1.WatchBoardResponse) err
 	return send(resp)
 }
 
+// streamSlots counts the open boards.
+type streamSlots struct {
+	mu        sync.Mutex
+	total     int
+	bySession map[string]int
+}
+
+// takeStream limits the open boards in total and for each session, so that one
+// session cannot keep the others from a live board.
+func (s *Service) takeStream(session string) (release func(), err error) {
+	count := func(by int) {
+		s.streams.total += by
+		if s.streams.bySession[session] += by; s.streams.bySession[session] == 0 {
+			delete(s.streams.bySession, session)
+		}
+		if s.metrics != nil {
+			s.metrics.activeStreams.Set(float64(s.streams.total))
+		}
+	}
+	s.streams.mu.Lock()
+	defer s.streams.mu.Unlock()
+	if s.streams.total >= s.cfg.MaxConcurrentStreams {
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many active board streams")
+	}
+	if s.streams.bySession[session] >= maxStreamsPerSession {
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many live boards for one sign-in: close a tab")
+	}
+	count(1)
+	return func() {
+		s.streams.mu.Lock()
+		defer s.streams.mu.Unlock()
+		count(-1)
+	}, nil
+}
+
 // WatchBoard streams consistent, role-filtered board snapshots via the shared
 // single-flight BoardHub while enforcing passive session/idle checks and
 // per-write deadlines without proxy buffering.
@@ -51,25 +87,16 @@ func (s *Service) WatchBoard(ctx context.Context, req *v1.WatchBoardRequest, str
 		info.ResponseHeader().Set("Cache-Control", "no-store")
 	}
 	sessHash, hasHash := sessionHashFromContext(ctx)
+	release, err := s.takeStream(string(sessHash))
+	if err != nil {
+		return err
+	}
+	defer release()
 	if !p.ExpiresAt.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, p.ExpiresAt)
 		defer cancel()
 	}
-	curActive := s.activeStreams.Add(1)
-	if curActive > int64(s.cfg.MaxConcurrentStreams) {
-		s.activeStreams.Add(-1)
-		return connect.NewError(connect.CodeResourceExhausted, "too many active board streams")
-	}
-	if s.metrics != nil {
-		s.metrics.activeStreams.Set(float64(curActive))
-	}
-	defer func() {
-		left := s.activeStreams.Add(-1)
-		if s.metrics != nil {
-			s.metrics.activeStreams.Set(float64(left))
-		}
-	}()
 
 	frames, unsub := s.hub.subscribe(req.GetIncludeTerminal())
 	defer unsub()
@@ -82,6 +109,8 @@ func (s *Service) WatchBoard(ctx context.Context, req *v1.WatchBoardRequest, str
 		select {
 		case <-ctx.Done():
 			return streamContextExitErr(p)
+		case <-s.closed:
+			return nil // no error: the browser connects again, to a server that runs
 		case <-checkTick.C:
 			if hasHash && s.cfg.SessionStore != nil {
 				sess, ok, err := s.cfg.SessionStore.ConsoleLookupSession(ctx, sessHash, false, 0)
@@ -91,8 +120,13 @@ func (s *Service) WatchBoard(ctx context.Context, req *v1.WatchBoardRequest, str
 					}
 					return mapConnectErr(err)
 				}
+				if !ok {
+					// A new sign-in in another tab has replaced the session, or it has
+					// ended. The browser connects again and finds out which.
+					return nil
+				}
 				now := time.Now().UTC()
-				if !ok || !oidc.Role(sess.Role).Valid() || !sess.ExpiresAt.After(now) || (!sess.IdleExpiresAt.IsZero() && !sess.IdleExpiresAt.After(now)) {
+				if !oidc.Role(sess.Role).Valid() || !sess.ExpiresAt.After(now) || (!sess.IdleExpiresAt.IsZero() && !sess.IdleExpiresAt.After(now)) {
 					return connect.NewError(connect.CodeUnauthenticated, "session expired or revoked")
 				}
 			}

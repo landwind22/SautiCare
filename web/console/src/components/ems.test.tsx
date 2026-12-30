@@ -357,7 +357,7 @@ it("marks on the board what 912 has not confirmed, and who waits for an ambulanc
       role={ROLE}
       includeTerminal={false}
       onToggleTerminal={() => {}}
-      onRefresh={async () => {}}
+      onRefresh={async () => true}
     />,
   );
   const states = [...container.querySelectorAll("tbody tr")].map(

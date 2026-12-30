@@ -11,13 +11,14 @@ import { Button, LinkButton } from "../ui/Button";
 import { type Column, DataTable } from "../ui/DataTable";
 import { Elapsed } from "../ui/Elapsed";
 import { CheckboxField, SelectField, TextField, ToggleGroup } from "../ui/Field";
-import { Notice, OutcomeNotice, useOutcome } from "../ui/Notice";
+import { Notice, type OutcomeControls, OutcomeNotice, useOutcome } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Empty } from "../ui/QueryState";
 import { Stat, StatGrid } from "../ui/Stat";
 import { EmsBadges } from "./EmsIncident";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FacilityMap } from "./FacilityMap";
+import { digitsOf, FindCase, typedReference } from "./FindCase";
 import { IncidentDrawer } from "./IncidentDrawer";
 
 interface BoardViewProps {
@@ -25,7 +26,10 @@ interface BoardViewProps {
   role: ConsoleRole | undefined;
   includeTerminal: boolean;
   onToggleTerminal: (next: boolean) => void;
-  onRefresh: () => Promise<void>;
+  /** Resolves to false when the board could not be read. */
+  onRefresh: () => Promise<boolean>;
+  /** Open from the start, when a sign-in came back to it. */
+  initialIncidentId?: string | null;
 }
 
 const NO_INCIDENTS: IncidentSummary[] = [];
@@ -61,11 +65,13 @@ const NO_FILTERS: Filters = {
 
 function applyFilters(incidents: IncidentSummary[], f: Filters): IncidentSummary[] {
   const q = f.search.trim().toLowerCase();
+  const digits = digitsOf(q);
   const list = incidents.filter((i) => {
     if (f.severity !== "all" && i.severity !== f.severity) return false;
     if (f.category !== "all" && i.category !== f.category) return false;
     if (f.escalatedOnly && !i.escalated) return false;
     if (!q) return true;
+    if (digits && digitsOf(i.reference).includes(digits)) return true;
     const text = [i.reference, i.ward, i.landmark, labelFor(i.category), labelFor(i.state)];
     return text.join(" ").toLowerCase().includes(q);
   });
@@ -137,26 +143,40 @@ function queueColumns(onOpen: (id: string) => void): Column<IncidentSummary>[] {
   ];
 }
 
+/** Each button waits for its own answer, so one that does not come holds up no other. */
 function AcknowledgeButton({
-  reference,
-  busy,
-  onAcknowledge,
+  escalation,
+  settled,
+  outcome,
+  onAcknowledged,
 }: {
-  reference: string;
-  busy: boolean;
-  onAcknowledge: () => void;
+  escalation: EscalationItem;
+  settled: boolean;
+  outcome: OutcomeControls;
+  onAcknowledged: () => void;
 }) {
   const ref = useRef<HTMLButtonElement | null>(null);
   const standsStill = useStandsStill(ref, SETTLE_MS);
+  const { incidentId, reference, seq } = escalation;
+  const { mutate, isPending } = useMutation({
+    mutationFn: async () => {
+      await consoleClient.acknowledgeEscalation({ incidentId, seq });
+    },
+    onSuccess: () => {
+      outcome.succeed(`Escalation on ${reference} acknowledged.`);
+      onAcknowledged();
+    },
+    onError: (err) => outcome.fail(err, `Acknowledge ${reference}`),
+  });
   return (
     <Button
       ref={ref}
       variant="primary"
       icon={Check}
-      busy={busy}
+      busy={isPending || !settled}
       onClick={(e) => {
         // A key press (detail 0) goes to the focused button, wherever it has moved.
-        if (e.detail === 0 || standsStill()) onAcknowledge();
+        if (e.detail === 0 || standsStill()) mutate();
       }}
     >
       Acknowledge<span className="sr-only"> {reference}</span>
@@ -167,33 +187,27 @@ function AcknowledgeButton({
 function Escalations({
   items,
   role,
+  outcome,
   onOpen,
   onRefresh,
 }: {
   items: EscalationItem[];
   role: ConsoleRole | undefined;
+  outcome: OutcomeControls;
   onOpen: (id: string) => void;
-  onRefresh: () => Promise<void>;
+  onRefresh: () => Promise<boolean>;
 }) {
-  const outcome = useOutcome();
   const groupRef = useRef<HTMLDivElement | null>(null);
   // Cards move when one arrives or leaves. A press already on its way must not
   // acknowledge an escalation that has just slid under the pointer.
   const settled = useSettled(items.map((i) => `${i.incidentId}-${i.seq}`).join(), SETTLE_MS);
-  const ackMut = useMutation({
-    mutationFn: async (esc: EscalationItem) => {
-      await consoleClient.acknowledgeEscalation({ incidentId: esc.incidentId, seq: esc.seq });
-    },
-    onSuccess: (_data, esc) => {
-      outcome.succeed(`Escalation on ${esc.reference} acknowledged.`);
-      // The pressed button is about to go, and focus would fall to the top of the page.
-      if (groupRef.current?.contains(document.activeElement)) {
-        groupRef.current.focus({ preventScroll: true });
-      }
-      void onRefresh();
-    },
-    onError: (err, esc) => outcome.fail(err, `Acknowledge ${esc.reference}`),
-  });
+  const onAcknowledged = () => {
+    // The pressed button is about to go, and focus would fall to the top of the page.
+    if (groupRef.current?.contains(document.activeElement)) {
+      groupRef.current.focus({ preventScroll: true });
+    }
+    void onRefresh();
+  };
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls
@@ -228,9 +242,10 @@ function Escalations({
                 </div>
                 {canControlDispatch(role) ? (
                   <AcknowledgeButton
-                    reference={esc.reference}
-                    busy={ackMut.isPending || !settled}
-                    onAcknowledge={() => ackMut.mutate(esc)}
+                    escalation={esc}
+                    settled={settled}
+                    outcome={outcome}
+                    onAcknowledged={onAcknowledged}
                   />
                 ) : null}
               </li>
@@ -281,10 +296,12 @@ export function BoardView({
   includeTerminal,
   onToggleTerminal,
   onRefresh,
+  initialIncidentId = null,
 }: BoardViewProps) {
   const [filters, setFilters] = useState(NO_FILTERS);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(initialIncidentId);
   const [refreshing, setRefreshing] = useState(false);
+  const outcome = useOutcome(onRefresh);
   const change = (patch: Partial<Filters>) => setFilters((prev) => ({ ...prev, ...patch }));
 
   const gazQuery = useQuery({
@@ -312,8 +329,11 @@ export function BoardView({
 
   const refresh = async () => {
     setRefreshing(true);
-    await onRefresh();
+    const read = await onRefresh();
     setRefreshing(false);
+    if (!read) {
+      outcome.fail(new Error("The board shows the last data received."), "Board refresh");
+    }
   };
 
   return (
@@ -321,6 +341,7 @@ export function BoardView({
       <Escalations
         items={snapshot?.escalations ?? []}
         role={role}
+        outcome={outcome}
         onOpen={setSelectedId}
         onRefresh={onRefresh}
       />
@@ -395,6 +416,10 @@ export function BoardView({
             {snapshot && filtersActive ? `Showing ${filtered.length} of ${incidents.length}` : ""}
           </p>
         </div>
+        <FindCase
+          reference={filtered.length === 0 ? typedReference(filters.search) : ""}
+          onOpen={setSelectedId}
+        />
 
         {snapshot === null ? (
           <Empty>
@@ -435,6 +460,7 @@ export function BoardView({
           incidentId={selectedId}
           role={role}
           incidents={incidents}
+          escalations={snapshot?.escalations}
           onClose={() => setSelectedId(null)}
           onMutated={() => void onRefresh()}
         />

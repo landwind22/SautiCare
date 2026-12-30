@@ -5,7 +5,7 @@
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (dispatch continues on USSD and voice if console login is down) |
 | Alert / trigger | Coordinators cannot complete `/auth/login`, OIDC discovery errors, or MFA assurance rejections |
-| Last reviewed: | 2026-12-24 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -16,6 +16,10 @@ Restore coordinator OIDC login against a real HTTPS IdP. This runbook does not d
 - `/auth/login` returns 503 (`OIDC is not configured`) or 502 (`identity provider unavailable`).
 - Logs show discovery, nonce, ID-token `iss`, audience, or MFA assurance failures. Authorization-response `iss` failures return HTTP 401 without a dedicated log line.
 - Production process exits at start because the issuer is HTTP, loopback, missing a client secret, or `SAUTI_OIDC_REQUIRE_MFA=false`.
+
+- `/auth/login` returns 429. `too many login attempts`: one network can begin 10 sign-ins at once, and after that 20 in a minute. `too many unfinished sign-ins from this network`: 32 that were begun and not finished in 5 minutes. A network is an IPv4 address or an IPv6 `/64`, so everybody behind one router counts together. Wait 5 minutes. If it comes back, find out which computer sends them, and check `SAUTI_TRUSTED_PROXY_CIDRS`: without it, everybody counts as the proxy.
+- `/auth/login` returns 503 `too many pending logins`: 1,024 unfinished sign-ins from all networks together. They run out after 5 minutes.
+- A link to `/auth/login` on another site, such as a tile at the identity provider, opens the console's sign-in page and not the provider's. That is intended ([ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md)). Press **Continue with SSO (OIDC)** there.
 
 ## Impact
 Coordinators cannot open the console. USSD and voice intake continue. Do not enable `SAUTI_CONSOLE_DEV_AUTH` in production.

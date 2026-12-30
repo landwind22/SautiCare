@@ -209,7 +209,7 @@ func Build(records []IncidentRecord, controls []ControlEvent, gaz location.File,
 		minCell = DefaultMinCellSize
 	}
 	if minCell < DefaultMinCellSize {
-		return Report{}, fmt.Errorf("reporting: min_cell_size %d must be at least %d", minCell, DefaultMinCellSize)
+		return Report{}, inputErrorf("reporting: min_cell_size %d must be at least %d", minCell, DefaultMinCellSize)
 	}
 
 	wardOU := make(map[string]string, len(gaz.Wards))

@@ -14,6 +14,7 @@ service ConsoleService {
   rpc GetBoardSnapshot(GetBoardSnapshotRequest) returns (GetBoardSnapshotResponse);
   rpc WatchBoard(WatchBoardRequest) returns (stream WatchBoardResponse);
   rpc GetIncident(GetIncidentRequest) returns (GetIncidentResponse);
+  rpc FindIncident(FindIncidentRequest) returns (FindIncidentResponse);
   rpc GetEMSLink(GetEMSLinkRequest) returns (GetEMSLinkResponse);
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   rpc ListControlLog(ListControlLogRequest) returns (ListControlLogResponse);
@@ -23,6 +24,7 @@ service ConsoleService {
   rpc ResumeDispatch(ResumeDispatchRequest) returns (ResumeDispatchResponse);
   rpc SplitIncident(SplitIncidentRequest) returns (SplitIncidentResponse);
   rpc AcknowledgeEscalation(AcknowledgeEscalationRequest) returns (AcknowledgeEscalationResponse);
+  rpc AcknowledgeForward(AcknowledgeForwardRequest) returns (AcknowledgeForwardResponse);
   rpc RevealCallerPhone(RevealCallerPhoneRequest) returns (RevealCallerPhoneResponse);
   rpc CloseIncident(CloseIncidentRequest) returns (CloseIncidentResponse);
   rpc GetCaseForm(GetCaseFormRequest) returns (GetCaseFormResponse);
@@ -205,6 +207,9 @@ message TaskCounts {
 }
 
 message BoardSnapshot {
+  // Given by the database, and larger for each later read. Of two boards, the one with the
+  // larger number is the newer one, whatever their times say: a clock can be set back. It
+  // has gaps.
   int64 sequence = 1;
   google.protobuf.Timestamp generated_at = 2;
   DispatchControlState control = 3;
@@ -219,6 +224,17 @@ message BoardSnapshot {
 }
 
 message GetIncidentRequest {
+  string incident_id = 1;
+}
+
+message FindIncidentRequest {
+  // 10 digits; spaces and dashes do not matter. The last digit checks the others,
+  // so a mistyped reference is InvalidArgument, not an empty answer.
+  string reference = 1;
+}
+
+message FindIncidentResponse {
+  // Empty when no case, open or closed, has the reference.
   string incident_id = 1;
 }
 
@@ -258,6 +274,10 @@ message ForwardView {
   google.protobuf.Timestamp sent_at = 3;
   google.protobuf.Timestamp acknowledged_at = 4;
   google.protobuf.Timestamp timed_out_at = 5;
+  // Of the health centre, as in GetGazetteerResponse. Empty when it has left the
+  // gazetteer.
+  string name = 6;
+  string phone = 7;
 }
 
 message IncidentDetail {
@@ -266,6 +286,8 @@ message IncidentDetail {
   repeated AlertView alerts = 3;
   repeated AssignmentView assignments = 4;
   repeated ForwardView forwards = 5;
+  // The caller gave another number to be called back on.
+  bool callback_number_given = 6;
 }
 
 message GetCaseFormRequest {}
@@ -443,6 +465,7 @@ message RevealLogEntry {
   string staff_id = 4;
   string reason = 5;
   google.protobuf.Timestamp revealed_at = 6;
+  CallerNumber number = 7;
 }
 
 message ListRevealLogResponse {
@@ -451,10 +474,16 @@ message ListRevealLogResponse {
 
 message SuspendDispatchRequest {
   string reason = 1;
+  // Required: DispatchControlState.changed_at of the decision that the person
+  // was shown. Once another decision stands, the request changes nothing and is
+  // Aborted.
+  google.protobuf.Timestamp seen_changed_at = 2;
 }
 
 message ResumeDispatchRequest {
   string reason = 1;
+  // Required, as in SuspendDispatchRequest.
+  google.protobuf.Timestamp seen_changed_at = 2;
 }
 
 message SplitIncidentRequest {
@@ -485,6 +514,17 @@ message AcknowledgeEscalationResponse {
   bool acknowledged = 1;
 }
 
+// A person at the health centre said by telephone that it takes the case.
+message AcknowledgeForwardRequest {
+  string incident_id = 1;
+  string facility_id = 2;
+}
+
+message AcknowledgeForwardResponse {
+  // False when the acknowledgement was on record already.
+  bool recorded = 1;
+}
+
 enum RevealReason {
   REVEAL_REASON_UNSPECIFIED = 0;
   REVEAL_REASON_CALLBACK = 1;
@@ -493,9 +533,19 @@ enum RevealReason {
   REVEAL_REASON_LEGAL_ORDER = 4;
 }
 
+enum CallerNumber {
+  // As CALLER_NUMBER_RANG_FROM: what a page from before this field asks for.
+  CALLER_NUMBER_UNSPECIFIED = 0;
+  // The newest number that the case was reported from.
+  CALLER_NUMBER_RANG_FROM = 1;
+  // The other number that the caller gave to be called back on.
+  CALLER_NUMBER_CALLBACK = 2;
+}
+
 message RevealCallerPhoneRequest {
   string incident_id = 1;
   RevealReason reason = 2;
+  CallerNumber number = 3;
 }
 
 message RevealCallerPhoneResponse {

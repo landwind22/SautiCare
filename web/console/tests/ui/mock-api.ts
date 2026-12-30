@@ -38,6 +38,26 @@ const ago = (ms: number) => timestampFromMs(Date.now() - ms);
 const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
 const uuid = (n: number) => `01930000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
+/** This case has ended, so the board does not list it and only a search finds it. */
+const CLOSED = { n: 78, reference: "178-204-7783" };
+
+/** As internal/incident/damm.go: the server refuses a reference whose last digit does not fit. */
+const DAMM = [
+  "0317598642",
+  "7092154863",
+  "4206871359",
+  "1750983426",
+  "6123045978",
+  "3674209581",
+  "5869720134",
+  "8945362017",
+  "9438617205",
+  "2581436790",
+];
+const isReference = (digits: string) =>
+  /^\d{10}$/.test(digits) &&
+  [...digits].reduce((row, digit) => DAMM[Number(row)]?.[Number(digit)] ?? "", "0") === "0";
+
 const WARDS = ["Bwaise I", "Bwaise II", "Kawempe I", "Kazo-Angola", "Makerere III", "Mulago II"];
 const STATES = ["triaged", "dispatching", "assigned", "on_scene", "transporting"];
 const CATEGORIES = ["obstetric", "trauma", "acute_medical", "poisoning", "other"];
@@ -270,7 +290,11 @@ const RPC: Record<string, Handler> = {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {
       detail: {
-        incident: { ...incident(n), t3: ago(MIN) },
+        incident: {
+          ...incident(n),
+          t3: ago(MIN),
+          ...(n === CLOSED.n ? { state: "closed", reference: CLOSED.reference } : {}),
+        },
         events: [
           {
             seq: 1n,
@@ -335,10 +359,31 @@ const RPC: Record<string, Handler> = {
           },
         ],
         assignments: [{ role: "vht", responderId: uuid(502), acceptedAt: ago(3 * MIN) }],
-        forwards: [{ facilityId: "fac-mulago-nrh", gazetteerVersion: "g1", sentAt: ago(2 * MIN) }],
+        forwards: [
+          {
+            facilityId: "fac-kawempe-nrh",
+            gazetteerVersion: "g1",
+            sentAt: ago(4 * MIN),
+            timedOutAt: ago(3 * MIN),
+            name: "Kawempe National Referral Hospital",
+            phone: "+256700000001",
+          },
+          {
+            facilityId: "fac-mulago-nrh",
+            gazetteerVersion: "g1",
+            sentAt: ago(2 * MIN),
+            name: "Mulago National Referral Hospital",
+            phone: "+256700000002",
+          },
+        ],
+        callbackNumberGiven: n === 0,
       },
     };
   }),
+  FindIncident: reply(pb.FindIncidentResponseSchema, (b) => ({
+    incidentId: b["reference"] === CLOSED.reference.replaceAll("-", "") ? uuid(CLOSED.n) : "",
+  })),
+  AcknowledgeForward: reply(pb.AcknowledgeForwardResponseSchema, () => ({ recorded: true })),
   ListTasks: reply(pb.ListTasksResponseSchema, (_b, s) =>
     s === "empty"
       ? {}
@@ -592,6 +637,7 @@ function session(role: string, s: Scenario, extended: boolean) {
 
 const server = createServer(async (req, res) => {
   res.setHeader("Content-Security-Policy", CSP);
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   const url = new URL(req.url ?? "/", "http://localhost");
   const jar = cookies(req);
   const scenario = (jar["mock_scenario"] ?? process.env["MOCK_SCENARIO"] ?? "busy") as Scenario;
@@ -613,6 +659,19 @@ const server = createServer(async (req, res) => {
       "mock_opened=; Path=/; Max-Age=0",
     ]);
     return json(res, 200, session(next, scenario, false));
+  }
+  // A sign-in leaves for another site, and comes back to "/" as the server's callback does.
+  if (url.pathname === "/auth/login") {
+    res.writeHead(302, { Location: `http://localhost:${PORT}/sign-in-elsewhere` });
+    return res.end();
+  }
+  if (url.pathname === "/sign-in-elsewhere") {
+    res.writeHead(200, { "Content-Type": MIME[".html"] });
+    return res.end(`<a href="http://127.0.0.1:${PORT}/auth/callback">Continue</a>`);
+  }
+  if (url.pathname === "/auth/callback") {
+    res.writeHead(302, { Location: "/" });
+    return res.end();
   }
   if (url.pathname === "/auth/logout") {
     res.setHeader("Set-Cookie", "mock_role=; Path=/; Max-Age=0");
@@ -657,14 +716,11 @@ const server = createServer(async (req, res) => {
     if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
       res.appendHeader("Set-Cookie", "mock_extended=1; Path=/");
     const handler = RPC[method];
+    const body = raw.length ? JSON.parse(raw.toString()) : {};
+    if (method === "FindIncident" && !isReference(body.reference))
+      return json(res, 400, { code: "invalid_argument", message: "no case has this reference" });
     // Writes answer with an empty message: the UI refetches, tests assert the request.
-    return json(
-      res,
-      200,
-      handler
-        ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario, Date.now() - opened)
-        : {},
-    );
+    return json(res, 200, handler ? handler(body, scenario, Date.now() - opened) : {});
   }
 
   if (url.pathname === "/map-style.json") {
