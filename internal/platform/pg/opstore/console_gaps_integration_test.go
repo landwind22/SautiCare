@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -344,5 +345,57 @@ func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	}
 	if old.board.Sequence <= 0 || old.board.Sequence >= fresh.Sequence {
 		t.Errorf("the older board has number %d and the newer one %d", old.board.Sequence, fresh.Sequence)
+	}
+}
+
+// The coordinators call back who did not get an SMS. The query for that is in a
+// runbook, and it must also find a message that nobody settled.
+func TestTheRunbookFindsEachCallerWhoMayHaveNoSMS(t *testing.T) {
+	page, err := os.ReadFile("../../../../docs/runbooks/sms-gateway-down.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, query, _ := strings.Cut(string(page), "```sql\n")
+	query, _, found := strings.Cut(query, "```")
+	if !found || !strings.Contains(query, "op.notice_attempts") {
+		t.Fatalf("the first query of the runbook is another one: %s", query)
+	}
+	r := newDispatchRig(t)
+	ctx := bounded(t)
+	db := r.c.Superuser(t, pg.StoreOperational)
+	if _, err := db.Exec(ctx, "INSERT INTO op.caller_notices (incident_id, kind, created_at) VALUES ($1, 'helper_on_the_way', now())", r.incident.String()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		status, delivery string
+		age              time.Duration
+		want             int
+	}{
+		{"claimed", "", 0, 0},
+		{"claimed", "", 2 * time.Minute, 1},
+		{"sent", "", 2 * time.Minute, 0},
+		{"sent", "Success", 2 * time.Minute, 0},
+		{"sent", "Failed", 2 * time.Minute, 1},
+		{"failed", "", 0, 1},
+		{"unknown", "", 0, 1},
+	} {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO op.notice_attempts (id, incident_id, kind, channel, status, delivery_status, claimed_at, settled_at)
+			VALUES (uuidv7(), $1, 'helper_on_the_way', 'sms', $2, nullif($3, ''), now() - $4 * interval '1 second', CASE WHEN $2 <> 'claimed' THEN now() END)`,
+			r.incident.String(), c.status, c.delivery, c.age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE op_readonly"); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(ctx, query); err != nil || tag.RowsAffected() != int64(c.want) {
+			t.Errorf("%s %q after %s: %d callers, want %d: %v", c.status, c.delivery, c.age, tag.RowsAffected(), c.want, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

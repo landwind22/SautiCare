@@ -194,8 +194,11 @@ export function useBoardStream(
             (version.sequence === shown.sequence
               ? version.serverMs >= shown.serverMs && aheadMs < LATE_AFTER_MS
               : version.sequence > shown.sequence);
-          // It was long on its way, or a clock was set. Only an answer can tell.
-          const isOff = Math.abs(aheadMs) >= LATE_AFTER_MS;
+          // It was long on its way, or a clock or the database was set back. Only an answer
+          // can tell.
+          const isOff =
+            Math.abs(aheadMs) >= LATE_AFTER_MS ||
+            (shown !== null && version.serverMs < shown.serverMs);
           if (isNewest) {
             noteServerTime(version.serverMs);
             show(board, version);

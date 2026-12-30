@@ -17,13 +17,14 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
 - dispatch-worker's log has one line for each message that did not go: `alert SMS not sent`, `caller SMS not sent`, `facility SMS not sent` or `availability reminder failed`. The line names the incident and the provider's reason, never the number.
 - As `op_readonly`: `SELECT status, count(*) FROM op.alert_attempts WHERE channel = 'sms' AND claimed_at > now() - interval '30 minutes' GROUP BY status;` (also `op.notice_attempts` and `op.forward_attempts`).
 - Delivery reports: `SELECT delivery_status, delivery_failure, count(*) FROM op.alert_attempts WHERE delivery_at > now() - interval '30 minutes' GROUP BY 1, 2;` (also `op.notice_attempts` and `op.forward_attempts`).
-- Callers whose SMS did not go out, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator):
+- Callers whose SMS did not go out, or may not have, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator). A message that is still `claimed` after a minute was not settled, because dispatch-worker stopped. It may have gone out or not, and it is not sent again:
 
   ```sql
   SELECT i.reference, n.kind, n.status, n.delivery_status, n.claimed_at
     FROM op.notice_attempts n JOIN op.incidents i ON i.id = n.incident_id
    WHERE n.claimed_at > now() - interval '2 hours'
-     AND (n.status IN ('failed', 'unknown') OR n.delivery_status IN ('Failed', 'Rejected', 'Expired'))
+     AND (n.status IN ('failed', 'unknown') OR n.delivery_status IN ('Failed', 'Rejected', 'Expired')
+          OR (n.status = 'claimed' AND n.claimed_at < now() - interval '1 minute'))
    ORDER BY n.claimed_at;
   ```
 - intake-gw's delivery-report callback answers 503 when it cannot store a report; the provider then retries.

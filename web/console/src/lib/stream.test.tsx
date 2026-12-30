@@ -184,8 +184,13 @@ describe("useBoardStream", () => {
   describe("with boards that are late or cross each other", () => {
     let latest: StreamResult | undefined;
     const HOUR = 60 * 60_000;
-    /** `clockAhead`: how far the server's clock was ahead when it made the board. */
-    let send: (lateMs: number, active?: number, clockAhead?: number) => Promise<void>;
+    /** `clockAhead` and `forgotten` are `ahead` and `lost` when the server made the board. */
+    let send: (
+      lateMs: number,
+      active?: number,
+      clockAhead?: number,
+      forgotten?: bigint,
+    ) => Promise<void>;
     let answers: { ok: (active?: number) => Promise<void>; fail: () => Promise<void> }[];
     /** How far the server's clock is ahead of this device's. */
     let ahead: number;
@@ -196,9 +201,14 @@ describe("useBoardStream", () => {
     const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
     const active = () => latest?.snapshot?.totalActiveCount;
     const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
-    const board = (madeAtMs: number, totalActiveCount: number, clockAhead = ahead) =>
+    const board = (
+      madeAtMs: number,
+      totalActiveCount: number,
+      clockAhead = ahead,
+      forgotten = lost,
+    ) =>
       create(BoardSnapshotSchema, {
-        sequence: still ?? BigInt(madeAtMs) - lost,
+        sequence: still ?? BigInt(madeAtMs) - forgotten,
         generatedAt: timestampFromMs(madeAtMs + clockAhead),
         totalActiveCount,
       });
@@ -220,9 +230,9 @@ describe("useBoardStream", () => {
             });
         }
       });
-      send = (lateMs, count = 0, clockAhead = ahead) =>
+      send = (lateMs, count = 0, clockAhead = ahead, forgotten = lost) =>
         act(async () => {
-          boards.push(board(Date.now() - lateMs, count, clockAhead));
+          boards.push(board(Date.now() - lateMs, count, clockAhead, forgotten));
           wake();
         });
       answers = [];
@@ -449,6 +459,22 @@ describe("useBoardStream", () => {
       await answers[2]?.ok(3);
       await answers[1]?.ok(2);
       expect([active(), age()]).toEqual([3, 0]);
+    });
+
+    it("asks at once after a board of the stream from before the database was restored", async () => {
+      await send(0, 1);
+      await answers[0]?.ok(1);
+      await pass(1_000);
+      lost = 1_000_000n;
+      await refresh();
+      await answers[1]?.ok(3);
+      await send(500, 2, ahead, 0n);
+      expect(answers.length).toBe(3);
+      await answers[2]?.ok(4);
+      expect([active(), age()]).toEqual([4, 0]);
+      await pass(15_000);
+      await send(0, 5);
+      expect([active(), age(), answers.length]).toEqual([5, 0, 3]);
     });
 
     it("shows an answer after the database was restored and counts from a lower number", async () => {
