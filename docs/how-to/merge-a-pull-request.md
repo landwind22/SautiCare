@@ -8,7 +8,7 @@ Merge every pull request into `main` through the merge gate. The gate is the mer
 
 - `gh` is signed in with write access to the repository.
 - The PR's CI has finished.
-- CodeRabbit has reviewed the last commit. In this repository it starts no review by itself, because the repository is public and has fewer than 10 stars. Once CI has started, post a comment on the PR with only `@coderabbitai review` in it, and again after each push. Without that request, the gate refuses a commit that CodeRabbit has not reviewed ([ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md)). If CodeRabbit does not answer the request, the gate can merge after 30 minutes (owner decision O-2).
+- CodeRabbit has reviewed the last commit. It starts some reviews by itself, but not every one, and it pauses on a branch that gets many pushes. So once CI has started, post a comment on the PR with only `@coderabbitai review` in it, and again after each push. Without that request, the gate refuses a commit that CodeRabbit has not reviewed ([ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md)). If CodeRabbit does not answer the request, the gate can merge after 30 minutes (owner decision O-2).
 - You have answered every CodeRabbit comment *in its thread*. Never resolve a thread by hand to get past the gate.
 - Do not post `@coderabbitai resolve` and do not submit a review as the owner. The gate posts the resolve command itself, and only once every thread verdict is clean.
 
@@ -81,6 +81,27 @@ python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --defer <COMMENT_ID>
 | 0 | merged, and `main`'s CI passed on the merge commit |
 | 2 | refused; nothing merged. After a failed merge command, this means that GitHub reports the PR still open. |
 | 3 | merged, but `main`'s CI on the merge commit failed or could not be confirmed. Treat `main` as broken until it is green. `MAY HAVE MERGED` means that the merge command failed and the PR's state could not be read: check the PR on GitHub before you run the gate again. |
+
+## Bring the first repository level
+
+The project was at [mpairwe7/SautiCare](https://github.com/mpairwe7/SautiCare) before it [moved](../reference/design-changes.md#the-repository-moved-on-28-december-2026). That repository gets every change too. CI does not run there, so a change is reviewed and tested here first.
+
+1. Run the dry run here until it says `would merge #<PR> at <sha>`. Do not merge yet.
+2. Push the commit `<sha>` to a `feat/` branch of the first repository, and open a pull request there. Go on only if no review comment is open on it.
+3. Merge it there. The rules of that `main` require checks that cannot pass there, so an administrator merges past them. Do this only for the commit that passed every required check here:
+
+   ```bash
+   gh pr merge <PR> --repo mpairwe7/SautiCare --merge --admin --match-head-commit <sha>
+   ```
+
+4. Merge [here, through the gate](#3-merge).
+5. Compare the two. If this repository is the remote `origin` and the first one is `mpairwe7`, this command must print nothing:
+
+   ```bash
+   git fetch origin main && git fetch mpairwe7 main && git diff --stat origin/main mpairwe7/main
+   ```
+
+The files are then the same, and the last commit is not: each repository makes its own merge commit. You cannot push the `main` of the first repository to this one, because the rules here accept a change only through a pull request and let nobody past them. Before the next change, merge both `main` branches into its branch. The commit that CI tests then has the files that both repositories get.
 
 ## Adding a CI job
 
