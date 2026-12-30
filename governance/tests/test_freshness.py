@@ -61,9 +61,10 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/src/gone.test.ts` does not exist"])
 
     def test_what_a_build_writes_is_exempt(self):
-        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html` "
-                              "and `web/console/distant/x.ts`\n")
-        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist"])
+        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html`, "
+                              "`web/console/distant/x.ts` and `web/console/dist/../src/x.ts`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist",
+                                         "docs/reference/y.md: path `web/console/dist/../src/x.ts` does not exist"])
 
     def test_paths_of_every_top_folder_are_checked(self):
         tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
