@@ -174,8 +174,22 @@ test("a request that Sauti took back says so and asks for no answer", async ({ p
 
 test("a person can work through an emergency with the keyboard alone", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "New practice emergency" }).press("Enter");
-  const asks = page.locator(".item", { hasText: "Sauti asks for an ambulance" }).first();
+  await expect(page.locator("#link")).not.toHaveText("Connecting");
+  // The first new one can be a second call about another, and Sauti then takes its request
+  // back about a second after it asked. The next one is always an emergency of its own.
+  let own = "";
+  for (let i = 0; i < 2; i++) {
+    const ids = () => page.locator(".item").evaluateAll((items) => items.map((item) => item.id));
+    const before = await ids();
+    await page.getByRole("button", { name: "New practice emergency" }).press("Enter");
+    await expect
+      .poll(async () => {
+        own = (await ids()).find((id) => !before.includes(id)) ?? "";
+        return own;
+      })
+      .not.toBe("");
+  }
+  const asks = page.locator(`#${own}`, { hasText: "Sauti asks for an ambulance" });
   await asks.waitFor({ timeout: 20_000 });
   await asks.press("Enter");
   await expect(page.locator("#detail-h")).toBeFocused();
