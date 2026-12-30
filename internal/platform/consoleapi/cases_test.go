@@ -113,7 +113,7 @@ func TestACaseThatCannotBeEnteredSaysWhy(t *testing.T) {
 	cases := &fakeCases{id: uuid.NewV7()}
 	s := NewService(ServerConfig{Store: newFakeStore(), Cases: cases, Logger: slog.New(slog.NewTextHandler(&logged, nil))})
 	defer s.Close()
-	ctx := oidc.WithPrincipal(context.Background(), oidc.Principal{StaffID: uuid.NewV7(), Role: oidc.RoleCoordinator})
+	ctx := oidc.WithPrincipal(context.Background(), oidc.Principal{StaffID: uuid.MustParse("01930000-0000-7000-8000-000000000002"), Role: oidc.RoleCoordinator})
 	for name, c := range map[string]struct {
 		spoil func(*v1.EnterCaseRequest)
 		err   error
@@ -135,7 +135,7 @@ func TestACaseThatCannotBeEnteredSaysWhy(t *testing.T) {
 			t.Errorf("%s: %v, want %v about %q", name, err, c.want, c.say)
 		}
 	}
-	// Not the first digits of the number: a random staff ID can have "772" too.
+	// The staff ID is a fixed one, because a random one can have the digits of the number.
 	if l := logged.String(); strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") ||
 		strings.Contains(l, "123456") || strings.Contains(l, "123 456") || strings.Contains(l, "the well") {
 		t.Errorf("log: %s", l)

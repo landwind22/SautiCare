@@ -161,6 +161,26 @@ func (q *Queries) ConsoleBoardCursor(ctx context.Context) (ConsoleBoardCursorRow
 	return i, err
 }
 
+const consoleBoardMoment = `-- name: ConsoleBoardMoment :one
+SELECT clock_timestamp()::timestamptz AS now,
+       (pg_snapshot_xmax(s)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(s)))::bigint AS finished
+  FROM pg_current_snapshot() AS s
+`
+
+type ConsoleBoardMomentRow struct {
+	Now      pgtype.Timestamptz
+	Finished int64
+}
+
+// The time, and how many transactions had finished when this snapshot was taken. That
+// number belongs to the data that the snapshot sees, and every commit makes it larger.
+func (q *Queries) ConsoleBoardMoment(ctx context.Context) (ConsoleBoardMomentRow, error) {
+	row := q.db.QueryRow(ctx, consoleBoardMoment)
+	var i ConsoleBoardMomentRow
+	err := row.Scan(&i.Now, &i.Finished)
+	return i, err
+}
+
 const consoleCallbackGiven = `-- name: ConsoleCallbackGiven :one
 SELECT coalesce((SELECT e.payload ->> 'value' = 'provided' FROM op.incident_events e
                   WHERE e.incident_id = $1::uuid AND e.type = 'screen.answered' AND e.payload ->> 'field' = 'callback'

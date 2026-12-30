@@ -207,6 +207,8 @@ message TaskCounts {
 }
 
 message BoardSnapshot {
+  // Counted by the database. Of two boards, the one with the larger number sees more,
+  // whatever their times say: a clock can be set back.
   int64 sequence = 1;
   google.protobuf.Timestamp generated_at = 2;
   DispatchControlState control = 3;

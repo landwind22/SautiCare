@@ -29,10 +29,22 @@ const DEAD_AFTER_MS = 40_000;
 const WATCH_EVERY_MS = 5_000;
 
 /** When the server made a board, on its own clock. To the microsecond, because it orders them. */
-const madeOn = ({ generatedAt }: BoardSnapshot) =>
-  tsToDate(generatedAt) && generatedAt
-    ? Number(generatedAt.seconds) * 1000 + generatedAt.nanos / 1_000_000
-    : serverNow();
+/** The order of boards is counted in the database. A time cannot tell it: a clock can be set. */
+interface Version {
+  sequence: bigint;
+  serverMs: number;
+}
+
+const isOlder = (a: Version, b: Version) =>
+  a.sequence === b.sequence ? a.serverMs < b.serverMs : a.sequence < b.sequence;
+
+const versionOf = ({ sequence, generatedAt }: BoardSnapshot): Version => ({
+  sequence,
+  serverMs:
+    tsToDate(generatedAt) && generatedAt
+      ? Number(generatedAt.seconds) * 1000 + generatedAt.nanos / 1_000_000
+      : serverNow(),
+});
 
 const isSignedOut = (err: unknown) =>
   err instanceof ConnectError && err.code === Code.Unauthenticated;
@@ -55,13 +67,11 @@ export function useBoardStream(
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
   const [madeAt, setMadeAt] = useState<Moment | null>(null);
-  /** When the server made the board that is shown. Null while the list has none. */
-  const shownRef = useRef<{ serverMs: number } | null>(null);
+  /** Of the board that is shown. Null while the list has none. */
+  const shownRef = useRef<Version | null>(null);
   /** Changes with the list. What is on its way is then for the one from before. */
   const listRef = useRef(0);
   const newestReadRef = useRef<Promise<boolean> | null>(null);
-  /** The questions so far, and the last of them that has an answer. */
-  const questionRef = useRef({ asked: 0, answered: 0 });
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
   authExpiredRef.current = onAuthExpired;
@@ -70,10 +80,10 @@ export function useBoardStream(
     reconnectRef.current?.();
   }, []);
 
-  const show = useCallback((board: BoardSnapshot, serverMs: number) => {
-    const age = Math.max(0, serverNow() - serverMs);
+  const show = useCallback((board: BoardSnapshot, version: Version) => {
+    const age = Math.max(0, serverNow() - version.serverMs);
     const now = moment();
-    shownRef.current = { serverMs };
+    shownRef.current = version;
     setSnapshot(board);
     setMadeAt({ steady: now.steady - age, wall: now.wall - age });
   }, []);
@@ -84,24 +94,21 @@ export function useBoardStream(
       const askedAt = moment();
       const before = shownRef.current;
       const list = listRef.current;
-      const questions = questionRef.current;
-      questions.asked += 1;
-      const question = questions.asked;
       const answer = consoleClient.getBoardSnapshot({ includeTerminal }, options);
       const mine: Promise<boolean> = answer.then(
         ({ snapshot: board }) => {
           if (listRef.current !== list) return true;
-          // A later question has its answer. No time tells which board is older, because the
-          // server's clock can have been set back between the two.
-          if (question < questions.answered) return true;
           if (!board) return false;
-          questions.answered = question;
-          const serverMs = madeOn(board);
-          noteServerTime(serverMs, askedAt);
+          const version = versionOf(board);
           const shown = shownRef.current;
-          // One that was there before the question is older, also when the server's clock
-          // has been set back since.
-          if (!shown || shown === before || serverMs >= shown.serverMs) show(board, serverMs);
+          // One that was there before the question is older, also when the database counts
+          // from a lower number since, because it was restored from a copy.
+          const isNewest = !shown || shown === before || !isOlder(version, shown);
+          // The clock was set back after an older board with a later time was made.
+          if (isNewest || version.serverMs <= shown.serverMs) {
+            noteServerTime(version.serverMs, askedAt);
+          }
+          if (isNewest) show(board, version);
           return true;
         },
         (err) => {
@@ -174,18 +181,17 @@ export function useBoardStream(
           heardAt = moment();
           live = true;
           attempt = 0;
-          const serverMs = madeOn(board);
-          // The clock was put forward, or this is from before it was set back.
-          const isAhead = serverMs - serverNow() >= LATE_AFTER_MS;
-          noteServerTime(serverMs);
-          const shown = shownRef.current;
-          const isNewest = !shown || (serverMs >= shown.serverMs && !isAhead);
-          if (isNewest) show(board, serverMs);
+          const version = versionOf(board);
+          const isNewest = !shownRef.current || !isOlder(version, shownRef.current);
+          // It was long on its way, or a clock was set. Only an answer can tell.
+          const isOff = Math.abs(serverNow() - version.serverMs) >= LATE_AFTER_MS;
+          if (isNewest) {
+            noteServerTime(version.serverMs);
+            show(board, version);
+          }
           setStatus("live");
           setError(null);
-          // It was long on its way, or a clock was set. Only an answer can tell.
-          const isLate = serverNow() - serverMs >= LATE_AFTER_MS;
-          if (!isNewest || isLate || !serverTimeIsSure()) void askOnce();
+          if (!isNewest || isOff || !serverTimeIsSure()) void askOnce();
         }
         if (current === mine) tryLater();
       } catch (err) {

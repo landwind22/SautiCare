@@ -235,12 +235,24 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 		return err != nil
 	}
 
-	// The sign-out is first. It names a session, so the person's next one is not refused.
-	if _, err := signOut("1", "s1", "ada"); err != nil {
-		t.Fatal(err)
+	// Three sessions that no sign-out can name, because the ID token had no session ID.
+	for _, subject := range []string{"ada", "grace", ""} {
+		if err := signIn("", subject, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !refused("s1", "ada", longAgo()) || refused("s2", "ada", longAgo()) || refused("", "ada", longAgo()) {
+	// The sign-out is first. It names a session, so the person's next one is not refused.
+	if k, err := signOut("1", "s1", "ada"); err != nil || k != 1 {
+		t.Errorf("a sign-out of one session ended %d of the sessions without an ID: %v", k, err)
+	}
+	if !refused("s1", "ada", longAgo()) || refused("s2", "ada", longAgo()) {
 		t.Error("a sign-out of one session does not refuse exactly that one")
+	}
+	if !refused("", "ada", longAgo()) || refused("", "ada", time.Now().Add(6*time.Second)) || refused("", "grace", longAgo()) {
+		t.Error("a sign-in without a session ID is not judged by its person and its start")
+	}
+	if k, err := signOut("no-subject", "s9", ""); err != nil || k != 0 {
+		t.Errorf("a sign-out that names no person ended %d sessions without an ID: %v", k, err)
 	}
 	// The sign-in is first, but not stored yet. The sign-out waits, and finds it.
 	tx, err := owner.Begin(ctx)
@@ -263,11 +275,11 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if k := <-ended; k != 1 {
+	if k := <-ended; k != 2 { // and the one without an ID
 		t.Errorf("the sign-out ended %d sessions", k)
 	}
 	// A sign-out of the whole account names no session. It refuses what began before it.
-	if k, err := signOut("3", "", "ada"); err != nil || k != 2 {
+	if k, err := signOut("3", "", "ada"); err != nil || k != 1 {
 		t.Errorf("a sign-out of the account ended %d sessions: %v", k, err)
 	}
 	if !refused("s4", "ada", longAgo()) || !refused("s4", "ada", time.Time{}) || refused("s5", "grace", longAgo()) {
@@ -329,5 +341,8 @@ func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	}
 	if !old.board.ServerTime.Before(change.RecordedAt) || !fresh.ServerTime.After(change.RecordedAt) {
 		t.Errorf("the change is of %s, and the boards of %s and %s", change.RecordedAt, old.board.ServerTime, fresh.ServerTime)
+	}
+	if old.board.Sequence <= 0 || old.board.Sequence >= fresh.Sequence {
+		t.Errorf("the older board has number %d and the newer one %d", old.board.Sequence, fresh.Sequence)
 	}
 }

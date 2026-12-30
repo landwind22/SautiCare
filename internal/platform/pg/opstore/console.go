@@ -342,6 +342,9 @@ type ConsoleBoardSnapshot struct {
 	ActiveIncidents int
 	Truncated       bool
 	ServerTime      time.Time
+	// Sequence puts boards in order: of two boards, the one that sees more has the
+	// larger number. The time cannot do that, because a clock can be set back.
+	Sequence int64
 }
 
 // ConsoleIncidentDetail bundles one incident and its dispatch trail.
@@ -479,11 +482,11 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 	defer rollback(ctx, tx)
 	q := s.q.WithTx(tx)
 
-	// First, because the first statement fixes what the others see. The consoles
-	// put boards in order by this time, and an older one must not have a later time.
-	now, err := q.DatabaseNow(ctx)
+	// First, because the first statement fixes what the others see, and the time
+	// must not be later than that.
+	moment, err := q.ConsoleBoardMoment(ctx)
 	if err != nil {
-		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board clock: %w", err)
+		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board moment: %w", err)
 	}
 	curRow, err := q.ConsoleBoardCursor(ctx)
 	if err != nil {
@@ -596,7 +599,8 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 		},
 		ActiveIncidents: int(cntRow.ActiveIncidents),
 		Truncated:       totalPool > len(incidents),
-		ServerTime:      now.Time.UTC(),
+		ServerTime:      moment.Now.Time.UTC(),
+		Sequence:        moment.Finished,
 	}, nil
 }
 

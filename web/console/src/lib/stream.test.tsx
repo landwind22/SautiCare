@@ -25,8 +25,12 @@ let elapsedSince: typeof import("./clock").elapsedSince;
 
 type StreamResult = ReturnType<typeof useBoardStream>;
 
-function StreamHarness(props: { onState: (s: StreamResult) => void; onAuthExpired?: () => void }) {
-  const state = useBoardStream(true, false, props.onAuthExpired);
+function StreamHarness(props: {
+  onState: (s: StreamResult) => void;
+  onAuthExpired?: () => void;
+  includeTerminal?: boolean;
+}) {
+  const state = useBoardStream(true, props.includeTerminal ?? false, props.onAuthExpired);
   props.onState(state);
   return <div>{state.status}</div>;
 }
@@ -144,8 +148,10 @@ describe("useBoardStream", () => {
     expect(latest.current?.snapshot?.totalActiveCount).toBe(5);
   });
 
-  const show = async (onState: (s: StreamResult) => void) => {
-    await act(async () => root.render(<StreamHarness onState={onState} />));
+  const show = async (onState: (s: StreamResult) => void, includeTerminal = false) => {
+    await act(async () =>
+      root.render(<StreamHarness onState={onState} includeTerminal={includeTerminal} />),
+    );
     await act(async () => vi.advanceTimersByTimeAsync(0));
   };
 
@@ -177,19 +183,31 @@ describe("useBoardStream", () => {
 
   describe("with boards that are late or cross each other", () => {
     let latest: StreamResult | undefined;
-    let send: (lateMs: number, active?: number) => Promise<void>;
+    const HOUR = 60 * 60_000;
+    /** `clockAhead`: how far the server's clock was ahead when it made the board. */
+    let send: (lateMs: number, active?: number, clockAhead?: number) => Promise<void>;
     let answers: { ok: (active?: number) => Promise<void>; fail: () => Promise<void> }[];
     /** How far the server's clock is ahead of this device's. */
     let ahead: number;
+    /** What the database has forgotten of its count. */
+    let lost: bigint;
+    /** Nothing is written, so the count stays. An older console-api does not send it. */
+    let quiet: boolean;
     const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
     const active = () => latest?.snapshot?.totalActiveCount;
     const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
-    const board = (madeAtMs: number, totalActiveCount: number) =>
-      create(BoardSnapshotSchema, { generatedAt: timestampFromMs(madeAtMs), totalActiveCount });
+    const board = (madeAtMs: number, totalActiveCount: number, clockAhead = ahead) =>
+      create(BoardSnapshotSchema, {
+        sequence: quiet ? 0n : BigInt(madeAtMs) - lost,
+        generatedAt: timestampFromMs(madeAtMs + clockAhead),
+        totalActiveCount,
+      });
 
     beforeEach(async () => {
       vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
       ahead = 0;
+      lost = 0n;
+      quiet = false;
       const boards: ReturnType<typeof board>[] = [];
       let wake = () => {};
       mocks.watchBoard.mockImplementation(async function* () {
@@ -202,26 +220,29 @@ describe("useBoardStream", () => {
             });
         }
       });
-      send = (lateMs, count = 0) =>
+      send = (lateMs, count = 0, clockAhead = ahead) =>
         act(async () => {
-          boards.push(board(Date.now() + ahead - lateMs, count));
+          boards.push(board(Date.now() - lateMs, count, clockAhead));
           wake();
         });
       answers = [];
       // The server makes the board when it is asked, and the answer may take longer.
       mocks.getBoardSnapshot.mockImplementation(() => {
-        const asked = Date.now() + ahead;
+        const [asked, clockAhead] = [Date.now(), ahead];
         return new Promise((resolve, reject) =>
           answers.push({
-            ok: (count = 0) => act(async () => resolve({ snapshot: board(asked, count) })),
+            ok: (count = 0) =>
+              act(async () => resolve({ snapshot: board(asked, count, clockAhead) })),
             fail: () => act(async () => reject(new Error("down"))),
           }),
         );
       });
-      await show((s) => {
-        latest = s;
-      });
+      await show(onState);
     });
+
+    const onState = (s: StreamResult) => {
+      latest = s;
+    };
 
     const refresh = async () => {
       const ended: boolean[] = [];
@@ -293,11 +314,12 @@ describe("useBoardStream", () => {
       expect(active()).toBe(2);
     });
 
-    it("shows the answer after the server's clock was set back", async () => {
+    it("shows the answer after the server's clock was set back and nothing was written", async () => {
+      quiet = true;
       await send(0, 1);
       await answers[0]?.ok(1);
       await pass(15_000);
-      ahead = -60 * 60_000;
+      ahead = -HOUR;
       await send(0, 2);
       expect([active(), answers.length]).toEqual([1, 2]); // it looks like an old one
       await answers[1]?.ok(2);
@@ -308,13 +330,15 @@ describe("useBoardStream", () => {
     });
 
     describe("when the server's clock was set back by an hour", () => {
-      const HOUR = 60 * 60_000;
-
-      it("an answer from before that does not replace the answer to a later question", async () => {
+      beforeEach(async () => {
         await send(0, 1);
         await answers[0]?.ok(1);
+      });
+
+      it("an answer from before that does not replace the answer to a later question", async () => {
         const older = await refresh();
         ahead = -HOUR;
+        await pass(1_000);
         await refresh();
         await answers[2]?.ok(3);
         await answers[1]?.ok(2);
@@ -324,35 +348,68 @@ describe("useBoardStream", () => {
         expect([active(), age(), answers.length]).toEqual([4, 0, 3]);
       });
 
-      it("a board of the stream from before that waits for an answer", async () => {
-        await send(0, 1);
-        await answers[0]?.ok(1);
+      it("no board of the stream from before that replaces a newer one", async () => {
         ahead = -HOUR;
+        await pass(1_000);
         await refresh();
         await answers[1]?.ok(3);
-        await send(-HOUR, 2);
-        expect([active(), age(), answers.length]).toEqual([3, 0, 3]);
+        for (const lateMs of [900, 500]) {
+          await send(lateMs, 2, 0);
+          expect([active(), age()]).toEqual([3, 0]);
+        }
+        await answers[2]?.ok(4);
+        await pass(15_000);
+        await send(0, 5);
+        expect([active(), age(), answers.length]).toEqual([5, 0, 3]);
+      });
+
+      it("the first board of another list asks for a fresh one if it is from before that", async () => {
+        ahead = -HOUR;
+        await pass(1_000);
+        await refresh();
+        await answers[1]?.ok(3);
+        await show(onState, true);
+        await send(500, 2, 0);
+        expect([active(), answers.length]).toEqual([2, 3]);
         await answers[2]?.ok(4);
         expect([active(), age()]).toEqual([4, 0]);
       });
+
+      it("a board is shown at once, and its age is right after an answer", async () => {
+        ahead = -HOUR;
+        await pass(15_000);
+        await send(0, 2);
+        expect([active(), answers.length]).toEqual([2, 2]);
+        await answers[1]?.ok(3);
+        expect([active(), age()]).toEqual([3, 0]);
+      });
     });
 
-    it.each([true, false])(
-      "shows boards after the server's clock was put forward, answered: %s",
-      async (answered) => {
-        await send(0, 1);
-        await answers[0]?.ok(1);
-        await pass(15_000);
-        ahead = 60 * 60_000;
-        await send(0, 2);
-        expect([active(), answers.length]).toEqual([1, 2]);
-        await (answered ? answers[1]?.ok(2) : answers[1]?.fail());
-        expect(active()).toBe(answered ? 2 : 1);
-        await pass(15_000);
-        await send(0, 3);
-        expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
-      },
-    );
+    it("shows a board at once after the server's clock was put forward", async () => {
+      await send(0, 1);
+      await answers[0]?.ok(1);
+      await pass(15_000);
+      ahead = HOUR;
+      await send(0, 2);
+      expect([active(), age(), answers.length]).toEqual([2, 0, 2]);
+      await answers[1]?.fail();
+      await pass(15_000);
+      await send(0, 3);
+      expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
+    });
+
+    it("shows an answer after the database was restored and counts from a lower number", async () => {
+      await send(0, 1);
+      await answers[0]?.ok(1);
+      lost = 1_000_000n;
+      await pass(15_000);
+      await send(0, 2);
+      expect([active(), answers.length]).toEqual([1, 2]); // it looks like an old one
+      await answers[1]?.ok(3);
+      await pass(15_000);
+      await send(0, 4);
+      expect([active(), age(), answers.length]).toEqual([4, 0, 2]);
+    });
 
     it("a refresh fails although a board from before it comes meanwhile", async () => {
       await send(0);

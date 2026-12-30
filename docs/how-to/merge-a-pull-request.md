@@ -116,14 +116,7 @@ You need an account that is an administrator of the first repository. In the com
 
 If the gate refuses in step 4, the first repository has a change that this one lacks. Merge nothing else until the two are level. If the change needs a fix, add a commit to the same branch and start again at step 1. Do not rewrite the branch, because the first repository has its commits already. To take something out, add a commit that reverts it.
 
-If step 5 still shows a difference, give the first repository the files of this `main`, which are reviewed and tested. This command makes a commit with them and pushes it. It changes no branch and no file in your clone.
-
-```bash
-sha=$(git commit-tree -p mpairwe7/main -p origin/main -m "Same files as main of landwind22/SautiCare" 'origin/main^{tree}') &&
-  git push mpairwe7 "$sha:refs/heads/feat/level" && echo "$sha"
-```
-
-Open a pull request there for the branch `feat/level`. Merge it as in step 3, with the commit ID that the command printed as `<sha>`, and repeat step 5.
+If step 5 still shows a difference, make a new branch from this `main`, merge `mpairwe7/main` into it, and open a pull request here. Then take it through all five steps like any other change.
 
 When the two are level, the files are the same and the last commit is not: each repository makes its own merge commit. You cannot push the `main` of the first repository to this one, because the rules here accept a change only through a pull request and let nobody past them. Before the next change, merge both `main` branches into its branch. The commit that CI tests then has the files that both repositories get.
 

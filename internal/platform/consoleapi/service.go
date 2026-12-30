@@ -98,7 +98,6 @@ type PhoneOpener interface {
 // Service implements sautiv1connect.ConsoleServiceHandler.
 type Service struct {
 	cfg       ServerConfig
-	seq       atomic.Int64
 	streams   streamSlots
 	hub       *boardHub
 	metrics   *consoleMetrics
@@ -218,7 +217,7 @@ func (s *Service) buildRawSnapshot(ctx context.Context, includeTerminal bool) (*
 		escalations = append(escalations, toEscalationPB(e))
 	}
 	out := &v1.BoardSnapshot{
-		Sequence:    s.seq.Add(1),
+		Sequence:    snap.Sequence,
 		GeneratedAt: tsPB(snap.ServerTime),
 		Control:     toControlPB(snap.Control),
 		Surge: &v1.SurgeState{

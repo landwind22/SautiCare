@@ -190,6 +190,8 @@ GRANT EXECUTE ON FUNCTION op.open_console_pending_auths(bytea[]) TO op_session;
 -- one lock, so either the sign-out finds the session or the sign-in finds the
 -- sign-out. A session ID (sid) never comes back. A sign-out of a whole account names
 -- none, so it refuses that person's sign-ins that began before it, and not a new one.
+-- A provider can leave the sid out of its ID token. The session then has none, and no
+-- sign-out could name it. So one that names a person ends their sessions without a sid.
 -- Everything else is as in 0046.
 ALTER TABLE op.console_logout_jtis
     ADD COLUMN sid         text        NOT NULL DEFAULT '',
@@ -220,18 +222,16 @@ BEGIN
     v_now := clock_timestamp();
     DELETE FROM op.console_logout_jtis WHERE expires_at <= v_now;
     INSERT INTO op.console_logout_jtis (issuer, jti, sid, subject, received_at, expires_at)
-    VALUES (v_issuer, v_jti, v_sid, CASE WHEN v_sid = '' THEN v_subject ELSE '' END, v_now,
+    VALUES (v_issuer, v_jti, v_sid, v_subject, v_now,
             greatest(p_expires_at, v_now + interval '1 hour'))
     ON CONFLICT (issuer, jti) DO NOTHING;
     IF NOT FOUND THEN
         RETURN QUERY SELECT false, 0;
         RETURN;
     END IF;
-    IF v_sid <> '' THEN
-        DELETE FROM op.console_sessions WHERE sid = v_sid;
-    ELSE
-        DELETE FROM op.console_sessions WHERE subject = v_subject;
-    END IF;
+    DELETE FROM op.console_sessions
+     WHERE (v_sid <> '' AND sid = v_sid)
+        OR (v_subject <> '' AND subject = v_subject AND (v_sid = '' OR sid = ''));
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RETURN QUERY SELECT true, v_count;
 END
@@ -260,7 +260,7 @@ BEGIN
     v_now := clock_timestamp();
     IF EXISTS (SELECT 1 FROM op.console_logout_jtis l
                 WHERE (l.sid <> '' AND l.sid = p_sid)
-                   OR (l.sid = '' AND l.subject = p_subject
+                   OR (l.subject <> '' AND l.subject = p_subject AND (l.sid = '' OR coalesce(p_sid, '') = '')
                        AND coalesce(p_began_at, v_now - interval '5 minutes') < l.received_at + interval '5 seconds')) THEN
         RAISE EXCEPTION 'the identity provider has ended this sign-in' USING ERRCODE = 'SA403';
     END IF;

@@ -110,6 +110,7 @@ func (f *fakeStore) ConsoleBoardSnapshot(_ context.Context, _ bool, _ int) (opst
 		Cursor:     opstore.ConsoleBoardCursor{IncidentCount: f.cursor},
 		Control:    f.control,
 		ServerTime: time.Now().UTC(),
+		Sequence:   7_000 + f.cursor,
 		Counts: opstore.ConsoleTaskCounts{
 			ActiveIncidents:   1,
 			LocationCallbacks: 1,
@@ -607,7 +608,7 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 	first, err := stream.Receive()
-	if err != nil || first.GetSnapshot().GetSequence() == 0 {
+	if err != nil || first.GetSnapshot().GetSequence() < 7_000 {
 		t.Fatalf("WatchBoard first frame failed: %v", err)
 	}
 	st.mu.Lock()

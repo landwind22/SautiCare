@@ -51,7 +51,7 @@ Every table of the schema `op` is here. `governance/record-categories.yaml` list
 | Calls that Sauti makes | `coordinator_calls`, `bridge_calls` |
 | Responders | `responders`, `availability`, `availability_clock` (a counter that tells an open board to read again), `responder_menu_pins` (the alert that an open menu shows, and the version of its case) |
 | Places | the gazetteer tables |
-| Console | `console_sessions`, `console_pending_auth`, `console_logout_jtis` (each sign-out from the identity provider, for an hour: the session ID that it names or, without one, the person's ID there), `console_audit_events`, `reveal_log` |
+| Console | `console_sessions`, `console_pending_auth`, `console_logout_jtis` (each sign-out from the identity provider, for an hour: the session ID and the person's ID there, as far as it names them), `console_audit_events`, `reveal_log` |
 | People's data | `follow_ups`, `dsr_requests`, `breach_register` |
 | Audit | `outbox`, `control_changes` |
 

@@ -1,3 +1,10 @@
+-- The time, and how many transactions had finished when this snapshot was taken. That
+-- number belongs to the data that the snapshot sees, and every commit makes it larger.
+-- name: ConsoleBoardMoment :one
+SELECT clock_timestamp()::timestamptz AS now,
+       (pg_snapshot_xmax(s)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(s)))::bigint AS finished
+  FROM pg_current_snapshot() AS s;
+
 -- name: ConsoleBoardCursor :one
 SELECT coalesce((SELECT max(i.updated_at) FROM op.incidents i), to_timestamp(0))::timestamptz AS incidents_at,
        coalesce((SELECT max(c.changed_at) FROM op.dispatch_control c), to_timestamp(0))::timestamptz AS control_at,
