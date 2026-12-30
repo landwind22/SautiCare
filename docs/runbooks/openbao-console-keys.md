@@ -5,7 +5,7 @@
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (console cannot reveal caller phones; dispatch continues) |
 | Alert / trigger | Production `console-api` exits because OpenBao is unconfigured, sealed, or unreachable |
-| Last reviewed: | 2026-12-24 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -16,6 +16,7 @@ Restore the production `KeyProvider` so `console-api` can unwrap identifier keys
 - Process error names `openbao: unconfigured` or `openbao: unreachable or refused`.
 - OpenBao `/v1/sys/health` is not 200.
 - KV or Transit returns a non-200 status, or the unwrapped key is not 32 bytes.
+- A phone reveal fails and `console-api` logs `caller phone decryption failed` with `crypto: unknown or destroyed key`. The error names the key ID, and says what OpenBao answered if the keys could not be read again.
 
 ## Impact
 Console phone reveal cannot start. Do not copy development `keys.json` onto a production host.
@@ -31,6 +32,7 @@ Console phone reveal cannot start. Do not copy development `keys.json` onto a pr
 2. Restore AppRole credentials from the operator secret path. Rotate a leaked secret_id.
 3. If the identifiers secret is missing, restore it from the OpenBao backup; do not invent key bytes in git.
 4. Restart `console-api` only after health is 200.
+5. After a key rotation, no restart is needed. When `console-api` meets a key ID that it does not know, it reads the keys again, and signs in to OpenBao again if its AppRole token has run out. It does so at most once in 10 seconds, so try the reveal again after that time. A token in `SAUTI_OPENBAO_TOKEN` that has run out does need a new one and a restart. A key that the secret no longer names, as `current_id` or `previous_id`, cannot be read again.
 
 ## Escalation
 Escalate seal, HSM, or suspected key compromise to platform operations and the Data Protection Officer. Crypto-shredding remains a DPO-controlled OpenBao operation.

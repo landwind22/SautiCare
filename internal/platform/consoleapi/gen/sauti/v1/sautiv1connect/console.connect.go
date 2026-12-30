@@ -31,6 +31,9 @@ const (
 	ConsoleServiceWatchBoardProcedure = "/sauti.v1.ConsoleService/WatchBoard"
 	// ConsoleServiceGetIncidentProcedure is the procedure name of the ConsoleService's GetIncident RPC.
 	ConsoleServiceGetIncidentProcedure = "/sauti.v1.ConsoleService/GetIncident"
+	// ConsoleServiceFindIncidentProcedure is the procedure name of the ConsoleService's FindIncident
+	// RPC.
+	ConsoleServiceFindIncidentProcedure = "/sauti.v1.ConsoleService/FindIncident"
 	// ConsoleServiceGetEMSLinkProcedure is the procedure name of the ConsoleService's GetEMSLink RPC.
 	ConsoleServiceGetEMSLinkProcedure = "/sauti.v1.ConsoleService/GetEMSLink"
 	// ConsoleServiceListTasksProcedure is the procedure name of the ConsoleService's ListTasks RPC.
@@ -53,6 +56,9 @@ const (
 	// ConsoleServiceAcknowledgeEscalationProcedure is the procedure name of the ConsoleService's
 	// AcknowledgeEscalation RPC.
 	ConsoleServiceAcknowledgeEscalationProcedure = "/sauti.v1.ConsoleService/AcknowledgeEscalation"
+	// ConsoleServiceAcknowledgeForwardProcedure is the procedure name of the ConsoleService's
+	// AcknowledgeForward RPC.
+	ConsoleServiceAcknowledgeForwardProcedure = "/sauti.v1.ConsoleService/AcknowledgeForward"
 	// ConsoleServiceRevealCallerPhoneProcedure is the procedure name of the ConsoleService's
 	// RevealCallerPhone RPC.
 	ConsoleServiceRevealCallerPhoneProcedure = "/sauti.v1.ConsoleService/RevealCallerPhone"
@@ -135,6 +141,13 @@ var (
 			Procedure:  ConsoleServiceGetIncidentProcedure,
 		}
 	})
+	consoleServiceFindIncidentSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("FindIncident"),
+			Procedure:  ConsoleServiceFindIncidentProcedure,
+		}
+	})
 	consoleServiceGetEMSLinkSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -189,6 +202,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("AcknowledgeEscalation"),
 			Procedure:  ConsoleServiceAcknowledgeEscalationProcedure,
+		}
+	})
+	consoleServiceAcknowledgeForwardSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_sauti_v1_console_proto.Services().ByName("ConsoleService").Methods().ByName("AcknowledgeForward"),
+			Procedure:  ConsoleServiceAcknowledgeForwardProcedure,
 		}
 	})
 	consoleServiceRevealCallerPhoneSpec = sync.OnceValue(func() connect.Spec {
@@ -345,6 +365,7 @@ type ConsoleServiceClient interface {
 	GetBoardSnapshot(context.Context, *v1.GetBoardSnapshotRequest) (*v1.GetBoardSnapshotResponse, error)
 	WatchBoard(context.Context, *v1.WatchBoardRequest) (ConsoleServiceWatchBoardClientStream, error)
 	GetIncident(context.Context, *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error)
+	FindIncident(context.Context, *v1.FindIncidentRequest) (*v1.FindIncidentResponse, error)
 	GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error)
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	ListControlLog(context.Context, *v1.ListControlLogRequest) (*v1.ListControlLogResponse, error)
@@ -353,6 +374,7 @@ type ConsoleServiceClient interface {
 	ResumeDispatch(context.Context, *v1.ResumeDispatchRequest) (*v1.ResumeDispatchResponse, error)
 	SplitIncident(context.Context, *v1.SplitIncidentRequest) (*v1.SplitIncidentResponse, error)
 	AcknowledgeEscalation(context.Context, *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error)
+	AcknowledgeForward(context.Context, *v1.AcknowledgeForwardRequest) (*v1.AcknowledgeForwardResponse, error)
 	RevealCallerPhone(context.Context, *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error)
 	CloseIncident(context.Context, *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error)
 	GetCaseForm(context.Context, *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error)
@@ -408,6 +430,7 @@ type ConsoleServiceHandler interface {
 	GetBoardSnapshot(context.Context, *v1.GetBoardSnapshotRequest) (*v1.GetBoardSnapshotResponse, error)
 	WatchBoard(context.Context, *v1.WatchBoardRequest, ConsoleServiceWatchBoardServerStream) error
 	GetIncident(context.Context, *v1.GetIncidentRequest) (*v1.GetIncidentResponse, error)
+	FindIncident(context.Context, *v1.FindIncidentRequest) (*v1.FindIncidentResponse, error)
 	GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error)
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	ListControlLog(context.Context, *v1.ListControlLogRequest) (*v1.ListControlLogResponse, error)
@@ -416,6 +439,7 @@ type ConsoleServiceHandler interface {
 	ResumeDispatch(context.Context, *v1.ResumeDispatchRequest) (*v1.ResumeDispatchResponse, error)
 	SplitIncident(context.Context, *v1.SplitIncidentRequest) (*v1.SplitIncidentResponse, error)
 	AcknowledgeEscalation(context.Context, *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error)
+	AcknowledgeForward(context.Context, *v1.AcknowledgeForwardRequest) (*v1.AcknowledgeForwardResponse, error)
 	RevealCallerPhone(context.Context, *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error)
 	CloseIncident(context.Context, *v1.CloseIncidentRequest) (*v1.CloseIncidentResponse, error)
 	GetCaseForm(context.Context, *v1.GetCaseFormRequest) (*v1.GetCaseFormResponse, error)
@@ -447,6 +471,7 @@ func RegisterConsoleServiceHandler(server *connect.Server, svc ConsoleServiceHan
 		connect.Method{Spec: consoleServiceGetBoardSnapshotSpec(), Handler: adapter.getBoardSnapshot},
 		connect.Method{Spec: consoleServiceWatchBoardSpec(), Handler: adapter.watchBoard},
 		connect.Method{Spec: consoleServiceGetIncidentSpec(), Handler: adapter.getIncident},
+		connect.Method{Spec: consoleServiceFindIncidentSpec(), Handler: adapter.findIncident},
 		connect.Method{Spec: consoleServiceGetEMSLinkSpec(), Handler: adapter.getEMSLink},
 		connect.Method{Spec: consoleServiceListTasksSpec(), Handler: adapter.listTasks},
 		connect.Method{Spec: consoleServiceListControlLogSpec(), Handler: adapter.listControlLog},
@@ -455,6 +480,7 @@ func RegisterConsoleServiceHandler(server *connect.Server, svc ConsoleServiceHan
 		connect.Method{Spec: consoleServiceResumeDispatchSpec(), Handler: adapter.resumeDispatch},
 		connect.Method{Spec: consoleServiceSplitIncidentSpec(), Handler: adapter.splitIncident},
 		connect.Method{Spec: consoleServiceAcknowledgeEscalationSpec(), Handler: adapter.acknowledgeEscalation},
+		connect.Method{Spec: consoleServiceAcknowledgeForwardSpec(), Handler: adapter.acknowledgeForward},
 		connect.Method{Spec: consoleServiceRevealCallerPhoneSpec(), Handler: adapter.revealCallerPhone},
 		connect.Method{Spec: consoleServiceCloseIncidentSpec(), Handler: adapter.closeIncident},
 		connect.Method{Spec: consoleServiceGetCaseFormSpec(), Handler: adapter.getCaseForm},
@@ -510,6 +536,10 @@ func (UnimplementedConsoleServiceHandler) GetIncident(context.Context, *v1.GetIn
 	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.GetIncident is not implemented")
 }
 
+func (UnimplementedConsoleServiceHandler) FindIncident(context.Context, *v1.FindIncidentRequest) (*v1.FindIncidentResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.FindIncident is not implemented")
+}
+
 func (UnimplementedConsoleServiceHandler) GetEMSLink(context.Context, *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.GetEMSLink is not implemented")
 }
@@ -540,6 +570,10 @@ func (UnimplementedConsoleServiceHandler) SplitIncident(context.Context, *v1.Spl
 
 func (UnimplementedConsoleServiceHandler) AcknowledgeEscalation(context.Context, *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.AcknowledgeEscalation is not implemented")
+}
+
+func (UnimplementedConsoleServiceHandler) AcknowledgeForward(context.Context, *v1.AcknowledgeForwardRequest) (*v1.AcknowledgeForwardResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "sauti.v1.ConsoleService.AcknowledgeForward is not implemented")
 }
 
 func (UnimplementedConsoleServiceHandler) RevealCallerPhone(context.Context, *v1.RevealCallerPhoneRequest) (*v1.RevealCallerPhoneResponse, error) {
@@ -654,6 +688,14 @@ func (c *consoleServiceClient) GetIncident(ctx context.Context, req *v1.GetIncid
 	return &res, nil
 }
 
+func (c *consoleServiceClient) FindIncident(ctx context.Context, req *v1.FindIncidentRequest) (*v1.FindIncidentResponse, error) {
+	var res v1.FindIncidentResponse
+	if err := c.client.CallUnary(ctx, consoleServiceFindIncidentSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *consoleServiceClient) GetEMSLink(ctx context.Context, req *v1.GetEMSLinkRequest) (*v1.GetEMSLinkResponse, error) {
 	var res v1.GetEMSLinkResponse
 	if err := c.client.CallUnary(ctx, consoleServiceGetEMSLinkSpec(), req, &res); err != nil {
@@ -713,6 +755,14 @@ func (c *consoleServiceClient) SplitIncident(ctx context.Context, req *v1.SplitI
 func (c *consoleServiceClient) AcknowledgeEscalation(ctx context.Context, req *v1.AcknowledgeEscalationRequest) (*v1.AcknowledgeEscalationResponse, error) {
 	var res v1.AcknowledgeEscalationResponse
 	if err := c.client.CallUnary(ctx, consoleServiceAcknowledgeEscalationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *consoleServiceClient) AcknowledgeForward(ctx context.Context, req *v1.AcknowledgeForwardRequest) (*v1.AcknowledgeForwardResponse, error) {
+	var res v1.AcknowledgeForwardResponse
+	if err := c.client.CallUnary(ctx, consoleServiceAcknowledgeForwardSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -920,6 +970,18 @@ func (h consoleServiceHandler) getIncident(ctx context.Context, _ connect.Spec, 
 	return stream.Send(res)
 }
 
+func (h consoleServiceHandler) findIncident(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FindIncidentRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FindIncident(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
 func (h consoleServiceHandler) getEMSLink(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.GetEMSLinkRequest
 	if err := stream.Receive(&req); err != nil {
@@ -1010,6 +1072,18 @@ func (h consoleServiceHandler) acknowledgeEscalation(ctx context.Context, _ conn
 		return err
 	}
 	res, err := h.svc.AcknowledgeEscalation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h consoleServiceHandler) acknowledgeForward(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AcknowledgeForwardRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AcknowledgeForward(ctx, &req)
 	if err != nil {
 		return err
 	}

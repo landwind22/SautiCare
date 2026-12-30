@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditView } from "./components/AuditView";
 import { BoardView } from "./components/BoardView";
 import { EmsView } from "./components/EmsView";
@@ -11,9 +11,10 @@ import { SignIn } from "./components/SignIn";
 import { TasksView } from "./components/TasksView";
 import { type AuthSession, type ConsoleRole, devLogin, fetchSession, logout } from "./lib/auth";
 import { consoleClient, queryClient } from "./lib/client";
+import { takePlace } from "./lib/place";
 import { useSessionGuard } from "./lib/session";
 import { useBoardStream } from "./lib/stream";
-import { TAB_LABELS, useTab } from "./lib/tabs";
+import { TAB_LABELS, tabHref, useTab } from "./lib/tabs";
 import { useSettled } from "./lib/useSettled";
 import { Notice } from "./ui/Notice";
 
@@ -29,6 +30,17 @@ async function touchSession(): Promise<void> {
   await consoleClient.getBoardSnapshot({ includeTerminal: false }, { timeoutMs: TOUCH_TIMEOUT_MS });
 }
 
+/**
+ * Goes back to the section that a sign-in left, and returns the incident that was open.
+ * An address that names another section was opened on purpose, so it stays.
+ */
+function returnToPlace(): string | null {
+  const place = takePlace();
+  if (!place) return null;
+  if (!window.location.hash) window.history.replaceState(null, "", tabHref(place.tab));
+  return window.location.hash === tabHref(place.tab) ? place.incidentId : null;
+}
+
 export function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [loading, setLoading] = useState(true);
@@ -36,23 +48,35 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [endedNote, setEndedNote] = useState<string | null>(null);
   const [includeTerminal, setIncludeTerminal] = useState(false);
+  const [returnTo, setReturnTo] = useState<string | null>(null);
   const activeTab = useTab(session?.role);
 
+  /** The newest check. The answer to one before it must not use up the saved place. */
+  const checkRef = useRef(0);
+
   const loadSession = useCallback(async () => {
+    checkRef.current += 1;
+    const check = checkRef.current;
     setLoading(true);
     setCheckFailed(false);
     try {
-      setSession(await fetchSession());
+      const next = await fetchSession();
+      if (checkRef.current !== check) return;
+      if (next.authenticated) setReturnTo(returnToPlace());
+      setSession(next);
     } catch {
+      if (checkRef.current !== check) return;
       setSession({ authenticated: false, dev_auth: false, oidc: true });
       setCheckFailed(true);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     void loadSession();
+    return () => {
+      checkRef.current += 1;
+    };
   }, [loadSession]);
 
   const signedOut = useCallback((note: string | null) => {
@@ -70,7 +94,14 @@ export function App() {
   // Banners and escalations push the page down, so the first paint waits for them,
   // but a slow connection must not keep the console out of reach.
   const waitedForBoard = useSettled(session?.authenticated ? "signed-in" : "", FIRST_BOARD_WAIT_MS);
+  const connecting = !stream.snapshot && stream.status === "connecting" && !waitedForBoard;
   const guard = useSessionGuard(session, handleExpired, touchSession);
+
+  const shown = !loading && Boolean(session?.authenticated) && !connecting;
+  useEffect(() => {
+    // The section has opened it. The next section must not open it again.
+    if (shown) setReturnTo(null);
+  }, [shown]);
 
   const handleDevSignIn = async (role: ConsoleRole) => {
     setAuthError(null);
@@ -122,7 +153,7 @@ export function App() {
     );
   }
 
-  if (!stream.snapshot && stream.status === "connecting" && !waitedForBoard) {
+  if (connecting) {
     return (
       <main className="console-gutter flex min-h-dvh items-center justify-center bg-canvas font-medium text-muted">
         <p role="status">Connecting to the live board…</p>
@@ -139,18 +170,26 @@ export function App() {
         includeTerminal={includeTerminal}
         onToggleTerminal={setIncludeTerminal}
         onRefresh={stream.refreshNow}
+        initialIncidentId={returnTo}
       />
     ),
     tasks: () => (
       <TasksView
         role={role}
         incidents={stream.snapshot?.incidents ?? []}
+        escalations={stream.snapshot?.escalations}
         counts={stream.snapshot?.taskCounts}
         onMutated={() => void stream.refreshNow()}
+        initialIncidentId={returnTo}
       />
     ),
     ems: () => (
-      <EmsView snapshot={stream.snapshot} role={role} onMutated={() => void stream.refreshNow()} />
+      <EmsView
+        snapshot={stream.snapshot}
+        role={role}
+        onMutated={() => void stream.refreshNow()}
+        initialIncidentId={returnTo}
+      />
     ),
     responders: () => <RespondersView role={role} />,
     audit: () => <AuditView snapshot={stream.snapshot} role={role} onMutated={stream.refreshNow} />,
@@ -165,7 +204,7 @@ export function App() {
       session={session}
       snapshot={stream.snapshot}
       streamStatus={stream.status}
-      lastReceivedMs={stream.lastReceivedMs}
+      madeAt={stream.madeAt}
       onRefresh={stream.reconnectNow}
       activeTab={activeTab}
       onLogout={() => void handleLogout()}

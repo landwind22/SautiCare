@@ -5,7 +5,7 @@
 | Owner | Platform operations / On-call engineer |
 | Severity | SEV-2 (dispatch continues on USSD and voice if console is down) |
 | Alert / trigger | `SautiConsoleAPIDown`, `SautiConsoleAPIErrorBudgetFastBurn`, `SautiConsoleAPIRequestsFailing`, `SautiConsoleAPILatencyHigh`, `SautiConsolePhoneRevealBurst`, or `/readyz` failure |
-| Last reviewed: | 2026-12-28 |
+| Last reviewed: | 2026-12-30 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -25,6 +25,9 @@ Operational procedure for diagnosing and restoring `cmd/console-api`, `op_sessio
 - `a case that 912 phoned in is not complete` in the log, with the request ID, the member of staff and the cause: the store failed while a case was entered (only with `ems_phoned_cases` on). The coordinator was told to press the button again, which completes the same case. Ask them whether the console gave them a reference. If it did not, they must enter the case again: Sauti may have nothing. If the first write failed, nothing is stored. If a later one failed, the abandonment sweeper takes up what is stored under the same rules as a caller's report ([Tool 1 flow](../reference/tool1-flow.md)): one that is neither dangerous nor red and has no ward alerts nobody.
 - `/readyz` names `op_intake_db`: the login of `SAUTI_OP_INTAKE_DSN` does not reach the store. Cases from 912 cannot be entered. Everything else works.
 - Section 912 says that Sauti has stopped ringing, and no `ems_desk_unanswered` event followed: `ivr-controller` stopped between two calls. Check that process.
+- `console call failed` in the log, with the procedure, the request ID and the cause: the console showed `internal console error` or that a store is unavailable. The answer that the browser got has the same ID in its `X-Request-Id` header. `report export failed` is the same for the CSV export.
+- `session creation failed` in the log, with `end the session before it` in the cause: a sign-in failed, because the session that the browser had could not be ended. The person sees `session error`. The old session still holds until it runs out. Check the store of `op_session`, then sign in again.
+- The console says that the live stream is unavailable, and its operations page says `Fallback poll`: the stream has failed more than three times in a row. Most often the network, the proxy or `console-api` is the cause, so begin with the first checks below. If `console-api` answers, look at the limits: 64 live boards for the process (`sauti_console_active_streams`), and 8 for one sign-in. The browser's network tools then show `resource_exhausted` for `WatchBoard`. Only in that case does it help to close tabs.
 - Reporting tab displays `Reporting store is unavailable` (`SAUTI_OP_READONLY_DSN` unset or unreachable).
 
 ## Impact

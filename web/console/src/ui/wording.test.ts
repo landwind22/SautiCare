@@ -2,7 +2,13 @@ import { expect, it } from "vitest";
 import PAGE from "../../../../docs/reference/console-wording.md?raw";
 
 const FILES = import.meta.glob<string>(
-  ["../App.tsx", "../components/**/*.tsx", "../lib/errors.ts", "!../**/*.test.tsx"],
+  [
+    "../App.tsx",
+    "../components/**/*.tsx",
+    "../ui/Notice.tsx",
+    "../lib/errors.ts",
+    "!../**/*.test.tsx",
+  ],
   { query: "?raw", import: "default", eager: true },
 );
 

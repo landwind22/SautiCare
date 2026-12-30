@@ -111,11 +111,11 @@ func TestACaseThat912PhonesIn(t *testing.T) {
 	}
 
 	// The number is sealed like a caller's, and a coordinator can reveal it.
-	rev, err := r.console.ConsoleRevealCallerPhone(r.ctx, got.IncidentID, "callback", staff)
+	rev, err := r.console.ConsoleRevealCallerPhone(r.ctx, got.IncidentID, opstore.NumberRangFrom, "callback", staff)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := crypto.NewEnvelope(o.Keys, o.Rand).Open(r.ctx, rev.Sealed, crypto.AAD{Store: "operational", Table: "sessions", Column: "phone", RowID: rev.SessionID.String()})
+	plain, err := crypto.NewEnvelope(o.Keys, o.Rand).Open(r.ctx, rev.Contact.Sealed, rev.Contact.AAD)
 	if err != nil || string(plain) != number.E164() {
 		t.Errorf("revealed %q, %v", plain, err)
 	}

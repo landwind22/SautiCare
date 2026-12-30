@@ -1,24 +1,34 @@
 import { Eye, Lock } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RevealReason } from "../gen/sauti/v1/console_pb";
+import { CallerNumber, RevealReason } from "../gen/sauti/v1/console_pb";
 import { consoleClient } from "../lib/client";
-import { type ActionError, describeActionError } from "../lib/errors";
+import { type ActionError, describeActionError, refuseOffline } from "../lib/errors";
 import { useNow } from "../lib/useNow";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { ChoiceField } from "../ui/Field";
 import { Notice, StepUpLink } from "../ui/Notice";
 
 interface RevealDialogProps {
   incidentId: string;
   reference: string;
+  /** The caller gave another number to be called back on. */
+  callbackGiven: boolean;
   onClose: () => void;
 }
 
 interface RevealedSecret {
+  /** Which number this is. */
+  name: string;
   phone: string;
   expiresAtMs: number;
   ttlSec: number;
 }
+
+const NUMBERS = [
+  { value: "callback", label: "The number to call back", name: "Number to call back" },
+  { value: "rang_from", label: "The number that they rang from", name: "Caller number" },
+] as const;
 
 const DEFAULT_TTL_SEC = 60;
 const REVEAL_UNCONFIRMED = "Every attempt that reached the log is listed under Audit & Control.";
@@ -65,7 +75,7 @@ function RevealedNumber({ secret, onClear }: { secret: RevealedSecret; onClear: 
     <div className="space-y-3 rounded-lg border border-line-strong bg-canvas p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-muted" aria-hidden="true">
-          Caller number
+          {secret.name}
         </span>
         <span className="font-bold text-t-red tabular-nums">Clears in {left}s</span>
       </div>
@@ -74,7 +84,7 @@ function RevealedNumber({ secret, onClear }: { secret: RevealedSecret; onClear: 
         tabIndex={-1}
         className="break-all font-mono text-2xl font-bold text-ink tabular-nums"
       >
-        <span className="sr-only">Caller number </span>
+        <span className="sr-only">{secret.name} </span>
         {secret.phone}
       </p>
       <progress
@@ -94,9 +104,12 @@ function RevealedNumber({ secret, onClear }: { secret: RevealedSecret; onClear: 
  * The number lives only in this component's state. Rendered only while open, so
  * closing the dialog by any route unmounts it and drops the number.
  */
-export function RevealDialog({ incidentId, reference, onClose }: RevealDialogProps) {
+export function RevealDialog({ incidentId, reference, callbackGiven, onClose }: RevealDialogProps) {
   const abortRef = useRef<AbortController | null>(null);
   const [reason, setReason] = useState<RevealReason>(RevealReason.UNSPECIFIED);
+  // They gave it because it is the better one to reach them on, so it comes first.
+  const [chosen, setChosen] = useState<(typeof NUMBERS)[number]["value"] | null>(null);
+  const which = chosen ?? (callbackGiven ? "callback" : "rang_from");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ActionError | null>(null);
   const [secret, setSecret] = useState<RevealedSecret | null>(null);
@@ -116,6 +129,12 @@ export function RevealDialog({ incidentId, reference, onClose }: RevealDialogPro
     if (cleared && (!focused || focused === document.body)) clearedRef.current?.focus();
   }, [cleared]);
 
+  // The reasons fill a short screen, and the button that was pressed is below them.
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
+
   const reveal = async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -123,14 +142,20 @@ export function RevealDialog({ incidentId, reference, onClose }: RevealDialogPro
     setBusy(true);
     setError(null);
     setCleared(false);
+    const name = NUMBERS.find((n) => n.value === which)?.name ?? "";
     try {
+      refuseOffline();
       const res = await consoleClient.revealCallerPhone(
-        { incidentId, reason },
+        {
+          incidentId,
+          reason,
+          number: which === "callback" ? CallerNumber.CALLBACK : CallerNumber.RANG_FROM,
+        },
         { signal: controller.signal },
       );
       if (controller.signal.aborted) return;
       const ttlSec = res.ttlSeconds > 0 ? res.ttlSeconds : DEFAULT_TTL_SEC;
-      setSecret({ phone: res.phoneE164, expiresAtMs: Date.now() + ttlSec * 1000, ttlSec });
+      setSecret({ name, phone: res.phoneE164, expiresAtMs: Date.now() + ttlSec * 1000, ttlSec });
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(describeActionError(err, "Reveal", REVEAL_UNCONFIRMED));
@@ -181,30 +206,41 @@ export function RevealDialog({ incidentId, reference, onClose }: RevealDialogPro
       {secret ? (
         <RevealedNumber secret={secret} onClear={clear} />
       ) : (
-        <fieldset className="space-y-2">
-          <legend className="font-semibold text-ink">Why do you need this number?</legend>
-          {REASONS.map((item) => (
-            <label
-              key={item.value}
-              className="flex cursor-pointer items-start gap-3 rounded-lg border border-control p-3 transition-colors hover:bg-canvas has-checked:border-primary has-checked:bg-lime-tint"
-            >
-              <input
-                type="radio"
-                name="reveal-reason"
-                value={item.value}
-                checked={reason === item.value}
-                onChange={() => setReason(item.value)}
-              />
-              <span>
-                <span className="block font-semibold text-ink">{item.label}</span>
-                <span className="block text-muted">{item.help}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
+        <>
+          {callbackGiven ? (
+            <ChoiceField
+              label="Which number?"
+              hint="The caller gave another number to be called back on."
+              options={NUMBERS}
+              value={which}
+              onChange={setChosen}
+            />
+          ) : null}
+          <fieldset className="space-y-2">
+            <legend className="font-semibold text-ink">Why do you need this number?</legend>
+            {REASONS.map((item) => (
+              <label
+                key={item.value}
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-control p-3 transition-colors hover:bg-canvas has-checked:border-primary has-checked:bg-lime-tint"
+              >
+                <input
+                  type="radio"
+                  name="reveal-reason"
+                  value={item.value}
+                  checked={reason === item.value}
+                  onChange={() => setReason(item.value)}
+                />
+                <span>
+                  <span className="block font-semibold text-ink">{item.label}</span>
+                  <span className="block text-muted">{item.help}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        </>
       )}
 
-      <div role="alert">
+      <div role="alert" ref={errorRef}>
         {error ? (
           <Notice tone="danger">
             <p className="font-semibold">{error.message}</p>

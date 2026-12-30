@@ -88,14 +88,14 @@ export function canViewBreaches(role: ConsoleRole | undefined): boolean {
   return role === "coordinator" || role === "dpo" || role === "medical_director";
 }
 
-const SESSION_CHECK_TIMEOUT_MS = 15_000;
+const AUTH_ANSWER_WITHIN_MS = 15_000;
 
 export async function fetchSession(): Promise<AuthSession> {
   const res = await fetch("/auth/session", {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     // A request that hangs would also hold back the next check and its warning.
-    signal: AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS),
+    signal: AbortSignal.timeout(AUTH_ANSWER_WITHIN_MS),
   });
   // Only an answer about the session can end it. A server fault says nothing about it.
   if (res.status >= 500) throw new Error(`Session check failed (${res.status})`);
@@ -123,6 +123,7 @@ export async function devLogin(role: ConsoleRole): Promise<AuthSession> {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ role }),
+    signal: AbortSignal.timeout(AUTH_ANSWER_WITHIN_MS),
   });
   if (!res.ok) {
     throw new Error(`Sign-in failed (${res.status})`);
@@ -134,6 +135,10 @@ export async function logout(): Promise<{ endSessionUrl?: string | undefined }> 
   const res = await fetch("/auth/logout", {
     method: "POST",
     credentials: "same-origin",
+    signal: AbortSignal.timeout(AUTH_ANSWER_WITHIN_MS),
+  }).catch(() => {
+    // The browser's own words for this do not say that the person is still signed in.
+    throw new Error("The server did not answer, so you may still be signed in. Sign out again.");
   });
   if (!res.ok) {
     throw new Error(`Sign-out could not revoke server session (${res.status}). Retry.`);

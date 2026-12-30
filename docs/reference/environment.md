@@ -52,7 +52,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_EMS_ANSWERS_URL` | console-api | optional address of `ems-link serve`'s `/answers`, for example `http://127.0.0.1:7872/answers`, so that the console can show what 912 has answered. A loopback IP only; refused in `production` ([ADR-0064](../adr/ADR-0064-coordinators-see-912s-answers-and-unconfirmed-calls.md)) | — |
 | `VITE_PMTILES_URL`, `VITE_PMTILES_STYLE_URL` | console build (`pnpm build`) | address of the tile file and of its map style, compiled into the console. Without both, the map is a 500 m grid. Self-hosted only ([O-5](open-decisions.md#o-5-map-tiles)) | — |
 | `SAUTI_TRUSTED_PROXY_CIDRS` | console-api | comma-separated CIDR/IP list of reverse proxies trusted to supply `X-Forwarded-For` and `X-Forwarded-Proto` | — |
-| `SAUTI_SESSION_IDLE_TIMEOUT` | console-api | sliding idle timeout for coordinator sessions (Go duration; passive `WatchBoard` checks and calls marked `Sauti-Unattended` do not extend it) | `30m` |
+| `SAUTI_SESSION_IDLE_TIMEOUT` | console-api | sliding idle timeout for coordinator sessions, inside the fixed end 12 hours after sign-in (Go duration; passive `WatchBoard` checks and calls marked `Sauti-Unattended` do not extend it) | `30m` |
 | `SAUTI_STEP_UP_MAX_AGE` | console-api | RFC 9470 max `auth_time` age for `RevealCallerPhone` and `SuspendDispatch` (Go duration; `0` disables in dev/test) | `15m` |
 | `SAUTI_OIDC_ISSUER` | console-api | OIDC issuer URL. Plain `http` is refused at start, except to the same machine outside production. Production also refuses loopback and `.local` hosts | — |
 | `SAUTI_OIDC_CLIENT_ID` | console-api | OIDC client identifier | — |

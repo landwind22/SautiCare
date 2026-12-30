@@ -279,6 +279,9 @@ func RunM0(ctx context.Context, o Options) (rep Report, err error) {
 	session := sim.NewUSSD(srv.URL, token, cfg.FrontDoor.USSDCode, "64110").Dial(demoPhone)
 	var last sim.Screen
 	for _, in := range []string{"", "1", "1", "1", "3", "2", "1", "2", "1"} {
+		if last.End {
+			return rep, fmt.Errorf("step 1: session ended before %q: %q", in, last.Text)
+		}
 		if last, err = session.Send(in); err != nil {
 			return rep, fmt.Errorf("step 1: dial: %w", err)
 		}

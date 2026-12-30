@@ -23,22 +23,34 @@ type FY struct {
 
 var fyPattern = regexp.MustCompile(`^FY([0-9]{4})/([0-9]{2})$`)
 
+// InputError says what is wrong with what a person asked a report for. Any other
+// error of a report comes from the data or the store, and is not for them.
+type InputError struct{ err error }
+
+func (e *InputError) Error() string { return e.err.Error() }
+
+func (e *InputError) Unwrap() error { return e.err }
+
+func inputErrorf(format string, args ...any) error {
+	return &InputError{err: fmt.Errorf(format, args...)}
+}
+
 // ParseFY parses a Uganda financial year string such as "FY2026/27".
 func ParseFY(s string) (FY, error) {
 	m := fyPattern.FindStringSubmatch(s)
 	if m == nil {
-		return FY{}, fmt.Errorf("reporting: invalid fiscal year %q (want FY2026/27)", s)
+		return FY{}, inputErrorf("reporting: invalid fiscal year %q (want FY2026/27)", s)
 	}
 	start, err := strconv.Atoi(m[1])
 	if err != nil {
-		return FY{}, fmt.Errorf("reporting: fiscal year %q: %w", s, err)
+		return FY{}, inputErrorf("reporting: fiscal year %q: %w", s, err)
 	}
 	endTwo, err := strconv.Atoi(m[2])
 	if err != nil {
-		return FY{}, fmt.Errorf("reporting: fiscal year %q: %w", s, err)
+		return FY{}, inputErrorf("reporting: fiscal year %q: %w", s, err)
 	}
 	if (start+1)%100 != endTwo {
-		return FY{}, fmt.Errorf("reporting: fiscal year %q must span consecutive years", s)
+		return FY{}, inputErrorf("reporting: fiscal year %q must span consecutive years", s)
 	}
 	return FY{StartYear: start}, nil
 }
@@ -62,7 +74,7 @@ func ParseQuarter(s string) (int, error) {
 	case "Q4", "q4", "4":
 		return 4, nil
 	default:
-		return 0, fmt.Errorf("reporting: invalid quarter %q (want Q1-Q4 or empty)", s)
+		return 0, inputErrorf("reporting: invalid quarter %q (want Q1-Q4 or empty)", s)
 	}
 }
 
@@ -70,7 +82,7 @@ func ParseQuarter(s string) (int, error) {
 // (quarter == 0) or Uganda FY quarter 1-4 (Q1=Jul-Sep, Q2=Oct-Dec, Q3=Jan-Mar, Q4=Apr-Jun).
 func (f FY) Window(quarter int) (time.Time, time.Time, error) {
 	if f.StartYear < 2000 || f.StartYear > 2100 {
-		return time.Time{}, time.Time{}, fmt.Errorf("reporting: out-of-range start year %d", f.StartYear)
+		return time.Time{}, time.Time{}, inputErrorf("reporting: out-of-range start year %d", f.StartYear)
 	}
 	switch quarter {
 	case 0:
@@ -90,7 +102,7 @@ func (f FY) Window(quarter int) (time.Time, time.Time, error) {
 		return time.Date(f.StartYear+1, time.April, 1, 0, 0, 0, 0, UgandaEAT).UTC(),
 			time.Date(f.StartYear+1, time.July, 1, 0, 0, 0, 0, UgandaEAT).UTC(), nil
 	default:
-		return time.Time{}, time.Time{}, fmt.Errorf("reporting: quarter %d must be 0 or 1-4", quarter)
+		return time.Time{}, time.Time{}, inputErrorf("reporting: quarter %d must be 0 or 1-4", quarter)
 	}
 }
 

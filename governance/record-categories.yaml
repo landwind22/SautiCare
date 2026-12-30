@@ -278,6 +278,9 @@ stores:
                     - issuer
                     - jti
                     - expires_at
+                    - sid
+                    - subject
+                    - received_at
             console_pending_auth:
                 category: PENDING-DPO
                 dpo_status: pending
@@ -634,6 +637,7 @@ stores:
                     - incident_id
                     - staff_id
                     - reason
+                    - number
                     - revealed_at
                     - payload_salt
             sessions:

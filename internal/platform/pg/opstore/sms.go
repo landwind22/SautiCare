@@ -28,12 +28,17 @@ func (s *Store) CallerContact(ctx context.Context, incidentID uuid.UUID) (incide
 		return incident.SealedContact{}, false, nil
 	}
 	r := rows[0]
+	return contactOf(r.Source, r.RowID, r.KeyID, r.Ct), true, nil
+}
+
+// contactOf is a caller's sealed number, bound to the row of source that holds it.
+func contactOf(source string, row pgtype.UUID, keyID string, ct []byte) incident.SealedContact {
 	col := "phone"
-	if r.Source == "incident_identifiers" {
+	if source == "incident_identifiers" {
 		col = "ct"
 	}
-	return incident.SealedContact{Sealed: crypto.Sealed{KeyID: r.KeyID, Ciphertext: r.Ct},
-		AAD: crypto.AAD{Store: "operational", Table: r.Source, Column: col, RowID: uuid.UUID(r.RowID.Bytes).String()}}, true, nil
+	return incident.SealedContact{Sealed: crypto.Sealed{KeyID: keyID, Ciphertext: ct},
+		AAD: crypto.AAD{Store: "operational", Table: source, Column: col, RowID: uuid.UUID(row.Bytes).String()}}
 }
 
 // BeginNoticeAttempt claims a caller-notice attempt before the provider

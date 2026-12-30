@@ -1,3 +1,15 @@
+-- The time, and a number that puts boards in order. It has two parts. The first is how
+-- many transactions had finished when this snapshot was taken: it belongs to the data that
+-- the snapshot sees, and every commit makes it larger. The second is the transaction number
+-- that this read takes for itself. It orders two reads that nothing finished between, and
+-- once this read is over it counts in the first part too. So no two boards have the same
+-- number, and a later one has the larger. Only the primary can give one.
+-- name: ConsoleBoardMoment :one
+SELECT clock_timestamp()::timestamptz AS now,
+       ((s.finished << 20) + least(pg_current_xact_id()::text::bigint - s.finished, (1 << 20) - 1))::bigint AS sequence
+  FROM (SELECT pg_snapshot_xmax(p)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(p)) AS finished
+          FROM pg_current_snapshot() AS p) AS s;
+
 -- name: ConsoleBoardCursor :one
 SELECT coalesce((SELECT max(i.updated_at) FROM op.incidents i), to_timestamp(0))::timestamptz AS incidents_at,
        coalesce((SELECT max(c.changed_at) FROM op.dispatch_control c), to_timestamp(0))::timestamptz AS control_at,
@@ -116,10 +128,25 @@ WHERE incident_id = sqlc.arg(incident_id)::uuid
 ORDER BY accepted_at ASC, role ASC;
 
 -- name: ConsoleListForwardsByIncident :many
-SELECT facility_id, gazetteer_version, sent_at, acknowledged_at, timed_out_at
-FROM op.forwards
-WHERE incident_id = sqlc.arg(incident_id)::uuid
-ORDER BY sent_at ASC, facility_id ASC;
+SELECT f.facility_id, f.gazetteer_version, f.sent_at, f.acknowledged_at, f.timed_out_at, c.name_en, c.phone
+FROM op.forwards f
+JOIN op.facilities c ON c.version = f.gazetteer_version AND c.id = f.facility_id
+WHERE f.incident_id = sqlc.arg(incident_id)::uuid
+ORDER BY f.sent_at ASC, f.facility_id ASC;
+
+-- name: ConsoleAcknowledgeForward :one
+SELECT op.acknowledge_forward_console(sqlc.arg(incident_id)::uuid, sqlc.arg(facility_id)::text, sqlc.arg(staff_id)::uuid)::boolean AS recorded;
+
+-- The case with this reference, open or closed, for the search.
+-- name: ConsoleFindIncident :many
+SELECT id FROM op.incidents WHERE reference = sqlc.arg(reference)::text;
+
+-- Whether the caller gave another number to be called back on: the newest
+-- answer to screen 8 counts, as in op.caller_contact (0019).
+-- name: ConsoleCallbackGiven :one
+SELECT coalesce((SELECT e.payload ->> 'value' = 'provided' FROM op.incident_events e
+                  WHERE e.incident_id = sqlc.arg(incident_id)::uuid AND e.type = 'screen.answered' AND e.payload ->> 'field' = 'callback'
+                  ORDER BY e.seq DESC LIMIT 1), false)::boolean AS given;
 
 -- name: ConsoleListUnackedEscalations :many
 SELECT i.id AS incident_id,
@@ -166,7 +193,7 @@ ORDER BY recorded_at DESC, id DESC
 LIMIT sqlc.arg(max_rows)::int;
 
 -- name: ConsoleListRevealLog :many
-SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.revealed_at
+SELECT rl.id, rl.incident_id, i.reference, rl.staff_id, rl.reason, rl.number, rl.revealed_at
 FROM op.reveal_log rl
 JOIN op.incidents i ON i.id = rl.incident_id
 ORDER BY rl.revealed_at DESC, rl.id DESC
@@ -235,11 +262,11 @@ SELECT op.close_incident_console(
 SELECT op.record_phoned_in(sqlc.arg(incident_id)::uuid, sqlc.arg(staff_id)::uuid);
 
 -- name: ConsoleRevealCallerPhone :one
-SELECT r.session_id::uuid AS session_id, r.phone_ct::bytea AS phone_ct,
+SELECT r.source::text AS source, r.row_id::uuid AS row_id, r.phone_ct::bytea AS phone_ct,
        r.phone_key_id::text AS phone_key_id, r.revealed_at::timestamptz AS revealed_at
 FROM op.reveal_caller_phone(
-    sqlc.arg(incident_id)::uuid, sqlc.arg(reason)::text, sqlc.arg(staff_id)::uuid
-) AS r(session_id, phone_ct, phone_key_id, revealed_at);
+    sqlc.arg(incident_id)::uuid, sqlc.arg(number)::text, sqlc.arg(reason)::text, sqlc.arg(staff_id)::uuid
+) AS r(source, row_id, phone_ct, phone_key_id, revealed_at);
 
 -- name: ConsoleAcknowledgeEscalation :exec
 SELECT op.acknowledge_escalation_console(
@@ -336,7 +363,8 @@ SELECT op.upsert_console_session_v2(
     sqlc.arg(id_hash)::bytea, sqlc.arg(staff_id)::uuid, sqlc.arg(role)::text,
     sqlc.arg(display_name)::text, sqlc.arg(subject)::text, sqlc.arg(sid)::text,
     sqlc.arg(dpop_jkt)::text, sqlc.arg(auth_time)::timestamptz, sqlc.arg(acr)::text,
-    sqlc.arg(amr)::text[], sqlc.arg(expires_at)::timestamptz, sqlc.arg(idle_expires_at)::timestamptz
+    sqlc.arg(amr)::text[], sqlc.arg(expires_at)::timestamptz, sqlc.arg(idle_expires_at)::timestamptz,
+    sqlc.narg(began_at)::timestamptz
 );
 
 -- name: ConsoleLookupSession :many
@@ -370,6 +398,9 @@ SELECT p.nonce::text AS nonce, p.verifier::text AS verifier,
        p.binding_hash::bytea AS binding_hash, p.expires_at::timestamptz AS expires_at
 FROM op.consume_console_pending_auth(sqlc.arg(state_hash)::bytea)
     AS p(nonce, verifier, binding_hash, expires_at);
+
+-- name: ConsoleOpenPendingAuths :many
+SELECT h::bytea AS state_hash FROM op.open_console_pending_auths(sqlc.arg(state_hashes)::bytea[]) AS h;
 
 -- name: ConsoleApplyBackchannelLogout :one
 SELECT r.recorded::boolean AS recorded, r.revoked_count::int AS revoked_count
