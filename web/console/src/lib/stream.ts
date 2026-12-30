@@ -35,9 +35,6 @@ interface Version {
   serverMs: number;
 }
 
-const isOlder = (a: Version, b: Version) =>
-  a.sequence === b.sequence ? a.serverMs < b.serverMs : a.sequence < b.sequence;
-
 const versionOf = ({ sequence, generatedAt }: BoardSnapshot): Version => ({
   sequence,
   serverMs:
@@ -72,6 +69,8 @@ export function useBoardStream(
   /** Changes with the list. What is on its way is then for the one from before. */
   const listRef = useRef(0);
   const newestReadRef = useRef<Promise<boolean> | null>(null);
+  /** The questions so far, and the last of them that has an answer. */
+  const questionRef = useRef({ asked: 0, answered: 0 });
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
   authExpiredRef.current = onAuthExpired;
@@ -94,21 +93,25 @@ export function useBoardStream(
       const askedAt = moment();
       const before = shownRef.current;
       const list = listRef.current;
+      const questions = questionRef.current;
+      questions.asked += 1;
+      const question = questions.asked;
       const answer = consoleClient.getBoardSnapshot({ includeTerminal }, options);
       const mine: Promise<boolean> = answer.then(
         ({ snapshot: board }) => {
           if (listRef.current !== list) return true;
+          // The answer to a later question is no older, whatever the two say of themselves.
+          if (question < questions.answered) return true;
           if (!board) return false;
+          questions.answered = question;
           const version = versionOf(board);
+          noteServerTime(version.serverMs, askedAt);
           const shown = shownRef.current;
           // One that was there before the question is older, also when the database counts
           // from a lower number since, because it was restored from a copy.
-          const isNewest = !shown || shown === before || !isOlder(version, shown);
-          // The clock was set back after an older board with a later time was made.
-          if (isNewest || version.serverMs <= shown.serverMs) {
-            noteServerTime(version.serverMs, askedAt);
+          if (!shown || shown === before || version.sequence > shown.sequence) {
+            show(board, version);
           }
-          if (isNewest) show(board, version);
           return true;
         },
         (err) => {
@@ -182,9 +185,17 @@ export function useBoardStream(
           live = true;
           attempt = 0;
           const version = versionOf(board);
-          const isNewest = !shownRef.current || !isOlder(version, shownRef.current);
+          const shown = shownRef.current;
+          const aheadMs = version.serverMs - serverNow();
+          // With equal numbers nothing was written between the two, and the time decides. One
+          // that is ahead of the server's clock can be from before that was set back.
+          const isNewest =
+            !shown ||
+            (version.sequence === shown.sequence
+              ? version.serverMs >= shown.serverMs && aheadMs < LATE_AFTER_MS
+              : version.sequence > shown.sequence);
           // It was long on its way, or a clock was set. Only an answer can tell.
-          const isOff = Math.abs(serverNow() - version.serverMs) >= LATE_AFTER_MS;
+          const isOff = Math.abs(aheadMs) >= LATE_AFTER_MS;
           if (isNewest) {
             noteServerTime(version.serverMs);
             show(board, version);

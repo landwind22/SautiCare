@@ -136,8 +136,14 @@ func TestACaseThatCannotBeEnteredSaysWhy(t *testing.T) {
 		}
 	}
 	// The staff ID is a fixed one, because a random one can have the digits of the number.
-	if l := logged.String(); strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") ||
-		strings.Contains(l, "123456") || strings.Contains(l, "123 456") || strings.Contains(l, "the well") {
+	l := logged.String()
+	digits := strings.Map(func(r rune) rune { // however the number is written
+		if r < '0' || r > '9' {
+			return -1
+		}
+		return r
+	}, l)
+	if strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") || strings.Contains(digits, "772123456") || strings.Contains(l, "the well") {
 		t.Errorf("log: %s", l)
 	}
 	if _, err := s.EnterCase(context.Background(), caseRequest()); code(err) != connect.CodeUnauthenticated {
