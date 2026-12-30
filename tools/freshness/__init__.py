@@ -20,8 +20,10 @@ from pathlib import Path
 
 from tools.freshness.pointers import resolve
 
-TOP_DIRS = ("internal", "cmd", "db", "docs", "config", "governance", "threat-model",
-            "tools", "scripts", "tests", "build", ".github")
+TOP_DIRS = (".github", "analytics", "api", "build", "cmd", "config", "db", "deploy", "docs", "governance", "internal",
+            "scripts", "telephony", "tests", "threat-model", "tools", "triage-rules", "web")
+# What a build writes. It is not in the repository, so no check can find it.
+BUILD_OUTPUT = ("web/console/dist",)
 PATH_TOKEN = re.compile(r"`((?:" + "|".join(re.escape(d) for d in TOP_DIRS) + r")/[^`\s]+)`")
 # A Markdown link to a file: no scheme (https:, mailto:), not only an anchor.
 FILE_LINK = re.compile(r"\]\((?![a-z][a-z+.-]*:|#)([^)\s#]+)[^)]*\)")
@@ -63,6 +65,8 @@ def check(root: Path) -> list[str]:
             path = token.split("::")[0].rstrip(".,;:)")
             path = re.sub(r":\d+(-\d+)?$", "", path)
             if any(ch in path for ch in "*?<>{}") or path.endswith("/..."):
+                continue
+            if path.rstrip("/") in BUILD_OUTPUT:
                 continue
             if not (root / path).exists():
                 errors.append(f"{rel}: path `{path}` does not exist")

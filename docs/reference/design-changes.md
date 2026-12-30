@@ -1,6 +1,6 @@
 # Design changes since 24 December 2026
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and nothing else)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and that only the newest pull request has no time)
 
 This page says which decision, pull request and migration belong to each change of the design, from PR 34 on. The [decision records](../adr/README.md) say why. [Traceability](../traceability.md) names the test that proves each rule. PR 31 and PR 32 have a [record of their own](post-merge-pr31-pr32.md).
 
@@ -43,11 +43,12 @@ Two things have not changed. Triage is a signed table of rules, and no model tak
 
 ## Pull requests
 
-The newest is first. The times are UTC. A pull request's page shows its merge commit, and `git log --first-parent main` lists them all. "New PR" is a pull request of the repository that the project [moved to](#the-repository-moved-on-28-december-2026), where the numbers start again at 1.
+The newest is first. The times are UTC. A pull request's page shows its merge commit, and `git log --first-parent main` lists them all. The first row is the pull request that last changed this table. It says "newest", because it cannot know the time of its own merge, and the next one writes that time. "New PR" is a pull request of the repository that the project [moved to](#the-repository-moved-on-28-december-2026), where the numbers start again at 1.
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
-| open | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) | `0059_console_gaps` |
+| newest | [New PR 24](https://github.com/landwind22/SautiCare/pull/24) | A page with every metric and its alerts, proofs that the traceability matrix lacked, and tests that keep both this table and that page true | none | none |
+| 2026-12-30 13:42 | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) | `0059_console_gaps` |
 | 2026-12-30 07:00 | [New PR 21](https://github.com/landwind22/SautiCare/pull/21) | An audit of the changes since the move: a repeated USSD callback, the ledger, voice calls, alerts, CI and the merge gate | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) | `0057_a_repeated_callback`, `0058_ledger_and_line_fixes` |
 | 2026-12-29 02:56 | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
 | 2026-12-29 00:21 | [New PR 19](https://github.com/landwind22/SautiCare/pull/19) | The merge guide says that each CodeRabbit review must be asked for | none | none |

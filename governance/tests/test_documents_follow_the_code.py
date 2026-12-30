@@ -1,8 +1,8 @@
 """The reference pages name what the repository holds.
 
 A reader of the documents finds each page from docs/README.md, each program in
-the layout, each configuration file and environment variable in its reference,
-and each decision and migration in the record of design changes. The Go tests
+the layout, each configuration file, environment variable and metric in its
+reference, and each decision and migration in the record of design changes. The Go tests
 do the same for what only the code knows: the privileges in stores.md
 (internal/platform/pg), the entry types in events.md (internal/audit) and the
 roles in api.md (internal/platform/consoleapi).
@@ -15,6 +15,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+import yaml
+
 from governance.tests.helpers import ROOT
 
 # The record of design changes begins here. What is older is in the ADRs only.
@@ -23,6 +25,9 @@ LAST_MIGRATION_BEFORE = {"analytic": 2, "audit": 3, "linkage": 2, "media": 2, "o
 # A variable without which a program does not start.
 REQUIRES_ENV = re.compile(r'env\.Required\("(SAUTI_[A-Z0-9_]+)|env: (SAUTI_[A-Z0-9_]+) must be')
 READS_ENV = re.compile(r'(?:(?:Getenv|LookupEnv|env\.\w+)\("|process\.env\.|import\.meta\.env\.)((?:SAUTI|VITE)_[A-Z0-9_]+)')
+
+# How a program makes a metric, and the kind that Prometheus sees.
+METRIC = re.compile(r'\.(Counter|Gauge|Histogram)(?:Func|Buckets)?\(\s*"(sauti_\w+)"')
 
 
 def tracked(*patterns):
@@ -91,6 +96,24 @@ class DocumentsFollowTheCodeTest(unittest.TestCase):
                     problems.append(f"{name}: read by {program}")
         self.assertEqual(sorted(problems), [], "docs/reference/environment.md does not say so")
 
+    def test_the_reference_has_every_metric_and_its_alerts(self):
+        code = {name: kind.lower() for f in go_files("cmd/*.go", "internal/*.go")
+                for kind, name in METRIC.findall((ROOT / f).read_text())}
+        self.assertTrue(code, "nothing to look for: the pattern is wrong")
+        alerts = {name: set() for name in code}
+        for group in yaml.safe_load((ROOT / "build/prometheus/sauti-rules.yml").read_text())["groups"]:
+            for rule in group["rules"]:
+                for series in re.findall(r"sauti_\w+", rule["expr"]):
+                    name = series if series in code else re.sub(r"_(bucket|count|sum)$", "", series)
+                    self.assertIn(name, code, f"{rule['alert']} reads a metric that no program has")
+                    alerts[name].add(rule["alert"])
+        page = {}
+        for line in (ROOT / "docs/reference/metrics.md").read_text().splitlines():
+            if line.startswith("| `"):
+                name, kind, _, read_by = (c.strip() for c in line.strip("|").split("|"))
+                page[name.strip("`")] = (kind, set(re.findall(r"\[(\w+)\]", read_by)))
+        self.assertEqual(page, {name: (kind, alerts[name]) for name, kind in code.items()})
+
     def test_the_tutorial_loads_what_intake_needs(self):
         text = (ROOT / "docs/tutorials/local-development.md").read_text()
         steps = ["sautictl dev-bootstrap", "sautictl dev-keygen", "sautictl gazetteer load", "./cmd/intake-gw"]
@@ -114,6 +137,14 @@ class DocumentsFollowTheCodeTest(unittest.TestCase):
         migrations = {Path(f).stem for f in tracked("db/*/migrations/*.sql")
                       if number(f) > LAST_MIGRATION_BEFORE[f.split("/")[1]]}
         self.names("docs/reference/design-changes.md", adrs | migrations)
+
+    def test_only_the_newest_change_has_no_time(self):
+        table = (ROOT / "docs/reference/design-changes.md").read_text().split("| Merged | Pull request |")[1]
+        merged = [line.split("|")[1].strip() for line in table.split("\n\n")[0].splitlines()[2:]]
+        self.assertGreater(len(merged), 1)
+        self.assertEqual([m for m in merged[1:] if not re.fullmatch(r"20\d\d-\d\d-\d\d \d\d:\d\d", m)], [],
+                         "write the time of the merge, in UTC")
+        self.assertRegex(merged[0], r"^(newest|20\d\d-\d\d-\d\d \d\d:\d\d)$")
 
     def test_a_missing_name_is_found(self):
         self.assertEqual(unnamed({"cmd/demo", "cmd/asr-eval"}, "`cmd/demo-old/` and `cmd/asr-eval/`"), ["cmd/demo"])
