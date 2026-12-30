@@ -330,6 +330,22 @@ describe("useBoardStream", () => {
       ]);
     });
 
+    it("two boards of the same millisecond that cross each other leave the newer one", async () => {
+      const at = (nanos: number, totalActiveCount: number) => {
+        const seconds = BigInt(Math.floor(Date.now() / 1000));
+        return create(BoardSnapshotSchema, { generatedAt: { seconds, nanos }, totalActiveCount });
+      };
+      const answer: ((snapshot: ReturnType<typeof board>) => void)[] = [];
+      mocks.getBoardSnapshot.mockImplementation(
+        () => new Promise((resolve) => answer.push((snapshot) => resolve({ snapshot }))),
+      );
+      await refresh();
+      await refresh();
+      await act(async () => answer[1]?.(at(7_654_000, 2)));
+      await act(async () => answer[0]?.(at(7_653_000, 1)));
+      expect(active()).toBe(2);
+    });
+
     it("two answers that cross each other leave the newer board", async () => {
       const older = await refresh();
       await pass(1_000);

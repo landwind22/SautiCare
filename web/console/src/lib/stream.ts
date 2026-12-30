@@ -28,8 +28,11 @@ const LATE_AFTER_MS = 20_000;
 const DEAD_AFTER_MS = 40_000;
 const WATCH_EVERY_MS = 5_000;
 
-/** When the server made a board, on its own clock. */
-const madeOn = (board: BoardSnapshot) => tsToDate(board.generatedAt)?.getTime() ?? serverNow();
+/** When the server made a board, on its own clock. To the microsecond, because it orders them. */
+const madeOn = ({ generatedAt }: BoardSnapshot) =>
+  tsToDate(generatedAt) && generatedAt
+    ? Number(generatedAt.seconds) * 1000 + generatedAt.nanos / 1_000_000
+    : serverNow();
 
 const isSignedOut = (err: unknown) =>
   err instanceof ConnectError && err.code === Code.Unauthenticated;
