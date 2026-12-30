@@ -10,38 +10,43 @@
 --  * the answer to a repeated "Accept" was the field menu, without the place to
 --    go to.
 --
--- A session now sees the case as it was at its first screen, whichever session
--- changed it since:
+-- A session now sees what its responder had recorded by its first screen,
+-- whichever session recorded more since. It keeps the version of the case that
+-- the screen was made from. A version is the seq of the newest event, and both
+-- change under the lock of the case, so an event is either in it or after it,
+-- also one that was being stored at that moment:
 --
---  * pinned_at is new: the time of that screen. internal/respond leaves out the
---    statuses that came after it;
+--  * seen_version is new. internal/respond leaves out the statuses after it;
 --  * assigned stays true when the responder's own status released them after it;
 --  * accepted_in_session is new: the alert was accepted after it, so "1" still
 --    means the acceptance. op.accept_alert answers it again and writes nothing.
 --
 -- And each session has one key for its status (idemKey in internal/respond/ussd.go),
--- not one for each step. No table and no
--- column is added. The return type changes, so the function is dropped and
+-- not one for each step. The return type changes, so the function is dropped and
 -- created, as 0041 did; its grant is restored below. Everything else is as in
 -- 0041.
+
+-- NULL: the session has no alert, or began before this migration. The menu then
+-- shows the case as it is.
+ALTER TABLE op.responder_menu_pins ADD COLUMN seen_version bigint;
 
 DROP FUNCTION op.responder_menu_alert(bytea, uuid);
 
 CREATE FUNCTION op.responder_menu_alert(p_session bytea, p_responder uuid)
 RETURNS TABLE (alert_id uuid, incident_id uuid, role text, outcome text, reference text, severity text, category text,
                ward text, landmark text, language text, assigned boolean, actionable boolean,
-               accepted_in_session boolean, pinned_at timestamptz)
+               accepted_in_session boolean, seen_version bigint)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
 #variable_conflict use_column
 DECLARE
     v_alert uuid;
-    v_since timestamptz;
+    v_seen  bigint;
 BEGIN
-    SELECT p.alert_id, p.pinned_at INTO v_alert, v_since FROM op.responder_menu_pins p
+    SELECT p.alert_id, p.seen_version INTO v_alert, v_seen FROM op.responder_menu_pins p
      WHERE p.session_key = p_session AND p.responder_id = p_responder;
-    IF v_since IS NULL THEN
+    IF NOT FOUND THEN
         DELETE FROM op.responder_menu_pins p WHERE p.pinned_at < clock_timestamp() - interval '1 hour';
         SELECT s.alert_id INTO v_alert FROM op.assignments s JOIN op.incidents i ON i.id = s.incident_id
          WHERE s.responder_id = p_responder AND s.released_at IS NULL AND i.state NOT IN ('closed', 'merged')
@@ -65,11 +70,13 @@ BEGIN
              WHERE a.responder_id = p_responder AND a.sent_at > clock_timestamp() - interval '1 hour'
              ORDER BY a.sent_at DESC LIMIT 1;
         END IF;
-        INSERT INTO op.responder_menu_pins (session_key, responder_id, alert_id) VALUES (p_session, p_responder, v_alert)
+        INSERT INTO op.responder_menu_pins (session_key, responder_id, alert_id, seen_version)
+        VALUES (p_session, p_responder, v_alert,
+                (SELECT i.version FROM op.incidents i JOIN op.alerts a ON a.incident_id = i.id WHERE a.id = v_alert))
         ON CONFLICT (session_key, responder_id) DO NOTHING;
         -- A concurrent first callback may have pinned first: its pin stands.
         v_alert := NULL;
-        SELECT p.alert_id, p.pinned_at INTO v_alert, v_since FROM op.responder_menu_pins p
+        SELECT p.alert_id, p.seen_version INTO v_alert, v_seen FROM op.responder_menu_pins p
          WHERE p.session_key = p_session AND p.responder_id = p_responder;
     END IF;
     RETURN QUERY
@@ -80,13 +87,15 @@ BEGIN
                    AND (s.released_at IS NULL
                         OR EXISTS (SELECT 1 FROM op.incident_events e
                                     WHERE e.incident_id = a.incident_id AND e.type = 'responder.at_facility'
-                                      AND e.payload->>'responder' = p_responder::text AND e.recorded_at > v_since)))),
+                                      AND e.payload->>'responder' = p_responder::text AND e.seq > v_seen)))),
            (a.outcome = 'no_response' AND i.state IN ('dispatching', 'assigned', 'on_scene')
             AND NOT EXISTS (SELECT 1 FROM op.assignments s
                              WHERE s.incident_id = a.incident_id AND s.role = a.role AND s.released_at IS NULL)),
            EXISTS (SELECT 1 FROM op.assignments s
-                    WHERE s.alert_id = a.id AND s.released_at IS NULL AND s.accepted_at > v_since),
-           v_since
+                     JOIN op.incident_events e ON e.incident_id = s.incident_id AND e.type = 'responder.accepted'
+                      AND e.payload->>'alert' = s.alert_id::text
+                    WHERE s.alert_id = a.id AND s.released_at IS NULL AND e.seq > v_seen),
+           coalesce(v_seen, i.version)
       FROM op.alerts a JOIN op.incidents i ON i.id = a.incident_id
      WHERE a.id = v_alert AND a.responder_id = p_responder;
 END

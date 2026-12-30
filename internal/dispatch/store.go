@@ -152,8 +152,9 @@ type ResponderAlert struct {
 	// AcceptedInSession: the acceptance came after this menu session's first
 	// screen, so "1" in this session is still the answer to the alert (0057).
 	AcceptedInSession bool
-	// PinnedAt is the time of this menu session's first screen.
-	PinnedAt time.Time
+	// SeenVersion is the version of the incident at this menu session's first
+	// screen: the seq of the newest event that the screen was made from.
+	SeenVersion int64
 }
 
 // AnsweredAlert is the alert that an answered voice call is about.

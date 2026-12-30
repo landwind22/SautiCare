@@ -49,7 +49,7 @@ Every table of the schema `op` is here. `governance/record-categories.yaml` list
 | A caller's session | `sessions` (the sealed number), `ussd_steps` (each screen, for a repeated callback), `incident_identifiers` (a sealed call-back number or typed place), `key_periods` |
 | Dispatch | `alerts`, `assignments`, `forwards`, `caller_notices`, the attempts to deliver them (`alert_attempts`, `forward_attempts`, `notice_attempts`), `dispatch_timers`, `dispatch_control`, `dispatch_control_log` |
 | Calls that Sauti makes | `coordinator_calls`, `bridge_calls` |
-| Responders | `responders`, `availability`, `availability_clock` (a counter that tells an open board to read again), `responder_menu_pins` (the alert that an open menu shows) |
+| Responders | `responders`, `availability`, `availability_clock` (a counter that tells an open board to read again), `responder_menu_pins` (the alert that an open menu shows, and the version of its case) |
 | Places | the gazetteer tables |
 | Console | `console_sessions`, `console_pending_auth`, `console_logout_jtis`, `console_audit_events`, `reveal_log` |
 | People's data | `follow_ups`, `dsr_requests`, `breach_register` |

@@ -600,6 +600,7 @@ stores:
                     - responder_id
                     - alert_id
                     - pinned_at
+                    - seen_version
             responders:
                 category: PENDING-DPO
                 dpo_status: pending

@@ -462,6 +462,7 @@ type OpResponderMenuPin struct {
 	ResponderID pgtype.UUID
 	AlertID     pgtype.UUID
 	PinnedAt    pgtype.Timestamptz
+	SeenVersion *int64
 }
 
 type OpRevealLog struct {
