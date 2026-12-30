@@ -16,3 +16,11 @@ var/
 .env*
 !.env.example
 bin/
+
+# What a local console build leaves behind. The console image installs its own
+# packages, and Tailwind reads every file it finds for class names.
+**/node_modules/
+web/console/dist/
+web/console/.vite/
+web/console/test-results/
+web/console/playwright-report/

@@ -92,14 +92,111 @@ func TestAPoisonRowHoldsTheRelayUntilItIsCorrected(t *testing.T) {
 	m := newRelayMetrics(reg)
 	ctx, cancel := context.WithCancel(t.Context())
 	err := m.relayPastPoison(ctx, slog.New(slog.DiscardHandler), time.Hour, func(context.Context) error {
+		m.Lag(time.Hour)
 		m.Poison()
 		cancel()
 		return audit.ErrPoisonRow
 	})
-	if v, _ := reg.Value("sauti_outbox_halted"); !errors.Is(err, context.Canceled) || v != 0 {
-		t.Fatalf("a term that ended: %v, halted %v", err, v)
+	halted, _ := reg.Value("sauti_outbox_halted")
+	if lag, _ := reg.Value("sauti_outbox_lag_seconds"); !errors.Is(err, context.Canceled) || halted != 0 || lag != 0 {
+		t.Fatalf("a term that ended: %v, halted %v, a lag of %v s; want neither", err, halted, lag)
 	}
 }
+
+// partitions is a store whose event partitions a test sets.
+type partitions struct{ atomic.Pointer[partitionState] }
+
+type partitionState struct {
+	rows  int64
+	ahead int
+	err   error
+}
+
+func (p *partitions) DefaultPartitionRows(context.Context) (int64, error) {
+	s := p.Load()
+	return s.rows, s.err
+}
+
+func (p *partitions) EventPartitionsAhead(context.Context) (int, error) {
+	s := p.Load()
+	return s.ahead, s.err
+}
+
+// An instance that no longer leads reports nothing about the ledger or the
+// partitions. Its last values would keep an alert up beside a healthy leader.
+func TestAnOldLeaderTakesItsGaugesDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		m := newRelayMetrics(reg)
+		log := slog.New(slog.DiscardHandler)
+		want := func(when string, diverged, rows, ahead float64) {
+			t.Helper()
+			synctest.Wait()
+			for name, want := range map[string]float64{"sauti_audit_chain_diverged": diverged, "sauti_event_default_partition_rows": rows, "sauti_event_partitions_ahead": ahead} {
+				if got, _ := reg.Value(name); got != want {
+					t.Errorf("%s: %s is %v, want %v", when, name, got, want)
+				}
+			}
+		}
+		var store partitions
+		store.Store(&partitionState{ahead: 3})
+		ctx, cancel := context.WithCancel(t.Context())
+		go m.checkpointEvery(ctx, log, 5*time.Minute, func(context.Context) (audit.Checkpoint, error) {
+			return audit.Checkpoint{}, audit.ErrChainDiverged
+		})
+		go m.watchPartitions(ctx, log, 5*time.Minute, &store)
+		want("at the start of the term", 0, 0, 3)
+		store.Store(&partitionState{rows: 7, ahead: 1})
+		time.Sleep(5*time.Minute + time.Second)
+		want("while it leads", 1, 7, 1)
+		store.Store(&partitionState{err: errors.New("connection refused")})
+		time.Sleep(5 * time.Minute)
+		want("while the store cannot be read", 1, 7, 0)
+		cancel()
+		want("after the term", 0, 0, 0)
+	})
+}
+
+// One process can lead twice in a row. A watcher of the first term that was still
+// reading when the term ended must not clear what the second term has set.
+func TestATermEndsWithItsWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := metrics.NewRegistry()
+		m := newRelayMetrics(reg)
+		log := slog.New(slog.DiscardHandler)
+		ctx, end := context.WithCancel(t.Context())
+		slow := slowPartitions{time.Minute}
+		first := make(chan error, 1)
+		untilEnd := func(c context.Context) error { <-c.Done(); return c.Err() }
+		go func() {
+			first <- during(ctx, untilEnd, func(c context.Context) { m.watchPartitions(c, log, 5*time.Minute, slow) })
+		}()
+		synctest.Wait()
+		end()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		ctx, end = context.WithCancel(t.Context())
+		defer end()
+		var store partitions
+		store.Store(&partitionState{ahead: 3})
+		go during(ctx, untilEnd, func(c context.Context) { m.watchPartitions(c, log, 5*time.Minute, &store) })
+		time.Sleep(2 * time.Minute) // longer than the read that the first term left
+		if ahead, _ := reg.Value("sauti_event_partitions_ahead"); ahead != 3 {
+			t.Errorf("%v months ahead in the second term, want 3", ahead)
+		}
+	})
+}
+
+// slowPartitions answers after a time, also when nobody waits any longer.
+type slowPartitions struct{ after time.Duration }
+
+func (s slowPartitions) DefaultPartitionRows(context.Context) (int64, error) {
+	time.Sleep(s.after)
+	return 0, nil
+}
+
+func (s slowPartitions) EventPartitionsAhead(context.Context) (int, error) { return 3, nil }
 
 // F-17: a deployment that still names the relay's address SAUTI_HTTP_ADDR keeps
 // it, with a warning; the one name every process uses wins when both are set.

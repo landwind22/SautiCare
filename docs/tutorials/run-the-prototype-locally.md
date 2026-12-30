@@ -48,7 +48,7 @@ On macOS, Homebrew's `postgresql@18` should provide the programs, but this has n
 ## 2. Get the code
 
 ```bash
-git clone https://github.com/mpairwe7/SautiCare.git
+git clone https://github.com/landwind22/SautiCare.git
 cd SautiCare
 ```
 
@@ -191,7 +191,7 @@ Press **Reset demo**, then set all three phones to **Smartphone**.
 3. **The transporter answers late.** Wait until **Transporter 1**'s tab reads **Open alert**: the 90 seconds to answer have passed, but nobody has taken the transporter's role. The app says **You can still accept**. Tap **Accept**: the acceptance counts. (Before this change, a lapsed alert disappeared from the menu and nobody could accept it; see UX audit F-26.)
 4. **The trip.** On Transporter 1 tap **I've arrived**, then **Patient picked up, leaving now** (T6). The app lists the facilities by distance and shows the route to the nearest. Tap **Arrived at the facility** (T7). The incident closes, both responders are free for the next call, and the queue moves it to **Done**. The caller's tracker shows every step done, and names the facility the patient was taken to.
 
-Arrival, departure and arrival at the facility are a preview of milestone M3: no service records them yet, so the demo writes them through the single write path, as the M0 demo does. A basic phone records them too, on `*384*3#` (scenario D). A coordinator can also close an incident from its detail in the queue with **Close incident**, a stand-in for the M5 console. Alerts still waiting for an answer are stood down first, and those responders get the "no longer needed" SMS.
+Arrival, departure and arrival at the facility have two ways in. The responder's menu of intake-gw records them, on the shared code. The demo's app writes them itself, through the single write path, as the M0 demo does. A basic phone records them too, on `*384*3#` (scenario D). A coordinator can also close an incident from its detail in the queue with **Close incident**, a stand-in for the M5 console. Alerts still waiting for an answer are stood down first, and those responders get the "no longer needed" SMS.
 
 ### Scenario B: a responder declines (about 1 minute)
 

@@ -90,6 +90,34 @@ func TestWrapSkipsWatchBoardDuration(t *testing.T) {
 	}
 }
 
+// The gauge says how many requests are open, whatever order they end in.
+func TestTheInFlightGaugeCountsOpenRequests(t *testing.T) {
+	reg := metrics.NewRegistry()
+	in, out := make(chan struct{}), make(chan struct{})
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { in <- struct{}{}; <-out }), Options{Registry: reg, Service: "test"})
+	done := make(chan struct{})
+	serve := func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+		done <- struct{}{}
+	}
+	open := func(want string) {
+		t.Helper()
+		if body := scrape(reg); !strings.Contains(body, "\nsauti_http_inflight "+want+"\n") {
+			t.Errorf("want sauti_http_inflight %s:\n%s", want, body)
+		}
+	}
+	for range 3 {
+		go serve()
+		<-in
+	}
+	open("3")
+	for _, left := range []string{"2", "1", "0"} {
+		out <- struct{}{}
+		<-done
+		open(left)
+	}
+}
+
 func scrape(reg *metrics.Registry) string {
 	rec := httptest.NewRecorder()
 	reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))

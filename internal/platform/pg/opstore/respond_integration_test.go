@@ -4,13 +4,19 @@ package opstore_test
 
 import (
 	"context"
+	"os"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/dispatch"
+	"sautihealth.com/sauti/internal/intake"
+	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/respond"
 	"sautihealth.com/sauti/internal/responder"
 )
 
@@ -197,6 +203,181 @@ func TestLapsedAlertWithTheRoleOpenIsOfferedOnTheMenu(t *testing.T) {
 	fresh := r.issue(t, third, v3, responder.RoleVHT)
 	if got, _, _ := r.intake.MenuAlert(ctx, key(10), v3); got.AlertID != fresh.AlertID || got.Actionable {
 		t.Fatalf("pending alert not preferred: %+v", got)
+	}
+	r.noDrift(t)
+}
+
+// menuRig is the responder menu on the real store, for a transporter who has been
+// alerted to the rig's incident.
+type menuRig struct {
+	*dispatchRig
+	menu        *respond.Service
+	copy        config.Responder
+	transporter uuid.UUID
+}
+
+func newMenuRig(t *testing.T) menuRig {
+	t.Helper()
+	r := newDispatchRig(t)
+	b, err := config.Load(os.DirFS("../../../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../../../config/gated/gazetteer.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := location.ParseFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	menu, err := respond.New(respond.Config{Store: r.intake, Keys: r.ids, Copy: b.Responder, Tool1: b.Tool1, Gazetteer: g, ScreenLimit: 160,
+		MinPerZone: b.Field.MinPerZone(), Tool2: b.Tool2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := r.responder(t, responder.RoleTransporter)
+	r.issue(t, r.incident, tr, responder.RoleTransporter)
+	return menuRig{r, menu, b.Responder, tr}
+}
+
+func (r menuRig) press(t *testing.T, session, text string) intake.Screen {
+	t.Helper()
+	sc, err := r.menu.Menu(t.Context(), r.transporter, intake.USSDRequest{Provider: "at", SessionID: session, Text: text})
+	if err != nil {
+		t.Fatalf("%s, %q: %v", session, text, err)
+	}
+	return sc
+}
+
+// events are the types of what responders did and what was escalated, in order.
+func (r menuRig) events(t *testing.T) (out []string) {
+	t.Helper()
+	rows, err := r.c.Owner(t, pg.StoreOperational).Query(t.Context(), `SELECT type FROM op.incident_events WHERE incident_id = $1
+		AND (type LIKE 'responder.%' OR type = 'incident.escalated') ORDER BY seq`, r.incident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		if err := rows.Scan(&typ); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, typ)
+	}
+	return out
+}
+
+// A telephone network may send a callback more than once. On the real store,
+// from the acceptance to the health centre: each key press is recorded once,
+// each of its callbacks gets the same screen, and the responder is released
+// only by their own last status (0057).
+func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
+	r := newMenuRig(t)
+	want := r.events(t)
+	for _, step := range []struct{ session, text, event string }{
+		{"accept", "1", "responder.accepted"},
+		{"arrived", "1*1", "responder.arrived"},
+		{"unsafe", "1*3", "incident.escalated"},
+		{"unsafe again", "1*3", "incident.escalated"},
+		{"departed", "1*1", "responder.departed"},
+		{"at the facility", "1*1", "responder.at_facility"},
+	} {
+		first := r.press(t, step.session, step.text)
+		for i := range 2 {
+			if sc := r.press(t, step.session, step.text); !sc.End || sc != first {
+				t.Errorf("%s, callback %d answered %q, the first one %q", step.session, i+2, sc.Text, first.Text)
+			}
+		}
+		want = append(want, step.event)
+		if got := r.events(t); !slices.Equal(got, want) {
+			t.Fatalf("after %s: events %v, want %v", step.session, got, want)
+		}
+		// Each report of a problem rings a coordinator, who has answered the one before.
+		rewind(t, r.dispatchRig)
+		calls, err := r.ivr.ClaimCoordinatorCalls(t.Context(), 2*time.Minute, 10)
+		if err != nil || (len(calls) == 1) != (step.event == "incident.escalated") {
+			t.Fatalf("after %s: calls to a coordinator %+v, %v", step.session, calls, err)
+		}
+		for _, c := range calls {
+			if err := r.ivr.AcknowledgeCoordinatorCall(t.Context(), r.incident, c.Seq); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r.noDrift(t)
+}
+
+// The arrival is being stored while the second session draws its screen, which
+// cannot show it yet. "Arrived" on that screen is the same arrival (0057).
+func TestAScreenDoesNotCountWhatItCouldNotSee(t *testing.T) {
+	r := newMenuRig(t)
+	r.press(t, "accept", "1")
+	want := append(r.events(t), "responder.arrived")
+	before := r.press(t, "one", "1")
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), "SELECT op.record_field_status($1, $2, 'arrived', '', 'ussd:one:status')", r.incident, r.transporter); err != nil {
+		t.Fatal(err)
+	}
+	if during := r.press(t, "two", "1"); during != before {
+		t.Fatalf("the screens are %q and %q", before.Text, during.Text)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if sc := r.press(t, "two", "1*1"); !sc.End {
+			t.Errorf("answered %q", sc.Text)
+		}
+	}
+	if got := r.events(t); !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	if _, err := r.console.ConsoleCloseIncident(t.Context(), r.incident, "coordinator_closed", uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	if r.press(t, "two", "1*1"); !slices.Equal(r.events(t), want) {
+		t.Fatalf("a callback that is repeated after the closure recorded %v", r.events(t))
+	}
+	r.noDrift(t)
+}
+
+// Two sessions of one responder show the same next step, and both send it. That
+// is one step, also when the network repeats each of them (0057).
+func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
+	r := newMenuRig(t)
+	accepted := r.press(t, "accept", "1")
+	want := r.events(t)
+	for _, event := range []string{"responder.arrived", "responder.departed", "responder.at_facility"} {
+		one, two := event+" one", event+" two"
+		if a, b := r.press(t, one, "1"), r.press(t, two, "1"); a != b || a.End {
+			t.Fatalf("%s: the screens are %q and %q", event, a.Text, b.Text)
+		}
+		first := r.press(t, one, "1*1")
+		for _, session := range []string{two, two, one} {
+			if sc := r.press(t, session, "1*1"); !sc.End || sc != first {
+				t.Errorf("%s answered %q, the first one %q", session, sc.Text, first.Text)
+			}
+		}
+		if again := r.press(t, "accept", "1"); again != accepted {
+			t.Errorf("after %s, the acceptance is answered %q, and first %q", event, again.Text, accepted.Text)
+		}
+		want = append(want, event)
+		if got := r.events(t); !slices.Equal(got, want) {
+			t.Fatalf("events %v, want %v", got, want)
+		}
+	}
+	// What a coordinator does is live, so the case is not offered again.
+	if _, err := r.console.ConsoleCloseIncident(t.Context(), r.incident, "coordinator_closed", uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	noLonger := intake.Screen{Text: r.copy.Text("no_longer_needed", ""), End: true}
+	if sc := r.press(t, "accept", "1"); sc != noLonger || !slices.Equal(r.events(t), want) {
+		t.Errorf("after the closure, the acceptance is answered %q, with the events %v", sc.Text, r.events(t))
 	}
 	r.noDrift(t)
 }

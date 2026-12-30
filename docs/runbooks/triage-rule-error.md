@@ -13,7 +13,7 @@
 The signed triage table could not classify an incident: an evaluation error, no matching row, or an answer outside the bundle's declared values. The incident was made **red**, flagged and escalated (Build Prompt §14), so dispatch is not delayed. This runbook finds the cause and restores a correct bundle.
 
 ## Triggers and detection
-- A `triage_rule_error` flag on any incident (the coordinator board, from M5; until then a query by the on-call engineer).
+- A `triage_rule_error` flag on any incident (the coordinator's board).
 - intake-gw exits at start-up with `triage: bundle signature not valid`, `triage: invalid rule bundle … not total`, or `intake: catalogue and triage bundle disagree`.
 - intake-gw exits at start-up with `wiring: triage bundle … has sha256 …, not the approved_sha256 … in config/gated/triage.yaml`: a signed bundle that is not the approved one was deployed, such as an older bundle or one re-signed without its digest ([ADR-0043](../adr/ADR-0043-approved-bundle-and-logic-version.md)). In production, `config/gated/triage.yaml has no approved_sha256` means the digest was removed.
 

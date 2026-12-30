@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +61,8 @@ func TestAllStoresMigrateFromZero(t *testing.T) {
 			"0044_responder_qualifications", "0045_console_m5", "0046_console_m5_hardening",
 			"0047_assignment_release_close_and_privacy", "0048_field_status_order_and_exceptions", "0049_register_responder_once",
 			"0050_an_alert_is_waiting", "0051_close_review_gaps", "0052_safer_operations", "0053_answered_calls_and_bridge_language",
-			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in"},
+			"0054_tamper_evident_logs", "0055_control_changes", "0056_cases_that_912_phones_in", "0057_a_repeated_callback",
+			"0058_ledger_and_line_fixes"},
 		pg.StoreAudit:    {"0000_schema", "0001_ledger", "0002_default_privileges", "0003_hash_at"},
 		pg.StoreAnalytic: {"0000_schema", "0001_meds", "0002_default_privileges"},
 		pg.StoreLinkage:  {"0000_schema", "0001_vault", "0002_default_privileges"},
@@ -715,4 +718,86 @@ func emptyOperational(t *testing.T) (*pgx.Conn, func(role string) string) {
 		return u.String()
 	}
 	return pgtest.Connect(t, dsn(pg.StoreOperational.Owner())), dsn
+}
+
+// docs/reference/stores.md is where a reader looks up what each login can do. A
+// row that names too little hides a privilege, and one that names too much is
+// read as a protection that is not there.
+func TestThePrivilegePageIsTrue(t *testing.T) {
+	data, err := os.ReadFile("../../../docs/reference/stores.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	c := pgtest.Cluster(t)
+	code := regexp.MustCompile("`(?:op\\.)?([a-z_0-9]+)`")
+	named := func(text string) map[string]bool {
+		out := map[string]bool{}
+		for _, m := range code.FindAllStringSubmatch(text, -1) {
+			out[m[1]] = true
+		}
+		return out
+	}
+	const places = "the gazetteer tables"
+	var gazetteer string
+	rows := map[string]string{}
+	for line := range strings.Lines(page) {
+		if strings.HasPrefix(line, "**The gazetteer tables** are") {
+			gazetteer, _, _ = strings.Cut(line, ". ")
+		}
+		roles, rest, _ := strings.Cut(strings.TrimPrefix(line, "| "), " |")
+		for role := range named(roles) {
+			if strings.HasPrefix(line, "| `op_") || strings.HasPrefix(line, "| `audit_") {
+				rows[role] = regexp.MustCompile("(never|not) `[a-z_]+`").ReplaceAllString(rest, "")
+			}
+		}
+	}
+
+	list := func(store pg.Store, query string, args ...any) []string {
+		t.Helper()
+		found, err := c.Owner(t, store).Query(pgtest.Context(t), query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := pgx.CollectRows(found, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	_, listed, _ := strings.Cut(page, "## Tables of the operational store")
+	listed, _, _ = strings.Cut(listed, "\n## ")
+	inList := named(listed + gazetteer)
+	for store, schema := range map[pg.Store]string{pg.StoreOperational: "op", pg.StoreAudit: "audit"} {
+		tables := `SELECT c.relname FROM pg_class c WHERE c.relnamespace = '` + schema + `'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition`
+		functions := `SELECT DISTINCT p.proname FROM pg_proc p WHERE p.pronamespace = '` + schema + `'::regnamespace`
+		all := append(list(store, tables), list(store, functions)...)
+		if store == pg.StoreOperational {
+			for _, table := range list(store, tables) {
+				if !inList[table] {
+					t.Errorf("stores.md does not list the table op.%s", table)
+				}
+			}
+		}
+		for _, role := range store.RuntimeRoles() {
+			row, ok := rows[role]
+			if !ok {
+				t.Errorf("stores.md has no row for %s", role)
+				continue
+			}
+			if strings.Contains(row, places) {
+				row += gazetteer
+			}
+			has := append(list(store, tables+` AND has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE')`, role),
+				list(store, functions+` AND has_function_privilege($1, p.oid, 'EXECUTE')`, role)...)
+			says := named(row)
+			for _, name := range all {
+				if held := slices.Contains(has, name); held && !says[name] {
+					t.Errorf("stores.md does not say that %s has %s.%s", role, schema, name)
+				} else if !held && says[name] {
+					t.Errorf("stores.md says that %s has %s.%s, and it has not", role, schema, name)
+				}
+			}
+		}
+	}
 }

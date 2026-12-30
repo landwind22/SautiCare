@@ -40,7 +40,8 @@ type Store interface {
 	SetAvailability(ctx context.Context, responderID uuid.UUID, on bool, source string) (responder.Period, error)
 	AcceptAlert(ctx context.Context, alert, responderID uuid.UUID) (dispatch.AcceptOutcome, error)
 	DeclineAlert(ctx context.Context, alert, responderID uuid.UUID, reason string) (string, error)
-	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID) ([]field.Status, error)
+	// FieldStatuses returns what was recorded by the incident's version upTo.
+	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, upTo int64) ([]field.Status, error)
 	RecordFieldStatus(ctx context.Context, incidentID, responderID uuid.UUID, status field.Status, facility, idem string) (string, error)
 	RecordFieldException(ctx context.Context, incidentID, responderID uuid.UUID, kind, idem string) (string, error)
 	RecordPendingTool2(ctx context.Context, incidentID, responderID uuid.UUID, code, idem string) (string, error)
@@ -131,7 +132,11 @@ func (s *Service) Recognise(ctx context.Context, phone pii.Phone) (uuid.UUID, bo
 
 // Menu answers one callback of the responder id. USSD is stateless: the
 // screen is recomputed from the accumulated text, an invalid choice
-// re-prompting in place, so a retried callback gets the same answer.
+// re-prompting in place. A network may send a callback again, and another
+// session may answer meanwhile, so the menu goes by what the responder had
+// recorded at this session's first screen: a key press means what the screen
+// said, is written once, and gets the same answer each time. What others do is
+// live: once a coordinator closes the incident, the key writes nothing.
 func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) (intake.Screen, error) {
 	keys := tokens(r.Text)
 	if len(keys) > 0 && keys[0] == "4" { // needs no alert: a report does not wait for that read
@@ -153,7 +158,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 	assigned := hasAlert && alert.Assigned
 	var recorded []field.Status
 	if assigned {
-		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id)
+		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id, alert.SeenVersion)
 		if err != nil {
 			return intake.Screen{}, err
 		}
@@ -164,7 +169,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		switch at {
 		case atTop:
 			switch {
-			case in == "1" && pending:
+			case in == "1" && (pending || alert.AcceptedInSession):
 				return s.accept(ctx, id, alert)
 			case in == "2" && pending && !s.c.AskReasons:
 				return s.decline(ctx, id, alert, "")
@@ -189,11 +194,11 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		case atField:
 			switch in {
 			case "1":
-				return s.recordNext(ctx, id, alert, recorded)
+				return s.recordNext(ctx, id, alert, recorded, idemKey(r, "status"))
 			case "2":
-				return s.recordException(ctx, id, alert, "cannot_find")
+				return s.recordException(ctx, id, alert, "cannot_find", idemKey(r, "cannot_find"))
 			case "3":
-				return s.recordException(ctx, id, alert, "withdrew_unsafe")
+				return s.recordException(ctx, id, alert, "withdrew_unsafe", idemKey(r, "withdrew_unsafe"))
 			case "4":
 				if !slices.Contains(recorded, field.Arrived) {
 					return end("field_order", nil)
@@ -210,7 +215,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 					return end("field_order", nil)
 				}
 				name := map[bool]string{true: "ambulance_asked", false: "ambulance_cancelled"}[in == "5"]
-				ok, err := s.c.Store.SetAmbulanceNeeded(ctx, alert.IncidentID, in == "5", "ussd:"+fmt.Sprintf("%x", sessionKey(r))+":"+name)
+				ok, err := s.c.Store.SetAmbulanceNeeded(ctx, alert.IncidentID, in == "5", idemKey(r, name))
 				if err != nil {
 					return intake.Screen{}, err
 				}
@@ -251,8 +256,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 		case atTool2:
 			codes := s.tool2Codes()
 			if k, err := strconv.Atoi(in); err == nil && k >= 1 && k <= len(codes) {
-				idem := "ussd:" + fmt.Sprintf("%x", sessionKey(r)) + ":tool2:" + codes[k-1]
-				if _, err := s.c.Store.RecordPendingTool2(ctx, alert.IncidentID, id, codes[k-1], idem); err != nil {
+				if _, err := s.c.Store.RecordPendingTool2(ctx, alert.IncidentID, id, codes[k-1], idemKey(r, "tool2:"+codes[k-1])); err != nil {
 					return intake.Screen{}, err
 				}
 				return end("tool2_saved", nil)
@@ -305,6 +309,12 @@ func sessionKey(r intake.USSDRequest) []byte {
 	return h[:]
 }
 
+// idemKey is the idempotency key of what this session records: a repeated
+// callback has the same key, and the responder's next session another one.
+func idemKey(r intake.USSDRequest, what string) string {
+	return fmt.Sprintf("ussd:%x:%s", sessionKey(r), what)
+}
+
 func tokens(text string) []string {
 	if text == "" {
 		return nil
@@ -313,9 +323,14 @@ func tokens(text string) []string {
 }
 
 func (s *Service) accept(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert) (intake.Screen, error) {
-	out, err := s.c.Store.AcceptAlert(ctx, a.AlertID, id)
-	if err != nil {
-		return intake.Screen{}, err
+	// The callback that accepted may come again after the responder's own last
+	// status has released them. The store would then say that the alert is closed.
+	out := dispatch.AcceptOutcome{Result: dispatch.Accepted}
+	if !a.AcceptedInSession || !a.Assigned {
+		var err error
+		if out, err = s.c.Store.AcceptAlert(ctx, a.AlertID, id); err != nil {
+			return intake.Screen{}, err
+		}
 	}
 	name := map[dispatch.AcceptResult]string{dispatch.Accepted: "accepted", dispatch.AlreadyTaken: "already_taken",
 		dispatch.AlreadyAssigned: "already_assigned", dispatch.AlreadyDeclined: "declined", dispatch.Ineligible: "alerts_paused"}[out.Result]
@@ -408,7 +423,9 @@ func (s *Service) topScreen(a dispatch.ResponderAlert, pending, assigned bool, r
 		fmt.Fprintf(&b, "\n1 %s\n2 %s", s.c.Copy.Text("accept", lang), s.c.Copy.Text("decline", lang))
 	case assigned: // where to go, again (an accept by voice, or an earlier session)
 		b.WriteString(s.fill(s.c.Copy.Text("assigned", lang), s.values(a.Facts, lang)))
-		fmt.Fprintf(&b, "\n1 %s", s.c.Copy.Text("field", lang))
+		if !a.AcceptedInSession { // there "1" is the acceptance, and never the field menu
+			fmt.Fprintf(&b, "\n1 %s", s.c.Copy.Text("field", lang))
+		}
 	default:
 		b.WriteString(s.c.Copy.Text("no_alert", lang))
 		if duty != "" {
@@ -489,7 +506,7 @@ func (s *Service) tool2Screen(invalid bool, lang string) string {
 	return b.String()
 }
 
-func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, recorded []field.Status) (intake.Screen, error) {
+func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, recorded []field.Status, idem string) (intake.Screen, error) {
 	next := field.Next(string(a.Role), recorded)
 	if next == "" {
 		return intake.Screen{Text: s.c.Copy.Text("field_closed", s.c.Language), End: true}, nil
@@ -498,7 +515,6 @@ func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.Respo
 	if next == field.AtFacility {
 		facility = "unspecified"
 	}
-	idem := fmt.Sprintf("ussd:%s:%s:%s", a.IncidentID, id, next)
 	if _, err := s.c.Store.RecordFieldStatus(ctx, a.IncidentID, id, next, facility, idem); err != nil {
 		if strings.Contains(err.Error(), "requires") || strings.Contains(err.Error(), "arrival only") {
 			return intake.Screen{Text: s.c.Copy.Text("field_order", s.c.Language), End: true}, nil
@@ -517,8 +533,7 @@ func (s *Service) recordNext(ctx context.Context, id uuid.UUID, a dispatch.Respo
 	return intake.Screen{Text: s.c.Copy.Text("field_saved", s.c.Language), End: true}, nil
 }
 
-func (s *Service) recordException(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, kind string) (intake.Screen, error) {
-	idem := fmt.Sprintf("ussd:%s:%s:%s", a.IncidentID, id, kind)
+func (s *Service) recordException(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert, kind, idem string) (intake.Screen, error) {
 	if _, err := s.c.Store.RecordFieldException(ctx, a.IncidentID, id, kind, idem); err != nil {
 		return intake.Screen{}, err
 	}

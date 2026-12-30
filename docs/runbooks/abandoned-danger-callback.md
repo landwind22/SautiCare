@@ -5,7 +5,7 @@
 | Owner | Coordinator on duty (clinical call-back) with the Medical Director |
 | Severity | SEV-1 (a person may be in danger with no location) |
 | Alert / trigger | `incident.escalated` with reason `abandoned_after_danger_yes` or `abandoned_red_before_dispatch` |
-| Last reviewed: | 2026-11-14 |
+| Last reviewed: | 2026-12-28 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |
 
@@ -20,21 +20,26 @@ No dispatch has started: no location was given, or (rarely) the request that wou
 
 ## Diagnosis
 1. Find the incident (read-only role): `SELECT id, reference, t1 FROM op.incidents WHERE escalated AND 'abandoned' = ANY (flags) AND t2 IS NULL ORDER BY t1 DESC;`
-2. If the caller redialled within the resume window, the same incident continues and reaches dispatch on its own (a redial first records any T2 a failed request missed). Check whether `last_screen` has advanced or `t2` is set.
-3. `last_screen = 8` with `t2` empty means Tool 1 finished but T2 was not recorded: the ward and landmark are on the incident; dispatch from them.
+2. If the caller redialled within the resume window, the same incident normally continues and reaches dispatch on its own (a redial first records any T2 a failed request missed). A redial can also go on with another report from the same number. Only a `last_screen` that has advanced, or a `t2`, shows that this incident went on.
+3. `last_screen = 8` with `t2` empty means Tool 1 finished but T2 was not recorded: the ward and landmark are on the incident. The console cannot start dispatch, so find help by phone for that place now, as in step 5 below. A redial within the resume window can still record T2, but do not wait for it.
 
 ## Mitigation
-**Deployment restriction until M5.** Calling back needs the caller's number, which only the console's audited reveal (M5) may show. No interim tool opens a sealed identifier, and none may be improvised: that would bypass the identifier access controls. Sauti therefore must not take live calls before M5. Production already refuses to start while clinical copy is PENDING and the key provider (P0) is absent. In development and test, record the escalation and the incident reference, then follow the steps below once M5 is in place.
+Calling back needs the caller's number, and only the console's audited reveal may show it. No other tool may open a sealed identifier: that would bypass the identifier access controls. Sauti takes no live calls yet. Production refuses to start while clinical copy is PENDING and the key provider (P0) is absent.
 
-1. Call back through the audited reveal (M5). Never copy a number into chat or a messaging app (rule 3.6).
-2. Get the location by voice and record it on the incident through the console (M5), so dispatch starts.
-3. If the caller is unreachable, record the attempts; the incident stays flagged.
+1. On the console, open the case and use the audited reveal, with the reason **Caller callback**. A coordinator or the DPO can do this, after a recent sign-in. The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8. Then ring them. Never copy a number into chat or a messaging app (rule 3.6). If you cannot open the case, nobody can ring the caller: go on with step 6.
+2. Get the location by voice. **The console cannot add a location to a case yet**, so this alone starts no dispatch. Ask the caller to dial again from the same phone. Within `resume_window` (10 minutes after their last answer), the report normally goes on where it stopped. Later, the call opens a new case.
+3. Ring them again and ask for the incident number that Sauti gave them at the end. A caller who chose a place outside the six wards is given none. Look up, as `op_readonly`, which case has their report now: `SELECT c.reference, c.state, c.t4 FROM op.incidents i JOIN op.incidents c ON c.id = coalesce(i.merged_into, i.id) WHERE i.reference = '<incident number>';`. Work on the case in the answer.
+   - **`reference` is another number than the caller's.** Their call was merged into that case. If it is another emergency, [split the call off](split-wrong-merge.md) and look the same incident number up again, because the other case's responder is not coming to them.
+   - **`t4` has a time and `state` is not `closed`.** A responder has accepted the case.
+4. Open that case if you need to act on it. If the board does not show it, look under **Location callbacks needed**, on **Tasks & Tool 4**. Each of the two lists shows 200 cases at most. If it is not the case from step 1, leave the case from step 1 open. A closed case cannot be opened again, and the two can be different emergencies.
+5. If the caller cannot dial again or was given no number, or if no responder has accepted the case and you cannot open it, find help by phone, as in steps 2 and 3 of [no eligible responders](no-eligible-responders.md#mitigation). An escalation that you have acknowledged does not ring again, so if you find no help, escalate as below.
+6. If you cannot reach the caller, escalate as below. The incident stays flagged. The console records each reveal, but not the attempts to call. Write down the incident number and the time of each attempt, without the phone number, for whoever takes over.
 
 ## Escalation
-Medical Director by voice if the caller is unreachable within 5 minutes.
+Medical Director by voice if the caller is unreachable within 5 minutes, or if a caller in danger still has no help after 10 minutes, as for any red incident [without a responder](no-eligible-responders.md#escalation).
 
 ## Verification
-The incident reaches `dispatching` (T2 set), or the attempts are recorded.
+The case that you worked on is open and a responder has accepted it (T4), or somebody has arranged other help. If not, the Medical Director has the case. T2 alone does not show that help is coming: it is also set while dispatch is suspended. An entry in the reveal log does not show it either: it is written before the number is opened, and it does not say that anybody was called.
 
 ## References
 ADR-0018; `docs/reference/tool1-flow.md`; `internal/intake/sweeper.go`; Build Prompt §10.3; Engineering Guide §4.

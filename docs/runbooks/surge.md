@@ -4,7 +4,7 @@
 |---|---|
 | Owner | coordinator lead, with the technical operator on call |
 | Severity | SEV-2 (calls wait longer for a responder); SEV-1 if red calls wait past the red escalation time |
-| Alert / trigger | `sautictl dispatch status` shows `surge: YES`; many `no_eligible_responder` or `red_no_acceptance` escalations; the console's surge view (M5); the warnings `SautiManyReportsFromOneNumber`, `SautiReportsPerNumberUnread` and `SautiDatabaseConnectionsHigh` |
+| Alert / trigger | `sautictl dispatch status` shows `surge: YES`; many `no_eligible_responder` or `red_no_acceptance` escalations; the calls that wait and the free responders on the console's Reliability tab; the warnings `SautiManyReportsFromOneNumber`, `SautiReportsPerNumberUnread` and `SautiDatabaseConnectionsHigh` |
 | Last reviewed: | 2026-12-27 |
 | Last drilled | not yet drilled |
 | Drill every | 90 days (lab); production hardware drills wait for P0 |

@@ -44,7 +44,11 @@ SELECT op.mark_outbox_delivered(sqlc.arg(ids)::uuid[])::int AS marked;
 SELECT op.default_partition_rows()::bigint AS n;
 
 -- name: EnsureEventPartitions :one
-SELECT op.ensure_event_partitions(sqlc.arg(months_ahead)::int)::int AS created;
+SELECT p.created::int AS created, p.failed::text[] AS failed
+FROM op.ensure_event_partitions(sqlc.arg(months_ahead)::int) AS p(created, failed);
+
+-- name: EventPartitionsAhead :one
+SELECT op.event_partitions_ahead()::int AS months;
 
 -- name: LookupUSSDStep :many
 SELECT response, end_session, consumed_len, input_mac, mac_key_id, incident_id, prompt_kind, matched_landmark FROM op.ussd_steps

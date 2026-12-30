@@ -13,5 +13,7 @@
 4. Add or adjust queries in `db/<store>/queries/`, then run `scripts/tools/install-sqlc.sh && bin/sqlc generate` and commit the generated code.
 5. Write the integration test first, then run it: `go test -tags integration ./internal/platform/pg/...`.
 6. For `db/analytic/`: the PI must approve the pull request (CODEOWNERS, not enforced, by the owner's decision O-1 in the evaluation audit), and during the study window an amendment record is required.
-7. Update `docs/reference/stores.md` if roles or invariants changed.
-8. Add every new table and column to `governance/record-categories.yaml`. A table absent from `governance/record-categories.baseline.yaml` needs `dpo_status: approved`. CI fails when a migration adds a table or column the register does not list (T-012).
+7. Update `docs/reference/stores.md`: list each new table, and write the new privileges in the row of the role. `TestThePrivilegePageIsTrue` checks that the page names each operational table, and each table and function that a role can use.
+8. For a new operational table, say in `internal/platform/pg/opstore/audit_integration_test.go` how its changes reach the audit ledger, or why they do not (`inLedger`). `TestEveryTableReachesTheLedgerOrSaysWhyNot` fails until you do ([ADR-0072](../adr/ADR-0072-who-did-what-is-in-the-ledger.md)). A log refuses every change with the triggers of `op.append_only()` ([ADR-0071](../adr/ADR-0071-no-record-goes-missing-unseen.md)).
+9. Add every new table and column to `governance/record-categories.yaml`. A table absent from `governance/record-categories.baseline.yaml` needs `dpo_status: approved`. CI fails when a migration adds a table or column the register does not list (T-012).
+10. Add the migration to [design changes](../reference/design-changes.md), with its pull request and its decision.

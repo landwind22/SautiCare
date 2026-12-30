@@ -3,7 +3,7 @@
 Deployment templates and P0 infrastructure-as-code home (`docs/superpowers/plans/2026-11-12-phased-roadmap.md`, phase 9; spec §5, §11; [ADR-0051](../docs/adr/ADR-0051-console-m5-enterprise-hardening-and-boardhub.md)).
 
 Present:
-- `console-api/`: multi-stage distroless non-root `Dockerfile` and HTTP/2 unbuffered streaming `nginx-console.conf` template for `cmd/console-api` and `web/console/`.
+- `console-api/`: multi-stage distroless non-root `Dockerfile` and HTTP/2 unbuffered streaming `nginx-console.conf` template for `cmd/console-api` and `web/console/`. CI builds the image, starts it, and compares the files it serves with the ones it has tested (`scripts/ci/console-image.sh`).
 - `idp/`: not-live Keycloak and OpenBao operator templates for a future HTTPS issuer and key store ([ADR-0060](../docs/adr/ADR-0060-production-oidc-openbao-console-login.md)).
 
 Planned for P0 hosts in Uganda:

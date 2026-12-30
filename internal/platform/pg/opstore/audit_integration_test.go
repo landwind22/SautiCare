@@ -755,8 +755,8 @@ func partitionScript(t *testing.T) (script string, verify []string) {
 	}
 	_, after, _ := strings.Cut(string(doc), "## Verification")
 	verify = regexp.MustCompile("`(SELECT [^`]*;)`").FindAllString(after, -1)
-	if len(verify) != 4 {
-		t.Fatalf("the runbook's Verification has %d queries, want 4", len(verify))
+	if len(verify) != 5 {
+		t.Fatalf("the runbook's Verification has %d queries, want 5", len(verify))
 	}
 	for i, q := range verify {
 		verify[i] = strings.Trim(q, "`")

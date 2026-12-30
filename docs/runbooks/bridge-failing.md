@@ -21,7 +21,7 @@ Every caller the bridge hands to a coordinator goes through the fallback dialpla
 - A call the bridge cannot serve goes to a coordinator, through the same fallback. That covers a database error while recognising the number, a leg that cannot be placed, a choice prompt Asterisk cannot play (log "bridge prompt not played; to a coordinator"), three wrong or silent choices, or no bridge in the serving process. Coordinators receiving many bridge calls is itself a sign of this runbook's fault.
 
 ## Impact
-Responders cannot ask callers for directions, and callers cannot reach their responder. Dispatch, alerts and acceptances are unaffected. **Never give a responder the caller's number, or a caller the responder's, by any other means (rule 5).** Coordinators relay messages by calling each party from the console (M5).
+Responders cannot ask callers for directions, and callers cannot reach their responder. Dispatch, alerts and acceptances are unaffected. **Never give a responder the caller's number, or a caller the responder's, by any other means (rule 5).** Coordinators relay messages by phone. The console's audited reveal shows the caller's number. It does not show the responder's.
 
 ## Diagnosis
 1. `failed` results: the trunk refused the leg (`SAUTI_ARI_DIAL`, registration, credit), or a sealed number could not be opened (key provider). The log names the bridge call ID, never a number.

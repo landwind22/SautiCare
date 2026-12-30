@@ -55,15 +55,15 @@ It prints each open incident with unacknowledged escalations (reference, severit
 The incident is recorded and the search goes on: a responder who switches availability on is alerted at the next ring step (60 s). Until someone accepts, the coordinator is the safety net.
 
 ## Diagnosis
-1. Open the incident on the console (M5); before then, use `op_readonly` queries on `op.alerts` for the incident. Who was alerted, on which ring, and with what outcome (`declined`, `no_response`, `stood_down`)?
-2. Is anybody available nearby? Use the console's availability view (M5). In development: `SELECT role, count(*) FROM op.responders r JOIN op.availability a ON a.responder_id = r.id WHERE a.period @> now() GROUP BY role;`
+1. Open the incident on the console, or query `op.alerts` for it as `op_readonly`. Who was alerted, on which ring, and with what outcome (`declined`, `no_response`, `stood_down`)?
+2. Is anybody available nearby? Use the console's list of responders. At a terminal, as `op_readonly`: `SELECT role, count(*) FROM op.responders r JOIN op.availability a ON a.responder_id = r.id WHERE a.period @> now() GROUP BY role;`
 3. Was the location ward-level (no landmark)? The search then runs from every zone of the ward, and the location call-back task also applies.
 
 ## Mitigation
-1. Not possible before M5: calling the caller back needs the console's audited reveal. Until then, act on what the incident shows (steps 2 to 4), and if the caller rings again, confirm the location and the patient's condition then.
-2. Phone responders known to be near, even those who are not marked available. A responder whose alert lapsed can still accept it while the role is open.
+1. Call the caller back through the console's audited reveal. Confirm the location and the patient's condition. The reveal shows the newest number that this case was reported from, not a call-back number that the caller gave on screen 8. There is none if every call about this case hid its number. If nobody can be reached, go on with steps 2 and 3.
+2. Phone responders known to be near, even those who are not marked available. The console does not show their numbers. A responder whose alert lapsed can still accept it while the role is open.
 3. For a red incident with no transport, call the nearest health centre or ambulance service directly.
-4. Record what you did on the incident (console, M5). Do not edit alerts or assignments by hand.
+4. Acknowledge the escalation on the console. That records your staff ID, unless somebody has acknowledged it already, on the console or by pressing 1 on the phone. The console has no field for notes. Do not edit alerts or assignments by hand.
 5. If one area keeps escalating, tell the coordinator lead: the area may need more responders, or the stopping rule may be approaching.
 
 ## Escalation

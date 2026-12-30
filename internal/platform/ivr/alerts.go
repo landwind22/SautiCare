@@ -18,6 +18,7 @@ import (
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/ari"
+	"sautihealth.com/sauti/internal/platform/metrics"
 )
 
 // Outbound voice alerts (M2 Part B Task 10; Build Prompt §10.4; scenario 9).
@@ -80,6 +81,7 @@ type AlertCallsConfig struct {
 	// it, or its latest recording, started.
 	PromptMax time.Duration
 	Lines     *OutgoingLines // how many calls may be open at once (nil: no limit)
+	NotPlaced *metrics.Counter
 }
 
 type alertCall struct {
@@ -179,6 +181,7 @@ func (a *AlertCalls) RunOnce(ctx context.Context) (int, error) {
 				status = "failed"
 			}
 			a.c.Log.Error("voice alert not placed", "alert", d.AlertID, "err", cerr)
+			countNotPlaced(a.c.NotPlaced, cerr)
 		}
 		if _, err := bounded(context.WithoutCancel(ctx), a.c.OpTimeout, func(c context.Context) (bool, error) {
 			return a.c.Store.FinishAttempt(c, attempt, status, ref)
@@ -204,6 +207,14 @@ func (a *AlertCalls) dial(ctx context.Context, responderID, attempt uuid.UUID) (
 	}
 	endpoint := strings.ReplaceAll(a.c.Dial, "{number}", p.E164())
 	return a.c.ARI.Originate(ctx, endpoint, a.c.CallerID, []string{"alert", attempt.String()}, a.c.Ring)
+}
+
+// countNotPlaced counts a call that somebody should have received and that was
+// not placed. A number that Sauti cannot use says nothing about the trunk.
+func countNotPlaced(m *metrics.Counter, err error) {
+	if !errors.Is(err, dispatch.ErrRejected) {
+		count(m)
+	}
 }
 
 // Run calls due alerts every interval until ctx ends (under leadership).

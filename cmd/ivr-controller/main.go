@@ -245,19 +245,23 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		onErr := func(err error) { log.Error("outbound calls failed", "err", err) }
+		notPlaced := reg.Counter("sauti_ivr_calls_not_placed_total", "Calls that Sauti wanted to place and could not: Asterisk refused one, or a round of calls failed.")
+		onErr := func(err error) {
+			notPlaced.Add(1)
+			log.Error("outbound calls failed", "err", err)
+		}
 		out := ivr.Outbound{ARI: alertClient, App: alertApp, Log: log}
 		var loops []func(context.Context) error
 		if dial != "" {
 			calls, err := ivr.NewAlertCalls(ivr.AlertCallsConfig{ARI: alertClient, Store: store, Opener: crypto.NewEnvelope(keys, rand.Reader),
 				Dial: dial, CallerID: callerID, After: cfg.Dispatch.VoiceFallbackAfter.Duration, Copy: cfg.Responder,
-				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log, Lines: lines})
+				AskReasons: cfg.Dispatch.Mode == dispatch.ModeAmended, Gazetteer: built.Gazetteer, Log: log, Lines: lines, NotPlaced: notPlaced})
 			if err != nil {
 				return err
 			}
 			// Forwarded health centres are called (press 1 to acknowledge).
 			forwards, err := ivr.NewForwardCalls(ivr.ForwardCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
-				Gazetteer: built.Gazetteer, Log: log, NoInput: noInput, Lines: lines})
+				Gazetteer: built.Gazetteer, Log: log, NoInput: noInput, Lines: lines, NotPlaced: notPlaced})
 			if err != nil {
 				return err
 			}
@@ -279,7 +283,7 @@ func run(log *slog.Logger) error {
 			// (ADR-0063, Option A). It ships off.
 			if cfg.Flags.EMSDeskNotify {
 				if out.Desk, err = ivr.NewDeskCalls(ivr.DeskCallsConfig{ARI: alertClient, Store: store, Dial: dial, CallerID: callerID,
-					Gazetteer: built.Gazetteer, Log: log, Lines: lines}); err != nil {
+					Gazetteer: built.Gazetteer, Log: log, Lines: lines, NotPlaced: notPlaced}); err != nil {
 					return err
 				}
 				loops = append(loops, func(lctx context.Context) error { return out.Desk.Run(lctx, 2*time.Second, onErr) })
@@ -305,7 +309,7 @@ func run(log *slog.Logger) error {
 			}
 			coordinator := ivr.CoordinatorCallsConfig{ARI: alertClient, Store: store, Endpoint: line,
 				CallerID: callerID, Gazetteer: built.Gazetteer, Lines: atOnce, Log: log, NoInput: noInput,
-				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls}
+				BackupEndpoint: backup, BackupAfterCalls: cfg.Dispatch.Escalation.BackupAfterCalls, NotPlaced: notPlaced}
 			if cfg.Flags.RedToCoordinator || cfg.Flags.SilentToCoordinator {
 				coordinator.Callers = ivr.CallersPutThrough(alertClient.ListChannels)
 			}

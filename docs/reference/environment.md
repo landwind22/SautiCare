@@ -6,12 +6,12 @@ Processes read deployment settings from the environment (12-factor), so a later 
 
 | Variable | Used by | Meaning | Default |
 |---|---|---|---|
-| `SAUTI_ENV` | all | `dev`, `test` or `production`; production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | `dev` |
-| `SAUTI_CONFIG_DIR` | intake-gw, outbox-relay, dispatch-worker | path to `config/` | `config` |
-| `SAUTI_DEVKEYS_DIR` | intake-gw, outbox-relay, dispatch-worker | development key directory (`sautictl dev-keygen`) | `.devkeys` |
-| `SAUTI_OP_DSN` | intake-gw (`op_intake`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`) | operational store DSN, least-privileged role | — (required) |
+| `SAUTI_ENV` | all | `dev`, `test` or `production`, spelt exactly so. With anything else, or unset, a process does not start: a live host must not fall back to development behaviour. Production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | — (required) |
+| `SAUTI_CONFIG_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api, ems-link | path to `config/` | `config` |
+| `SAUTI_DEVKEYS_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api | development key directory (`sautictl dev-keygen`) | `.devkeys` |
+| `SAUTI_OP_DSN` | intake-gw (`op_intake`), ivr-controller (`op_ivr`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`), console-api (`op_console`) | operational store DSN, least-privileged role | — (required) |
 | `SAUTI_DSN` | sautictl | the DSN of any command when `--dsn` is not given. Keep the password in the file that `PGPASSFILE` names ([cli-sautictl.md](cli-sautictl.md)) | — |
-| `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`) | audit store DSN | — (required) |
+| `SAUTI_AUDIT_DSN` | outbox-relay (`audit_appender`); `sautictl verify-coverage` (`audit_reader`) when `--audit-dsn` is not given | audit store DSN | — (required) |
 | `SAUTI_HTTP_ADDR` | intake-gw / console-api | callback listener / console API and optional SPA. outbox-relay still reads it, with a warning, when `SAUTI_ADMIN_ADDR` is not set ([ADR-0035](../adr/ADR-0035-leader-liveness-and-shutdown.md)) | `:8080` / `127.0.0.1:8081` |
 | `SAUTI_ADMIN_ADDR` | intake-gw / ivr-controller / dispatch-worker / outbox-relay / console-api | health and metrics listener; each default is a different port, so that the processes can share a host | `127.0.0.1:9100` / `127.0.0.1:9101` / `127.0.0.1:9102` / `127.0.0.1:9103` / `127.0.0.1:9104` |
 | `SAUTI_ARI_URL` | ivr-controller | Asterisk HTTP server carrying ARI. Plain `http` only on loopback; another host needs `https` | `http://127.0.0.1:8088` |
@@ -35,7 +35,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_AT_SMS_URL` | dispatch-worker | messaging base URL (the egress allowlist holds exactly its host). `https`, or loopback. Outside production only the sandbox or loopback is accepted; production refuses both | `https://api.sandbox.africastalking.com` |
 | `SAUTI_AT_SENDER_ID` | dispatch-worker | alphanumeric sender ID (≤ 11); production requires it | — |
 | `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes. They must include the `ussd_code` of `config/front-door.yaml`, or intake-gw does not start. Each serves callers and responders ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `SAUTI_USSD_RESPONDER_CODES` is gone: intake-gw refuses to start while it is set | — (required) |
-| `SAUTI_RULES_ROOT` | intake-gw; console-api with `ems_phoned_cases` on | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
+| `SAUTI_RULES_ROOT` | intake-gw, ivr-controller; console-api with `ems_phoned_cases` on | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
 | `SAUTI_WITNESS_DIR` | outbox-relay | write-once checkpoint witness directory | `var/witness` |
 | `SAUTI_ORIGIN` | outbox-relay | ledger origin name in checkpoints | `sauti-dispatch` |
 | `SAUTI_DEV_DB_PASSWORD` | sautictl dev-bootstrap, sautictl demo | the dev server's password for all Sauti roles. Roles are server-global, so the demo reuses it and never changes it. | — (required) |
@@ -73,7 +73,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_OPENBAO_TRANSIT_MOUNT` | console-api (production) | Transit mount used to unwrap period keys | `transit` |
 | `SAUTI_OPENBAO_TRANSIT_KEY` | console-api (production) | Transit key name | `sauti-identifiers` |
 | `SAUTI_OPENBAO_NAMESPACE` | console-api (production) | optional OpenBao namespace header | — |
-| `SAUTI_ASR_URL` | ivr-controller (read at start-up) | loopback DEV/TEST sidecar URL; ignored while `speech_assist` is false; reserved ports 8081, 8082, 8003, 18001 and 8090 are refused | `http://127.0.0.1:8178` |
+| `SAUTI_ASR_URL` | ivr-controller (read at start-up), asr-eval | loopback DEV/TEST sidecar URL; ignored while `speech_assist` is false; reserved ports 8081, 8082, 8003, 18001 and 8090 are refused | `http://127.0.0.1:8178` |
 | `SAUTI_ASR_LISTEN` | asr-sidecar | loopback listen address | `127.0.0.1:8178` |
 | `SAUTI_ASR_MODEL_PATH` | asr-sidecar | local pinned ggml/GGUF file; runtime never downloads | `var/asr-models/ggml-tiny-q5_1.bin` |
 | `SAUTI_ASR_MODEL_SHA256` | asr-sidecar | expected SHA-256 of the local file | pin in `internal/platform/asr/pins.go` |
@@ -81,3 +81,4 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_ASR_ENGINE` | asr-sidecar | `whisper` or `stub` (stub is DEV/TEST wiring only) | `whisper` |
 | `SAUTI_ASR_TIMEOUT` | asr-sidecar | per-request timeout; independent of the 3 s ARI operation budget. Warm-up uses at least the default 8 s budget when this value is shorter | `8s` |
 | `SAUTI_PAYMENT_RAILS` | payments | optional path to `config/payment_rails.yaml`; lab defaults apply when unset. Production still refuses without OpenBao and live credentials. Collection runtime stays off; callers are never charged ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md), [post-merge record](post-merge-pr31-pr32.md)) | — |
+| `SAUTI_RETENTION_LOG` | retention-agent | file that the laboratory run adds its destruction log to | `sauti-retention-lab.log` in the temporary directory |

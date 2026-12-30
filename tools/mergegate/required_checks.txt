@@ -1,5 +1,5 @@
 # The CI jobs a pull request must pass, by the name GitHub reports
-# (.github/workflows/ci.yml job names; ruleset 27260742 requires the same).
+# (.github/workflows/ci.yml job names; the ruleset "main protection" requires the same).
 # A new CI job is added here and to the ruleset in the same pull request.
 format, vet, boundaries, sqlc
 golangci-lint
