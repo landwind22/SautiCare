@@ -110,6 +110,25 @@ it("learns nothing from an answer that was asked for before a sleep", () => {
   expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
 });
 
+it.each([
+  ["forward before a newer message", HOUR, true, 0],
+  ["back after one", -HOUR, false, HOUR],
+])("asks again when the server's clock is set %s, during a request", (_, by, first, wrong) => {
+  hear();
+  const askedAt = clock.moment();
+  const old = Date.now() + ahead;
+  vi.advanceTimersByTime(1000);
+  if (first) ahead += by;
+  hear();
+  vi.advanceTimersByTime(1000);
+  if (!first) ahead += by;
+  clock.noteServerTime(first ? old : Date.now() + ahead, askedAt);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([wrong, false]);
+  vi.advanceTimersByTime(1000);
+  ask();
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+});
+
 it.each([-HOUR, -10_000])("does not follow this device's clock set back by %d ms", (by) => {
   ask();
   vi.advanceTimersByTime(MINUTE);

@@ -48,6 +48,12 @@ export function noteServerTime(serverMs: number, askedAt?: Moment): void {
   // On the steady clock alone, so that a wall clock put forward does not stay in the result.
   const expected = known ? known.serverMs + at.steady - known.at.steady : serverMs;
   const canBeLate = expected - serverMs <= elapsedSince(askedAt);
+  // Or the clock was put forward after the server made this, and a newer message said so.
+  // The answer to the next request shows which.
+  if (known && !canBeLate && known.at.steady > askedAt.steady) {
+    known = { ...known, asked: false };
+    return;
+  }
   known = { serverMs: canBeLate ? Math.max(expected, serverMs) : serverMs, at, asked: true };
 }
 
