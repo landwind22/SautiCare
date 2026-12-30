@@ -86,20 +86,34 @@ python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --defer <COMMENT_ID>
 
 The project was at [mpairwe7/SautiCare](https://github.com/mpairwe7/SautiCare) before it [moved](../reference/design-changes.md#the-repository-moved-on-28-december-2026). That repository gets every change too. CI does not run there, so a change is reviewed and tested here first.
 
-1. Run the dry run here until it says `would merge #<PR> at <sha>`. Do not merge yet.
-2. Push the commit `<sha>` to a `feat/` branch of the first repository, and open a pull request there. Go on only if no review comment is open on it.
+You need an account that is an administrator of the first repository. In the commands, this repository is the remote `origin` and the first one is `mpairwe7`. `<sha>` is always the full commit ID, of 40 characters.
+
+1. Run the dry run here until it says `would merge #<PR> at …`. Do not merge yet. The gate prints a short commit ID, so read the full one:
+
+   ```bash
+   gh pr view <PR> --repo landwind22/SautiCare --json headRefOid --jq .headRefOid
+   ```
+
+2. Push that commit to the first repository, and open a pull request there. Go on only if no review comment is open on it.
+
+   ```bash
+   git push mpairwe7 <sha>:refs/heads/feat/<name>
+   ```
+
 3. Merge it there. The rules of that `main` require checks that cannot pass there, so an administrator merges past them. Do this only for the commit that passed every required check here:
 
    ```bash
-   gh pr merge <PR> --repo mpairwe7/SautiCare --merge --admin --match-head-commit <sha>
+   gh pr merge <PR there> --repo mpairwe7/SautiCare --merge --admin --match-head-commit <sha>
    ```
 
-4. Merge [here, through the gate](#3-merge).
-5. Compare the two. If this repository is the remote `origin` and the first one is `mpairwe7`, this command must print nothing:
+4. Read the full commit ID here again, as in step 1. If it is still `<sha>`, merge [here, through the gate](#3-merge).
+5. Compare the two. This command must print nothing:
 
    ```bash
    git fetch origin main && git fetch mpairwe7 main && git diff --stat origin/main mpairwe7/main
    ```
+
+If the commit here has changed, or the gate refuses after step 3, the first repository has a change that this one lacks. Do not merge anything else until the two are level. Bring the pull request here through the gate first, with a fix if it needs one. Then do steps 2 and 3 again for the commit that the gate merged, if it is a new one, and step 5.
 
 The files are then the same, and the last commit is not: each repository makes its own merge commit. You cannot push the `main` of the first repository to this one, because the rules here accept a change only through a pull request and let nobody past them. Before the next change, merge both `main` branches into its branch. The commit that CI tests then has the files that both repositories get.
 
