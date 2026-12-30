@@ -16,6 +16,7 @@ from the code:
 docs/superpowers/ (design history: specs and plans) is exempt from the path
 check because it describes code that later milestones will create.
 """
+import posixpath
 import re
 from pathlib import Path
 
@@ -63,10 +64,10 @@ def check(root: Path) -> list[str]:
             if not (f.parent / link).exists():
                 errors.append(f"{rel}: link to `{link}` does not exist")
         for token in PATH_TOKEN.findall(text):
-            if {"", ".", ".."} & set(token.split("::")[0].rstrip(",;:)/").split("/")):
+            path = token.split("::")[0]
+            if posixpath.normpath(path) != path.removesuffix("/"):
                 errors.append(f"{rel}: write the path `{token}` without `.`, `..` and `//`")
                 continue
-            path = token.split("::")[0].rstrip(".,;:)")
             path = re.sub(r":\d+(-\d+)?$", "", path)
             if any(ch in path for ch in "*?<>{}") or path.endswith("/..."):
                 continue

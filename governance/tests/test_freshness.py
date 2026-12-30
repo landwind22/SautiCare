@@ -1,3 +1,4 @@
+import itertools
 import subprocess
 import unittest
 
@@ -66,12 +67,17 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist"])
 
     def test_a_path_has_one_spelling(self):
-        # Each names something that exists, or that a build writes, by a detour.
-        detours = ["docs/adr/../adr/README.md", "docs/./adr/README.md", "docs//adr/README.md", "docs/adr/README.md/..",
-                   "docs/adr/..", "web/console/dist/../src/x.ts", "web/console/gone/../dist/x.js", "web/console/dist/x.js/..",
-                   "web/console/./dist/x.js", "web/console//dist/x.js"]
-        t = self.tree().write("docs/reference/y.md", "".join(f"`{d}`\n" for d in detours) + "`internal/...` `docs/adr/`\n")
-        self.assertEqual(check(t.root), [f"docs/reference/y.md: write the path `{d}` without `.`, `..` and `//`" for d in detours])
+        # Every way to go on from a folder in up to three parts.
+        paths = ["/".join((top, *parts)) for top in ("docs/adr", "web/console/dist") for size in (1, 2, 3)
+                 for parts in itertools.product(("README.md", "", ".", ".."), repeat=size)]
+        detours = [p for p in paths if "//" in p or {".", ".."} & set(p.split("/"))]
+        t = self.tree().write("docs/reference/y.md", "".join(f"`{p}`\n" for p in paths))
+        self.assertEqual([e for e in check(t.root) if "does not exist" not in e],
+                         [f"docs/reference/y.md: write the path `{d}` without `.`, `..` and `//`" for d in detours])
+
+    def test_punctuation_is_part_of_a_path(self):
+        t = self.tree().write("docs/reference/y.md", "`docs/adr/README.md.` `docs/adr/README.md:3-5` `internal/...`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `docs/adr/README.md.` does not exist"])
 
     def test_paths_of_every_top_folder_are_checked(self):
         tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
