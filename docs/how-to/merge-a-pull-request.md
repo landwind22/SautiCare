@@ -94,7 +94,7 @@ You need an account that is an administrator of the first repository. In the com
    gh pr view <PR> --repo landwind22/SautiCare --json headRefOid --jq .headRefOid
    ```
 
-2. Push that commit to the first repository, and open a pull request there. CodeRabbit reviews it there too, and can find something new. Then fix it here and start again at step 1. Go on only if no review comment is open there.
+2. Push that commit to the first repository, and open a pull request there. Post a comment on it with only `@coderabbitai review` in it, and wait until CodeRabbit has finished. It can find something new there. Then fix it here and start again at step 1. Go on only when CodeRabbit has finished and none of its comments is open there. If it ends without a review, ask once more. If there is still none, you can go on: the owner's rule is that no comment of CodeRabbit is open in either repository, and that the commit passed CI here.
 
    ```bash
    git fetch origin refs/pull/<PR>/head

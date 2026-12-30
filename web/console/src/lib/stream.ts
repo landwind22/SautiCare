@@ -60,6 +60,8 @@ export function useBoardStream(
   /** Changes with the list. What is on its way is then for the one from before. */
   const listRef = useRef(0);
   const newestReadRef = useRef<Promise<boolean> | null>(null);
+  /** The questions so far, and the last of them that has an answer. */
+  const questionRef = useRef({ asked: 0, answered: 0 });
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
   authExpiredRef.current = onAuthExpired;
@@ -82,11 +84,18 @@ export function useBoardStream(
       const askedAt = moment();
       const before = shownRef.current;
       const list = listRef.current;
+      const questions = questionRef.current;
+      questions.asked += 1;
+      const question = questions.asked;
       const answer = consoleClient.getBoardSnapshot({ includeTerminal }, options);
       const mine: Promise<boolean> = answer.then(
         ({ snapshot: board }) => {
           if (listRef.current !== list) return true;
+          // A later question has its answer. No time tells which board is older, because the
+          // server's clock can have been set back between the two.
+          if (question < questions.answered) return true;
           if (!board) return false;
+          questions.answered = question;
           const serverMs = madeOn(board);
           noteServerTime(serverMs, askedAt);
           const shown = shownRef.current;
@@ -166,8 +175,11 @@ export function useBoardStream(
           live = true;
           attempt = 0;
           const serverMs = madeOn(board);
+          // The clock was put forward, or this is from before it was set back.
+          const isAhead = serverMs - serverNow() >= LATE_AFTER_MS;
           noteServerTime(serverMs);
-          const isNewest = !shownRef.current || serverMs >= shownRef.current.serverMs;
+          const shown = shownRef.current;
+          const isNewest = !shown || (serverMs >= shown.serverMs && !isAhead);
           if (isNewest) show(board, serverMs);
           setStatus("live");
           setError(null);

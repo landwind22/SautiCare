@@ -307,19 +307,52 @@ describe("useBoardStream", () => {
       expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
     });
 
-    it("is right again at the next board when two answers crossed a clock that was set back", async () => {
-      await send(0, 1);
-      await answers[0]?.ok(1);
-      await refresh();
-      ahead = -60 * 60_000;
-      await refresh();
-      await answers[2]?.ok(3);
-      await answers[1]?.ok(2);
-      await pass(15_000);
-      await send(0, 4);
-      await answers[3]?.ok(4);
-      expect([active(), age()]).toEqual([4, 0]);
+    describe("when the server's clock was set back by an hour", () => {
+      const HOUR = 60 * 60_000;
+
+      it("an answer from before that does not replace the answer to a later question", async () => {
+        await send(0, 1);
+        await answers[0]?.ok(1);
+        const older = await refresh();
+        ahead = -HOUR;
+        await refresh();
+        await answers[2]?.ok(3);
+        await answers[1]?.ok(2);
+        expect([active(), age(), older]).toEqual([3, 0, [true]]);
+        await pass(15_000);
+        await send(0, 4);
+        expect([active(), age(), answers.length]).toEqual([4, 0, 3]);
+      });
+
+      it("a board of the stream from before that waits for an answer", async () => {
+        await send(0, 1);
+        await answers[0]?.ok(1);
+        ahead = -HOUR;
+        await refresh();
+        await answers[1]?.ok(3);
+        await send(-HOUR, 2);
+        expect([active(), age(), answers.length]).toEqual([3, 0, 3]);
+        await answers[2]?.ok(4);
+        expect([active(), age()]).toEqual([4, 0]);
+      });
     });
+
+    it.each([true, false])(
+      "shows boards after the server's clock was put forward, answered: %s",
+      async (answered) => {
+        await send(0, 1);
+        await answers[0]?.ok(1);
+        await pass(15_000);
+        ahead = 60 * 60_000;
+        await send(0, 2);
+        expect([active(), answers.length]).toEqual([1, 2]);
+        await (answered ? answers[1]?.ok(2) : answers[1]?.fail());
+        expect(active()).toBe(answered ? 2 : 1);
+        await pass(15_000);
+        await send(0, 3);
+        expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
+      },
+    );
 
     it("a refresh fails although a board from before it comes meanwhile", async () => {
       await send(0);
