@@ -48,7 +48,8 @@ The newest is first. The times are UTC. A pull request's page shows its merge co
 
 | Merged | Pull request | What it changed | Decision | Migration |
 |---|---|---|---|---|
-| newest | [New PR 24](https://github.com/landwind22/SautiCare/pull/24) | A page with every metric and its alerts, proofs that the traceability matrix lacked, and tests that keep both this table and that page true | none | none |
+| newest | [New PR 25](https://github.com/landwind22/SautiCare/pull/25) | The pilot site in the README, on the demo page and on the card of the Space: Mukono, no longer Kawempe | none | none |
+| 2026-12-30 19:59 | [New PR 24](https://github.com/landwind22/SautiCare/pull/24) | A page with every metric and its alerts, proofs that the traceability matrix lacked, and tests that keep both this table and that page true | none | none |
 | 2026-12-30 13:42 | [New PR 22](https://github.com/landwind22/SautiCare/pull/22) | The console: actions during a fault, a fresh view of the board, sign-in and sign-out, and three things that the runbooks ask of a coordinator | [ADR-0076](../adr/ADR-0076-a-decision-counts-for-what-was-on-the-screen.md) | `0059_console_gaps` |
 | 2026-12-30 07:00 | [New PR 21](https://github.com/landwind22/SautiCare/pull/21) | An audit of the changes since the move: a repeated USSD callback, the ledger, voice calls, alerts, CI and the merge gate | [ADR-0075](../adr/ADR-0075-a-repeated-callback-means-the-same-thing.md) | `0057_a_repeated_callback`, `0058_ledger_and_line_fixes` |
 | 2026-12-29 02:56 | [New PR 20](https://github.com/landwind22/SautiCare/pull/20) | The merge gate refuses an unreviewed change that nobody asked CodeRabbit to review | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) | none |
