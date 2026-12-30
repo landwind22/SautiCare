@@ -19,7 +19,8 @@
 --  * seen_version is new. internal/respond leaves out the statuses after it;
 --  * assigned stays true when the responder's own status released them after it;
 --  * accepted_in_session is new: the alert was accepted after it, so "1" still
---    means the acceptance. op.accept_alert answers it again and writes nothing.
+--    means the acceptance and gets the same answer, also once a later session
+--    has released the responder.
 --
 -- And each session has one key for its status (idemKey in internal/respond/ussd.go),
 -- not one for each step. The return type changes, so the function is dropped and
@@ -91,10 +92,9 @@ BEGIN
            (a.outcome = 'no_response' AND i.state IN ('dispatching', 'assigned', 'on_scene')
             AND NOT EXISTS (SELECT 1 FROM op.assignments s
                              WHERE s.incident_id = a.incident_id AND s.role = a.role AND s.released_at IS NULL)),
-           EXISTS (SELECT 1 FROM op.assignments s
-                     JOIN op.incident_events e ON e.incident_id = s.incident_id AND e.type = 'responder.accepted'
-                      AND e.payload->>'alert' = s.alert_id::text
-                    WHERE s.alert_id = a.id AND s.released_at IS NULL AND e.seq > v_seen),
+           EXISTS (SELECT 1 FROM op.incident_events e
+                    WHERE e.incident_id = a.incident_id AND e.type = 'responder.accepted'
+                      AND e.payload->>'alert' = a.id::text AND e.seq > v_seen),
            coalesce(v_seen, i.version)
       FROM op.alerts a JOIN op.incidents i ON i.id = a.incident_id
      WHERE a.id = v_alert AND a.responder_id = p_responder;

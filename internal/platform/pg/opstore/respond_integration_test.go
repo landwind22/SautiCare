@@ -349,7 +349,7 @@ func TestAScreenDoesNotCountWhatItCouldNotSee(t *testing.T) {
 // is one step, also when the network repeats each of them (0057).
 func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
 	r := newMenuRig(t)
-	r.press(t, "accept", "1")
+	accepted := r.press(t, "accept", "1")
 	want := r.events(t)
 	for _, event := range []string{"responder.arrived", "responder.departed", "responder.at_facility"} {
 		one, two := event+" one", event+" two"
@@ -362,10 +362,20 @@ func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
 				t.Errorf("%s answered %q, the first one %q", session, sc.Text, first.Text)
 			}
 		}
+		if again := r.press(t, "accept", "1"); again != accepted {
+			t.Errorf("after %s, the acceptance is answered %q, and first %q", event, again.Text, accepted.Text)
+		}
 		want = append(want, event)
 		if got := r.events(t); !slices.Equal(got, want) {
 			t.Fatalf("events %v, want %v", got, want)
 		}
+	}
+	// What a coordinator does is live, so the case is not offered again.
+	if _, err := r.console.ConsoleCloseIncident(t.Context(), r.incident, "coordinator_closed", uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	if sc := r.press(t, "accept", "1"); !sc.End || sc == accepted || !slices.Equal(r.events(t), want) {
+		t.Errorf("after the closure, the acceptance is answered %q, with the events %v", sc.Text, r.events(t))
 	}
 	r.noDrift(t)
 }
