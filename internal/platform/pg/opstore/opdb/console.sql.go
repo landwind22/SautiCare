@@ -1472,6 +1472,30 @@ func (q *Queries) ConsoleLookupSession(ctx context.Context, arg ConsoleLookupSes
 	return items, nil
 }
 
+const consoleOpenPendingAuths = `-- name: ConsoleOpenPendingAuths :many
+SELECT h::bytea AS state_hash FROM op.open_console_pending_auths($1::bytea[]) AS h
+`
+
+func (q *Queries) ConsoleOpenPendingAuths(ctx context.Context, stateHashes [][]byte) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, consoleOpenPendingAuths, stateHashes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var state_hash []byte
+		if err := rows.Scan(&state_hash); err != nil {
+			return nil, err
+		}
+		items = append(items, state_hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const consolePutPendingAuth = `-- name: ConsolePutPendingAuth :exec
 SELECT op.put_console_pending_auth(
     $1::bytea, $2::text, $3::text,

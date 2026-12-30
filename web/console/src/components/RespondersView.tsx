@@ -65,7 +65,8 @@ function ShiftButton({
   responder: ResponderSummary;
   settled: boolean;
   outcome: OutcomeControls;
-  onChanged: () => void;
+  /** Reads the list again. The button is busy until it shows what was set. */
+  onChanged: () => Promise<unknown>;
 }) {
   const { id, onShiftNow } = responder;
   const name = `${labelFor(responder.role)} ${shortId(id)}`;
@@ -75,7 +76,7 @@ function ShiftButton({
     },
     onSuccess: (_data, available) => {
       outcome.succeed(`${name} set ${available ? "on shift" : "off shift"}.`);
-      onChanged();
+      return onChanged();
     },
     onError: (err) => outcome.fail(err, `Shift change for ${name}`),
   });
@@ -179,7 +180,7 @@ export function RespondersView({ role }: { role: ConsoleRole | undefined }) {
                   responder={r}
                   settled={settled}
                   outcome={outcome}
-                  onChanged={() => void refetch()}
+                  onChanged={refetch}
                 />
                 <Button icon={Pencil} onClick={() => setEditing(r)}>
                   Edit<span className="sr-only"> {shortId(r.id)}</span>

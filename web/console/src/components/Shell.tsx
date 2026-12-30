@@ -38,8 +38,8 @@ interface ShellProps {
   session: AuthSession;
   snapshot: BoardSnapshot | null;
   streamStatus: StreamStatus;
-  /** When this device last got a board. */
-  receivedAt: Moment | null;
+  /** When the server made the board that is shown. */
+  madeAt: Moment | null;
   onRefresh: () => void;
   activeTab: ConsoleTab;
   onLogout: () => void;
@@ -115,11 +115,11 @@ function ThemeButton() {
  * region, or every tick would interrupt with the whole alert again.
  */
 function StaleBar({
-  receivedAt,
+  madeAt,
   streamStatus,
   onRefresh,
-}: Pick<ShellProps, "receivedAt" | "streamStatus" | "onRefresh">) {
-  const age = useNow(5_000, () => (receivedAt ? elapsedSince(receivedAt) : 0)) / 1_000;
+}: Pick<ShellProps, "madeAt" | "streamStatus" | "onRefresh">) {
+  const age = useNow(5_000, () => (madeAt ? elapsedSince(madeAt) : 0)) / 1_000;
   const stale = streamStatus === "error" || age >= STALE_AFTER_SEC;
   return (
     <>
@@ -132,8 +132,8 @@ function StaleBar({
         <div className="console-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-t-red bg-red-tint py-2 font-semibold text-t-red">
           <p className="tabular-nums">
             Live stream unavailable: board data may be stale
-            {receivedAt ? ` (last synced ${age}s ago)` : ""}. Dispatch runs separately, and this
-            console cannot confirm that it is working.
+            {madeAt ? ` (last synced ${age}s ago)` : ""}. Dispatch runs separately, and this console
+            cannot confirm that it is working.
           </p>
           <Button variant="danger" icon={RefreshCw} onClick={onRefresh}>
             Reconnect now
@@ -242,7 +242,7 @@ export function Shell({
   session,
   snapshot,
   streamStatus,
-  receivedAt,
+  madeAt,
   onRefresh,
   activeTab,
   onLogout,
@@ -280,7 +280,7 @@ export function Shell({
   ) : null;
   const standingAlerts = (
     <>
-      <StaleBar receivedAt={receivedAt} streamStatus={streamStatus} onRefresh={onRefresh} />
+      <StaleBar madeAt={madeAt} streamStatus={streamStatus} onRefresh={onRefresh} />
       {suspended ? (
         <div role="alert" className={urgentBar}>
           Dispatch is suspended: {snapshot?.control?.reason || "Manual coordinator stop active."}

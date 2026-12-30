@@ -45,6 +45,8 @@ const (
 	// reloadEvery is the least time between two readings for a key ID that this
 	// process does not know.
 	reloadEvery = 10 * time.Second
+	// reloadWithin is the most time for one such reading, which is several requests.
+	reloadWithin = 30 * time.Second
 )
 
 // Config is the OpenBao client configuration. Production requires HTTPS and a
@@ -71,15 +73,14 @@ type Store struct {
 	client *http.Client
 	now    func() time.Time
 
-	// reloading is held by the one caller that reads the keys again. It guards
-	// token and reloadedAt.
-	reloading  chan struct{}
-	token      string
-	reloadedAt time.Time
+	// token is used by Open, and then by one reading at a time.
+	token string
 
-	mu    sync.Mutex
-	byID  map[string]crypto.DataKey
-	class classKeys
+	mu         sync.Mutex
+	reloading  *reading // the one under way, if any
+	reloadedAt time.Time
+	byID       map[string]crypto.DataKey
+	class      classKeys
 }
 
 type classKeys struct {
@@ -195,7 +196,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 			return nil, err
 		}
 	}
-	s := &Store{cfg: cfg, client: client, now: time.Now, reloading: make(chan struct{}, 1), token: cfg.Token}
+	s := &Store{cfg: cfg, client: client, now: time.Now, token: cfg.Token}
 	if err := s.health(ctx); err != nil {
 		return nil, err
 	}
@@ -451,26 +452,56 @@ func (s *Store) ByID(ctx context.Context, id string) (crypto.DataKey, error) {
 	if k, ok := s.known(id); ok {
 		return k, nil
 	}
-	select {
-	case s.reloading <- struct{}{}:
-		defer func() { <-s.reloading }()
-	case <-ctx.Done():
-		return crypto.DataKey{}, ctx.Err()
+	var err error
+	if r := s.readAgain(); r != nil {
+		select {
+		case <-r.done:
+			err = r.err
+		case <-ctx.Done():
+			return crypto.DataKey{}, ctx.Err()
+		}
 	}
-	if k, ok := s.known(id); ok { // whoever held it before has found it
+	if k, ok := s.known(id); ok {
 		return k, nil
 	}
-	if now := s.now(); now.Sub(s.reloadedAt) >= reloadEvery {
-		s.reloadedAt = now
-		// The keys are for every caller, so this one going away does not stop it.
-		if err := s.refresh(context.WithoutCancel(ctx)); err != nil {
-			return crypto.DataKey{}, fmt.Errorf("%w %q: %w", crypto.ErrUnknownKey, id, err)
-		}
-		if k, ok := s.known(id); ok {
-			return k, nil
-		}
+	if err != nil {
+		return crypto.DataKey{}, fmt.Errorf("%w %q: %w", crypto.ErrUnknownKey, id, err)
 	}
 	return crypto.DataKey{}, fmt.Errorf("%w %q", crypto.ErrUnknownKey, id)
+}
+
+// reading is one reading of the keys. err is set before done is closed.
+type reading struct {
+	done chan struct{}
+	err  error
+}
+
+// readAgain returns the reading that is under way, or starts one, or returns nil if
+// the last one began less than reloadEvery ago. The keys are for every caller, so
+// a reading depends on none of them: one that goes away neither waits for it nor
+// stops it.
+func (s *Store) readAgain() *reading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reloading != nil {
+		return s.reloading
+	}
+	now := s.now()
+	if now.Sub(s.reloadedAt) < reloadEvery {
+		return nil
+	}
+	r := &reading{done: make(chan struct{})}
+	s.reloading, s.reloadedAt = r, now
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), reloadWithin)
+		defer cancel()
+		r.err = s.refresh(ctx)
+		s.mu.Lock()
+		s.reloading = nil
+		s.mu.Unlock()
+		close(r.done)
+	}()
+	return r
 }
 
 func (s *Store) known(id string) (crypto.DataKey, bool) {

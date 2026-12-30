@@ -5,11 +5,13 @@ package opstore_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
 
 	"sautihealth.com/sauti/internal/crypto"
+	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
@@ -124,6 +126,54 @@ func TestAHealthCentreTakesACaseByPhone(t *testing.T) {
 		t.Fatalf("the ledger does not agree: %+v, %v", gaps, err)
 	}
 	r.noDrift(t)
+}
+
+// The first centre answers by phone after its time, when the next one has the
+// request. Nobody calls the next one then, or sends it an SMS.
+func TestALateAnswerStopsTheCallsToTheNextCentre(t *testing.T) {
+	for name, late := range map[string]func(r *dispatchRig) (bool, error){
+		"to a coordinator": func(r *dispatchRig) (bool, error) {
+			return r.console.ConsoleAcknowledgeForward(t.Context(), r.incident, "hc_1", uuid.NewV7())
+		},
+		"by pressing 1": func(r *dispatchRig) (bool, error) { return r.ivr.AcknowledgeForward(t.Context(), r.incident, "hc_1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDispatchRig(t)
+			ctx := t.Context()
+			two := strings.NewReplacer(`"it-1"`, `"it-two"`, `lon: 32.5700}}`, `lon: 32.5700}, forwarding_enabled: true, phone: "+256000000002"}`).Replace(gazYAML)
+			file, _, err := loadGaz(t, r.c, two)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gaz := file.Version
+			if _, err := r.dispatcher.RecordForward(ctx, r.incident, "hc_1", gaz, dispatchLogic); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := r.dispatcher.TimeOutForward(ctx, r.incident, "hc_1"); err != nil || !out {
+				t.Fatal(out, err)
+			}
+			if _, err := r.dispatcher.RecordForward(ctx, r.incident, "hc_2", gaz, dispatchLogic); err != nil {
+				t.Fatal(err)
+			}
+			due := func(want int) {
+				t.Helper()
+				if calls, err := r.ivr.DueForwardCalls(ctx, 50); err != nil || len(calls) != want {
+					t.Fatalf("calls that are due: %+v, %v, want %d", calls, err, want)
+				}
+			}
+			due(1)
+			if ok, err := late(r); err != nil || !ok {
+				t.Fatalf("the late answer: %v, %v", ok, err)
+			}
+			due(0) // or it would keep a place in every round
+			if _, fresh, err := r.ivr.BeginForwardAttempt(ctx, r.incident, "hc_2", dispatch.ChannelVoice); err != nil || fresh {
+				t.Errorf("the next centre is called: %v, %v", fresh, err)
+			}
+			if _, fresh, err := r.dispatcher.BeginForwardAttempt(ctx, r.incident, "hc_2", dispatch.ChannelSMS); err != nil || fresh {
+				t.Errorf("the next centre gets an SMS: %v, %v", fresh, err)
+			}
+		})
+	}
 }
 
 // Search finds a case by its reference, and a closed one too: the board does

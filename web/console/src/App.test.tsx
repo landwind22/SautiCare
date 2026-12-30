@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { create, toJson } from "@bufbuild/protobuf";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -49,7 +49,7 @@ function serve(path: string, body: string): Response {
 
 const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 
-/** A page load. What React held is gone, as after a sign-in on another site. */
+/** A page load, as main.tsx does it. What React held is gone, as after a sign-in on another site. */
 async function load(address: string) {
   await act(async () => root?.unmount());
   queryClient.clear();
@@ -57,9 +57,11 @@ async function load(address: string) {
   root = createRoot(container);
   await act(async () =>
     root.render(
-      <QueryClientProvider client={queryClient}>
-        <App />
-      </QueryClientProvider>,
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      </StrictMode>,
     ),
   );
   // The section waits for the board, and then loads what it shows.

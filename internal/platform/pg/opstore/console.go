@@ -1382,6 +1382,16 @@ func (s *Store) ConsoleConsumePendingAuth(ctx context.Context, stateHash []byte)
 	}, true, nil
 }
 
+// ConsoleOpenPendingAuths returns those of the login transactions that nobody has
+// finished yet, on any replica (role op_session).
+func (s *Store) ConsoleOpenPendingAuths(ctx context.Context, stateHashes [][]byte) ([][]byte, error) {
+	open, err := s.q.ConsoleOpenPendingAuths(ctx, stateHashes)
+	if err != nil {
+		return nil, fmt.Errorf("opstore: open pending auths: %w", err)
+	}
+	return open, nil
+}
+
 // ConsoleApplyBackchannelLogout atomically records the logout token JTI and
 // revokes matching console sessions by sid (or subject when sid is empty).
 // Returns recorded=false when (issuer, jti) was already applied.

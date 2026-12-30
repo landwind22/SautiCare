@@ -6,6 +6,8 @@
 --  2. The caller can give another number to be called back on (screen 8). The
 --     console showed only the number that they rang from.
 --  3. Search needs no change here: op.incidents has an index on the reference.
+--
+-- And one for the sign-in: which of these sign-ins are still open.
 
 -- 1. As op.acknowledge_forward (0015), by a person, whose ID goes in the event.
 --    The key is the same one, so a centre that presses 1 at the same moment is
@@ -34,6 +36,49 @@ BEGIN
     UPDATE op.forwards f SET acknowledged_at = v_ev.recorded_at WHERE f.incident_id = p_incident AND f.facility_id = p_facility;
     PERFORM op.wake_dispatch(p_incident);
     RETURN true;
+END
+$$;
+
+-- A centre can answer after its time, when the next one has the request already.
+-- That one is then not called and gets no SMS any more. As in 0022 in all else.
+CREATE OR REPLACE FUNCTION op.begin_forward_attempt(p_incident uuid, p_facility text, p_channel text)
+RETURNS TABLE (attempt_id uuid, fresh boolean)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+DECLARE
+    v_id    uuid;
+    v_state text;
+BEGIN
+    -- Only for an incident still open. FOR SHARE orders the claim against a
+    -- closure or merge (op.append_event_core locks the incident FOR UPDATE):
+    -- one committing first is seen here, one starting later waits for this.
+    SELECT i.state INTO v_state FROM op.incidents i WHERE i.id = p_incident FOR SHARE;
+    IF v_state IS NULL OR v_state IN ('closed', 'merged') THEN
+        RETURN QUERY SELECT NULL::uuid, false;
+        RETURN;
+    END IF;
+    -- Only a recorded forward that is still open (awaiting acknowledgement):
+    -- one that timed out has been handed to the next facility.
+    IF NOT EXISTS (SELECT 1 FROM op.forwards f
+                    WHERE f.incident_id = p_incident AND f.facility_id = p_facility
+                      AND f.acknowledged_at IS NULL AND f.timed_out_at IS NULL) THEN
+        RETURN QUERY SELECT NULL::uuid, false;
+        RETURN;
+    END IF;
+    IF EXISTS (SELECT 1 FROM op.forwards f WHERE f.incident_id = p_incident AND f.acknowledged_at IS NOT NULL) THEN
+        RETURN QUERY SELECT NULL::uuid, false;
+        RETURN;
+    END IF;
+    INSERT INTO op.forward_attempts (id, incident_id, facility_id, channel) VALUES (uuidv7(), p_incident, p_facility, p_channel)
+    ON CONFLICT ON CONSTRAINT forward_attempts_incident_id_facility_id_channel_key DO NOTHING
+    RETURNING id INTO v_id;
+    IF v_id IS NOT NULL THEN
+        RETURN QUERY SELECT v_id, true;
+        RETURN;
+    END IF;
+    RETURN QUERY SELECT x.id, false FROM op.forward_attempts x
+                  WHERE x.incident_id = p_incident AND x.facility_id = p_facility AND x.channel = p_channel;
 END
 $$;
 
@@ -124,3 +169,16 @@ CREATE OR REPLACE VIEW op.audit_records AS
 REVOKE ALL ON FUNCTION op.acknowledge_forward_console(uuid, text, uuid), op.reveal_caller_phone(uuid, text, text, uuid),
     op.reveal_payload(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.acknowledge_forward_console(uuid, text, uuid), op.reveal_caller_phone(uuid, text, text, uuid) TO op_console;
+
+-- Each console-api counts the sign-ins that a network has begun on it. Another
+-- instance may have finished some of them, and only this table knows.
+CREATE FUNCTION op.open_console_pending_auths(p_state_hashes bytea[]) RETURNS SETOF bytea
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+    SELECT p.state_hash FROM op.console_pending_auth p
+     WHERE p.state_hash = ANY (p_state_hashes) AND p.expires_at > clock_timestamp();
+$$;
+
+REVOKE ALL ON FUNCTION op.open_console_pending_auths(bytea[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION op.open_console_pending_auths(bytea[]) TO op_session;

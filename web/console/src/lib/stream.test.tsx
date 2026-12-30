@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardSnapshotSchema, WatchBoardResponseSchema } from "../gen/sauti/v1/console_pb";
+import { elapsedSince } from "./clock";
 import { useBoardStream } from "./stream";
 
 const mocks = vi.hoisted(() => ({
@@ -71,7 +73,7 @@ describe("useBoardStream", () => {
 
     expect(latest.current?.status).toBe("live");
     expect(latest.current?.snapshot?.totalActiveCount).toBe(3);
-    expect(latest.current?.receivedAt).not.toBeNull();
+    expect(latest.current?.madeAt).not.toBeNull();
   });
 
   it("triggers onAuthExpired on Unauthenticated without reconnecting", async () => {
@@ -135,6 +137,111 @@ describe("useBoardStream", () => {
     expect(call).toBe(2);
     expect(latest.current?.status).toBe("live");
     expect(latest.current?.snapshot?.totalActiveCount).toBe(5);
+  });
+
+  const show = async (onState: (s: StreamResult) => void) => {
+    await act(async () => root.render(<StreamHarness onState={onState} />));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+  };
+
+  it("shows a slow answer although the stream fails again before it", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    mocks.watchBoard.mockImplementation(async function* () {
+      yield* [];
+      throw new ConnectError("temporary outage", Code.Unavailable);
+    });
+    let active = 0;
+    mocks.getBoardSnapshot.mockImplementation(async () => {
+      active += 1;
+      await new Promise((resolve) => setTimeout(resolve, 9_000));
+      return { snapshot: create(BoardSnapshotSchema, { totalActiveCount: active }) };
+    });
+    let latest: StreamResult | undefined;
+    await show((s) => {
+      latest = s;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(9_000));
+    expect(mocks.watchBoard.mock.calls.length).toBeGreaterThan(2);
+    expect(latest?.snapshot?.totalActiveCount).toBe(1);
+    // And the next failure asks again.
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(latest?.snapshot?.totalActiveCount).toBe(2);
+    vi.restoreAllMocks();
+  });
+
+  it("a refresh that is overtaken ends as the newer one", async () => {
+    vi.useFakeTimers();
+    mocks.watchBoard.mockImplementation(async function* () {
+      yield* [];
+      await new Promise(() => {});
+    });
+    let latest: StreamResult | undefined;
+    await show((s) => {
+      latest = s;
+    });
+    const snapshot = create(BoardSnapshotSchema, { totalActiveCount: 4 });
+    for (const newerWorks of [false, true]) {
+      const answers: { resolve: (v: unknown) => void; reject: (e: Error) => void }[] = [];
+      mocks.getBoardSnapshot.mockImplementation(
+        () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
+      );
+      const ended: [string, boolean][] = [];
+      await act(async () => {
+        void latest?.refreshNow().then((ok) => ended.push(["older", ok]));
+        void latest?.refreshNow().then((ok) => ended.push(["newer", ok]));
+      });
+      await act(async () => answers[0]?.resolve({ snapshot }));
+      expect(ended).toEqual([]);
+      expect(latest?.snapshot).toBeNull();
+      await act(async () =>
+        newerWorks ? answers[1]?.resolve({ snapshot }) : answers[1]?.reject(new Error("down")),
+      );
+      expect(new Map(ended)).toEqual(
+        new Map([
+          ["older", newerWorks],
+          ["newer", newerWorks],
+        ]),
+      );
+    }
+    expect(latest?.snapshot?.totalActiveCount).toBe(4);
+  });
+
+  it("shows how old a board is, and asks for a fresh one when it came late", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
+    const madeAgo = (ms: number) =>
+      create(BoardSnapshotSchema, { generatedAt: timestampFromMs(Date.now() - ms) });
+    let send: (ms: number) => void = () => {};
+    mocks.watchBoard.mockImplementation(async function* () {
+      for (;;) {
+        const late = await new Promise<number>((resolve) => {
+          send = resolve;
+        });
+        yield create(WatchBoardResponseSchema, { snapshot: madeAgo(late) });
+      }
+    });
+    let fresh: (() => void) | undefined;
+    mocks.getBoardSnapshot.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          fresh = () => resolve({ snapshot: madeAgo(0) });
+        }),
+    );
+    let latest: StreamResult | undefined;
+    await show((s) => {
+      latest = s;
+    });
+    const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
+    await act(async () => send(0));
+    expect(age()).toBe(0);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      await act(async () => send(35_000));
+      expect([age(), latest?.status]).toEqual([35_000, "live"]);
+      expect(mocks.getBoardSnapshot).toHaveBeenCalledTimes(i + 1);
+      await act(async () => fresh?.());
+      expect(age()).toBe(0);
+    }
   });
 
   describe("when the connection dies without a word", () => {

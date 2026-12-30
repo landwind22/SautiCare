@@ -72,7 +72,7 @@ function escalation(reference: string, seq: bigint) {
 
 function shell(
   snapshot: MessageInitShape<typeof BoardSnapshotSchema> | null,
-  receivedAt = moment(),
+  madeAt = moment(),
   children: ReactNode = "content",
 ) {
   return (
@@ -80,7 +80,7 @@ function shell(
       session={session}
       snapshot={snapshot ? create(BoardSnapshotSchema, snapshot) : null}
       streamStatus="live"
-      receivedAt={receivedAt}
+      madeAt={madeAt}
       onRefresh={() => {}}
       activeTab="audit"
       onLogout={() => {}}

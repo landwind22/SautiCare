@@ -17,6 +17,13 @@ afterEach(() => vi.useRealTimers());
 
 /** A message from the server, `lateMs` after it was made. */
 const hear = (lateMs = 0) => clock.noteServerTime(Date.now() + ahead - lateMs);
+/** The answer to a request, which takes `tookMs`. The server makes it at once. */
+const ask = (tookMs = 0) => {
+  const askedAt = clock.moment();
+  const made = Date.now() + ahead;
+  vi.advanceTimersByTime(tookMs);
+  clock.noteServerTime(made, askedAt);
+};
 const error = () => clock.serverNow() - (Date.now() + ahead);
 /** The clock of the device moves on, and nothing else on it does. */
 const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms);
@@ -37,10 +44,21 @@ it.each([-3 * HOUR, -MINUTE, 0, MINUTE, 3 * HOUR])(
   },
 );
 
-it("keeps the time when a message arrives late", () => {
+it.each([15_000, 35_000, 5 * MINUTE])(
+  "keeps the time when messages arrive %d ms late, one after the other",
+  (lateMs) => {
+    hear();
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(15_000);
+      hear(lateMs);
+      expect(error()).toBe(0);
+    }
+  },
+);
+
+it("keeps the time when an answer takes long", () => {
   hear();
-  vi.advanceTimersByTime(MINUTE);
-  hear(15_000);
+  ask(18_000);
   expect(error()).toBe(0);
 });
 
@@ -71,9 +89,14 @@ it.each([-HOUR, -10_000, 10_000, HOUR])(
   },
 );
 
-it("follows a server whose own clock was set back", () => {
+it.each([HOUR, 10_000])("follows a server whose own clock was set back by %d ms", (by) => {
   hear();
-  ahead -= HOUR;
+  ahead -= by;
+  hear();
+  expect(error()).toBe(by); // it looks like a message that came late
+  ask();
+  expect(error()).toBe(0);
+  vi.advanceTimersByTime(MINUTE);
   hear();
   expect(error()).toBe(0);
 });

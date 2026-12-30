@@ -291,8 +291,9 @@ export function IncidentDrawer({
     live && escalations && !escalations.some((e) => e.incidentId === incidentId)
       ? live.version
       : 0n;
+  // Nobody is rung about a case that is over, and the board does not list it.
   const offerAck =
-    canControlDispatch(role) && latestEscSeq > ackedHere && latestEscSeq > ackedOnBoard;
+    canControlDispatch(role) && open && latestEscSeq > ackedHere && latestEscSeq > ackedOnBoard;
   const offeredAck = useRef(false);
   useLayoutEffect(() => {
     // The button has gone, and took the focus with it out of the dialog.

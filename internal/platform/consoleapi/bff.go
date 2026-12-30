@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,7 @@ type SessionStore interface {
 	ConsoleRevokeSessionsBySubject(ctx context.Context, subject string) (int, error)
 	ConsolePutPendingAuth(ctx context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error
 	ConsoleConsumePendingAuth(ctx context.Context, stateHash []byte) (opstore.ConsolePendingAuth, bool, error)
+	ConsoleOpenPendingAuths(ctx context.Context, stateHashes [][]byte) ([][]byte, error)
 	ConsoleApplyBackchannelLogout(ctx context.Context, issuer, jti, sid, subject string, expiresAt time.Time) (bool, int, error)
 }
 
@@ -234,7 +236,7 @@ type openSignIn struct {
 	until   time.Time
 }
 
-func (o *openSignIns) begin(state, network string, now, until time.Time) bool {
+func (o *openSignIns) begin(state []byte, network string, now, until time.Time) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	open := 0
@@ -249,14 +251,47 @@ func (o *openSignIns) begin(state, network string, now, until time.Time) bool {
 	if open >= maxPendingPerNet {
 		return false
 	}
-	o.byState[state] = openSignIn{network: network, until: until}
+	o.byState[string(state)] = openSignIn{network: network, until: until}
 	return true
 }
 
-func (o *openSignIns) end(state string) {
+func (o *openSignIns) end(state []byte) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	delete(o.byState, state)
+	delete(o.byState, string(state))
+}
+
+// of returns the states of the sign-ins that network has begun here.
+func (o *openSignIns) of(network string) [][]byte {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var states [][]byte
+	for s, other := range o.byState {
+		if other.network == network {
+			states = append(states, []byte(s))
+		}
+	}
+	return states
+}
+
+// beginSignIn takes one of the network's places. When none is left, it gives back
+// those whose sign-in was finished on another instance, which only the store knows.
+func (b *bff) beginSignIn(ctx context.Context, state []byte, network string, now, until time.Time) bool {
+	if b.signIns.begin(state, network, now, until) {
+		return true
+	}
+	begun := b.signIns.of(network)
+	open, err := b.cfg.SessionStore.ConsoleOpenPendingAuths(ctx, begun)
+	if err != nil {
+		b.cfg.Logger.ErrorContext(ctx, "the open sign-ins could not be read", "err", err)
+		return false
+	}
+	for _, s := range begun {
+		if !slices.ContainsFunc(open, func(o []byte) bool { return bytes.Equal(o, s) }) {
+			b.signIns.end(s)
+		}
+	}
+	return b.signIns.begin(state, network, now, until)
 }
 
 func (b *bff) rateAndBodyMiddleware(next http.Handler) http.Handler {
@@ -367,20 +402,21 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	exp := now.Add(pendingAuthTTL)
-	if !b.signIns.begin(state, network, now, exp) {
+	stateHash := oidc.SessionHash(state)
+	if !b.beginSignIn(r.Context(), stateHash, network, now, exp) {
 		if b.metrics != nil {
 			b.metrics.rateLimited.Add(1)
 		}
 		http.Error(w, "too many unfinished sign-ins from this network; wait five minutes", http.StatusTooManyRequests)
 		return
 	}
-	if err := b.cfg.SessionStore.ConsolePutPendingAuth(r.Context(), oidc.SessionHash(state), opstore.ConsolePendingAuth{
+	if err := b.cfg.SessionStore.ConsolePutPendingAuth(r.Context(), stateHash, opstore.ConsolePendingAuth{
 		Nonce:       nonce,
 		Verifier:    pkce.Verifier,
 		BindingHash: oidc.SessionHash(bindingToken),
 		ExpiresAt:   exp,
 	}, maxPendingAuths); err != nil {
-		b.signIns.end(state)
+		b.signIns.end(stateHash)
 		if errors.Is(err, opstore.ErrTooManyPendingAuths) {
 			http.Error(w, "too many pending logins", http.StatusServiceUnavailable)
 			return
@@ -404,13 +440,14 @@ func (b *bff) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing state", http.StatusBadRequest)
 		return
 	}
-	pa, ok, err := b.cfg.SessionStore.ConsoleConsumePendingAuth(r.Context(), oidc.SessionHash(state))
+	stateHash := oidc.SessionHash(state)
+	pa, ok, err := b.cfg.SessionStore.ConsoleConsumePendingAuth(r.Context(), stateHash)
 	if err != nil {
 		b.cfg.Logger.Error("pending auth lookup failed", "err", err)
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
-	b.signIns.end(state)
+	b.signIns.end(stateHash)
 	if err := b.cfg.OIDC.CheckAuthorizationIssuer(r.Context(), r.URL.Query().Get("iss")); err != nil {
 		if b.metrics != nil {
 			b.metrics.authFailures.Add(1)
@@ -548,9 +585,11 @@ func (b *bff) sessionCookieHash(r *http.Request) []byte {
 	return oidc.SessionHash(c.Value)
 }
 
-// issueSession signs p in and ends the sessions that the new cookie replaces: the
-// one of the incoming cookie, and those in previous. The session has its own
-// limits. How long the ID token is valid does not matter once it is verified.
+// issueSession ends the sessions that the new cookie replaces, which are the one of
+// the incoming cookie and those in previous, and signs p in. One that cannot be
+// ended stops the sign-in: later nobody could name it, and it would stay valid
+// beside the new one. The session has its own limits. How long the ID token is
+// valid does not matter once it is verified.
 func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal, previous ...[]byte) error {
 	rawToken, err := oidc.RandomToken(32)
 	if err != nil {
@@ -564,6 +603,14 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 			return fmt.Errorf("%w: %w", oidc.ErrUnauthenticated, err)
 		}
 		dpopJKT = jkt
+	}
+	for _, hash := range append(previous, b.sessionCookieHash(r)) {
+		if len(hash) == 0 {
+			continue
+		}
+		if err := b.cfg.SessionStore.ConsoleDeleteSession(ctx, hash); err != nil {
+			return fmt.Errorf("end the session before it: %w", err)
+		}
 	}
 	now := time.Now().UTC()
 	exp := now.Add(sessionTTL)
@@ -587,14 +634,6 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 		return err
 	}
 	b.setSessionCookie(w, rawToken, exp, max(1, int(time.Until(exp).Seconds())))
-	for _, hash := range append(previous, b.sessionCookieHash(r)) {
-		if len(hash) == 0 {
-			continue
-		}
-		if err := b.cfg.SessionStore.ConsoleDeleteSession(ctx, hash); err != nil {
-			b.cfg.Logger.ErrorContext(ctx, "the session from before a sign-in was not ended", "err", err)
-		}
-	}
 	return nil
 }
 

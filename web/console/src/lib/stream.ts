@@ -1,9 +1,9 @@
-import { Code, ConnectError } from "@connectrpc/connect";
+import { type CallOptions, Code, ConnectError } from "@connectrpc/connect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "./activity";
 import { consoleClient } from "./client";
-import { elapsedSince, type Moment, moment, noteServerTime } from "./clock";
+import { elapsedSince, type Moment, moment, noteServerTime, serverNow } from "./clock";
 import { tsToDate } from "./format";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
@@ -32,17 +32,18 @@ export function useBoardStream(
   snapshot: BoardSnapshot | null;
   status: StreamStatus;
   error: string | null;
-  /** When this device last got a board, from the stream or by asking. */
-  receivedAt: Moment | null;
-  /** Resolves to false when the board could not be read. */
+  /** When the server made the board that is shown. It can arrive long after that. */
+  madeAt: Moment | null;
+  /** Resolves to false when the board could not be read. One that is overtaken ends as the newer. */
   refreshNow: () => Promise<boolean>;
   reconnectNow: () => void;
 } {
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
-  const [receivedAt, setReceivedAt] = useState<Moment | null>(null);
-  const refreshSeqRef = useRef(0);
+  const [madeAt, setMadeAt] = useState<Moment | null>(null);
+  /** Whether the newest reading, or board of the stream, came on the screen. */
+  const newestRef = useRef<Promise<boolean>>(Promise.resolve(false));
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
   authExpiredRef.current = onAuthExpired;
@@ -51,42 +52,57 @@ export function useBoardStream(
     reconnectRef.current?.();
   }, []);
 
-  const show = useCallback((board: BoardSnapshot) => {
-    const made = tsToDate(board.generatedAt);
-    if (made) noteServerTime(made.getTime());
+  /** Returns the age of the board in milliseconds. */
+  const show = useCallback((board: BoardSnapshot, askedAt?: Moment) => {
+    const made = tsToDate(board.generatedAt)?.getTime();
+    if (made !== undefined) noteServerTime(made, askedAt);
+    const age = made === undefined ? 0 : Math.max(0, serverNow() - made);
+    const now = moment();
     setSnapshot(board);
-    setReceivedAt(moment());
+    setMadeAt({ steady: now.steady - age, wall: now.wall - age });
+    return age;
   }, []);
 
+  /** Asks for the board, and shows it unless something newer has come meanwhile. */
+  const read = useCallback(
+    (failed: (err: unknown) => void, options?: CallOptions) => {
+      const askedAt = moment();
+      const answer = consoleClient.getBoardSnapshot({ includeTerminal }, options);
+      const mine: Promise<boolean> = answer.then(
+        ({ snapshot: board }) => {
+          if (newestRef.current !== mine) return newestRef.current;
+          if (board) show(board, askedAt);
+          return board !== undefined;
+        },
+        (err) => {
+          if (newestRef.current !== mine) return newestRef.current;
+          failed(err);
+          return false;
+        },
+      );
+      newestRef.current = mine;
+      return mine;
+    },
+    [includeTerminal, show],
+  );
+
   const refreshNow = useCallback(async () => {
-    const seq = refreshSeqRef.current + 1;
-    refreshSeqRef.current = seq;
-    try {
-      const res = await consoleClient.getBoardSnapshot({ includeTerminal });
-      // Something newer is on the screen already.
-      if (refreshSeqRef.current !== seq) return true;
-      if (res.snapshot) {
-        show(res.snapshot);
-        setError(null);
-      }
-      return res.snapshot !== undefined;
-    } catch (err) {
-      if (refreshSeqRef.current === seq) {
-        if (isSignedOut(err)) authExpiredRef.current?.();
-        else setError(err instanceof Error ? err.message : "Board refresh failed");
-      }
-      return false;
-    }
-  }, [includeTerminal, show]);
+    const shown = await read((err) => {
+      if (isSignedOut(err)) authExpiredRef.current?.();
+      else setError(err instanceof Error ? err.message : "Board refresh failed");
+    });
+    if (shown) setError(null);
+    return shown;
+  }, [read]);
 
   useEffect(() => {
-    refreshSeqRef.current += 1;
     if (!enabled) return;
     /** The one stream that may run. Null between two tries, and once this effect is over. */
     let current: AbortController | null = null;
     let live = false;
     let heardAt = moment();
     let attempt = 0;
+    let asking = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
 
     /** The same during a try and between tries, or the alert would come and go. */
@@ -127,10 +143,12 @@ export function useBoardStream(
           heardAt = moment();
           live = true;
           attempt = 0;
-          refreshSeqRef.current += 1;
-          show(board);
+          newestRef.current = Promise.resolve(true);
+          const age = show(board);
           setStatus("live");
           setError(null);
+          // Either it was long on its way, or the server's clock was set back.
+          if (age >= LATE_AFTER_MS) void askOnce();
         }
         if (current === mine) tryLater();
       } catch (err) {
@@ -156,19 +174,17 @@ export function useBoardStream(
       void askOnce();
     };
 
-    /** While there is no stream, the board is at least read once for each failure. */
+    /**
+     * Asks for the board when the stream does not give a fresh one. One at a time: with
+     * slow answers and quick failures, each would otherwise overtake the one before it.
+     */
     const askOnce = async () => {
-      const seq = refreshSeqRef.current + 1;
-      refreshSeqRef.current = seq;
-      try {
-        const { snapshot: board } = await consoleClient.getBoardSnapshot(
-          { includeTerminal },
-          UNATTENDED,
-        );
-        if (refreshSeqRef.current === seq && board) show(board);
-      } catch (err) {
-        if (refreshSeqRef.current === seq && isSignedOut(err)) signedOut();
-      }
+      if (asking) return;
+      asking = true;
+      await read((err) => {
+        if (isSignedOut(err)) signedOut();
+      }, UNATTENDED);
+      asking = false;
     };
 
     const reconnect = () => {
@@ -196,11 +212,12 @@ export function useBoardStream(
       stop();
       clearInterval(watch);
       reconnectRef.current = null;
-      refreshSeqRef.current += 1;
+      // What is on its way is for the list from before.
+      newestRef.current = Promise.resolve(true);
       window.removeEventListener("online", reconnectIfNotWell);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [enabled, includeTerminal, show]);
+  }, [enabled, includeTerminal, show, read]);
 
-  return { snapshot, status, error, receivedAt, refreshNow, reconnectNow };
+  return { snapshot, status, error, madeAt, refreshNow, reconnectNow };
 }

@@ -262,6 +262,7 @@ SELECT op.finish_forward_attempt(sqlc.arg(attempt_id)::uuid, sqlc.arg(status)::t
 SELECT f.incident_id, f.facility_id FROM op.forwards f JOIN op.incidents i ON i.id = f.incident_id
 WHERE f.acknowledged_at IS NULL AND f.timed_out_at IS NULL AND i.state NOT IN ('closed', 'merged')
   AND NOT EXISTS (SELECT 1 FROM op.forward_attempts x WHERE x.incident_id = f.incident_id AND x.facility_id = f.facility_id AND x.channel = 'voice')
+  AND NOT EXISTS (SELECT 1 FROM op.forwards t WHERE t.incident_id = f.incident_id AND t.acknowledged_at IS NOT NULL)
 ORDER BY f.sent_at LIMIT sqlc.arg(max_rows)::int;
 
 -- name: ForwardAcknowledged :many

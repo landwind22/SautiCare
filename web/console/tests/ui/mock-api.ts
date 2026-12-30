@@ -38,6 +38,9 @@ const ago = (ms: number) => timestampFromMs(Date.now() - ms);
 const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
 const uuid = (n: number) => `01930000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
+/** This case has ended, so the board does not list it and only a search finds it. */
+const CLOSED = 78;
+
 const WARDS = ["Bwaise I", "Bwaise II", "Kawempe I", "Kazo-Angola", "Makerere III", "Mulago II"];
 const STATES = ["triaged", "dispatching", "assigned", "on_scene", "transporting"];
 const CATEGORIES = ["obstetric", "trauma", "acute_medical", "poisoning", "other"];
@@ -270,7 +273,7 @@ const RPC: Record<string, Handler> = {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {
       detail: {
-        incident: { ...incident(n), t3: ago(MIN) },
+        incident: { ...incident(n), t3: ago(MIN), ...(n === CLOSED ? { state: "closed" } : {}) },
         events: [
           {
             seq: 1n,
@@ -356,9 +359,8 @@ const RPC: Record<string, Handler> = {
       },
     };
   }),
-  // Case 77 is closed, so only this search finds it.
   FindIncident: reply(pb.FindIncidentResponseSchema, (b) => ({
-    incidentId: b["reference"] === "1772047787" ? uuid(77) : "",
+    incidentId: b["reference"] === "1782047788" ? uuid(CLOSED) : "",
   })),
   AcknowledgeForward: reply(pb.AcknowledgeForwardResponseSchema, () => ({ recorded: true })),
   ListTasks: reply(pb.ListTasksResponseSchema, (_b, s) =>

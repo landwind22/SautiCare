@@ -386,6 +386,9 @@ SELECT p.nonce::text AS nonce, p.verifier::text AS verifier,
 FROM op.consume_console_pending_auth(sqlc.arg(state_hash)::bytea)
     AS p(nonce, verifier, binding_hash, expires_at);
 
+-- name: ConsoleOpenPendingAuths :many
+SELECT h::bytea AS state_hash FROM op.open_console_pending_auths(sqlc.arg(state_hashes)::bytea[]) AS h;
+
 -- name: ConsoleApplyBackchannelLogout :one
 SELECT r.recorded::boolean AS recorded, r.revoked_count::int AS revoked_count
 FROM op.apply_console_backchannel_logout(

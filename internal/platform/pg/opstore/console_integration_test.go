@@ -3,6 +3,7 @@
 package opstore_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -329,10 +330,24 @@ func TestConsoleM5SecurityAndWorkflows(t *testing.T) {
 	}, 100); err != nil {
 		t.Fatal(err)
 	}
+	unknown, ranOut := sha256.Sum256([]byte("never begun")), sha256.Sum256([]byte("ran out"))
+	if err := sessStore.ConsolePutPendingAuth(ctx, ranOut[:], opstore.ConsolePendingAuth{
+		Nonce: "n2", Verifier: "v2", BindingHash: bindHash[:], ExpiresAt: time.Now().UTC().Add(-time.Second),
+	}, 100); err != nil {
+		t.Fatal(err)
+	}
+	stillOpen := func(want int) {
+		t.Helper()
+		if open, err := sessStore.ConsoleOpenPendingAuths(ctx, [][]byte{stHash[:], unknown[:], ranOut[:]}); err != nil || len(open) != want || want == 1 && !bytes.Equal(open[0], stHash[:]) {
+			t.Fatalf("open sign-ins: %x, %v, want %d", open, err, want)
+		}
+	}
+	stillOpen(1)
 	pa, ok, err := sessStore.ConsoleConsumePendingAuth(ctx, stHash[:])
 	if err != nil || !ok || pa.Nonce != "n1" || pa.Verifier != "v1" {
 		t.Fatalf("consume pending auth mismatch: %+v ok=%v err=%v", pa, ok, err)
 	}
+	stillOpen(0)
 	if _, ok, err := sessStore.ConsoleConsumePendingAuth(ctx, stHash[:]); err != nil || ok {
 		t.Fatalf("pending auth must be single-use, got ok=%v err=%v", ok, err)
 	}

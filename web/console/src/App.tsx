@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditView } from "./components/AuditView";
 import { BoardView } from "./components/BoardView";
 import { EmsView } from "./components/EmsView";
@@ -51,23 +51,32 @@ export function App() {
   const [returnTo, setReturnTo] = useState<string | null>(null);
   const activeTab = useTab(session?.role);
 
+  /** The newest check. The answer to one before it must not use up the saved place. */
+  const checkRef = useRef(0);
+
   const loadSession = useCallback(async () => {
+    checkRef.current += 1;
+    const check = checkRef.current;
     setLoading(true);
     setCheckFailed(false);
     try {
       const next = await fetchSession();
+      if (checkRef.current !== check) return;
       if (next.authenticated) setReturnTo(returnToPlace());
       setSession(next);
     } catch {
+      if (checkRef.current !== check) return;
       setSession({ authenticated: false, dev_auth: false, oidc: true });
       setCheckFailed(true);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     void loadSession();
+    return () => {
+      checkRef.current += 1;
+    };
   }, [loadSession]);
 
   const signedOut = useCallback((note: string | null) => {
@@ -195,7 +204,7 @@ export function App() {
       session={session}
       snapshot={stream.snapshot}
       streamStatus={stream.status}
-      receivedAt={stream.receivedAt}
+      madeAt={stream.madeAt}
       onRefresh={stream.reconnectNow}
       activeTab={activeTab}
       onLogout={() => void handleLogout()}

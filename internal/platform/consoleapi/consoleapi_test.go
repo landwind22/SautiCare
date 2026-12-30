@@ -174,7 +174,10 @@ func (f *fakeStore) ConsoleAcknowledgeForward(_ context.Context, id uuid.UUID, f
 	if _, ok := f.forwardAcks[facility]; ok {
 		return false, nil
 	}
-	f.forwardAcks = map[string]uuid.UUID{facility: staff}
+	if f.forwardAcks == nil {
+		f.forwardAcks = map[string]uuid.UUID{}
+	}
+	f.forwardAcks[facility] = staff
 	return true, nil
 }
 func (f *fakeStore) ConsoleAcknowledgeEscalation(_ context.Context, _ uuid.UUID, _ int64, _ uuid.UUID) error {
@@ -298,6 +301,14 @@ func (f *fakeStore) ConsoleConsumePendingAuth(_ context.Context, stateHash []byt
 	pa, ok := f.pending[string(stateHash)]
 	delete(f.pending, string(stateHash))
 	return pa, ok, nil
+}
+func (f *fakeStore) ConsoleOpenPendingAuths(_ context.Context, stateHashes [][]byte) ([][]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(stateHashes), func(h []byte) bool {
+		_, ok := f.pending[string(h)]
+		return !ok
+	}), nil
 }
 func (f *fakeStore) ConsoleApplyBackchannelLogout(_ context.Context, issuer, jti, sid, subject string, expiresAt time.Time) (bool, int, error) {
 	f.mu.Lock()

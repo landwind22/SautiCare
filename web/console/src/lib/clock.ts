@@ -8,13 +8,6 @@ export interface Moment {
 
 /** A longer jump of the wall clock past the steady one is a sleep, and no small correction. */
 const SLEEP_MS = 5_000;
-/**
- * A snapshot arrives late, never early: by the network, and by up to 15 s when the server
- * hands a new stream the last one that it made. One that is later still means that the
- * server's own clock was set back.
- */
-const LATE_MS = 25_000;
-
 export function moment(): Moment {
   return { steady: performance.now(), wall: Date.now() };
 }
@@ -29,13 +22,18 @@ export function elapsedSince(start: Moment): number {
 /** The server's time at a moment on this device. */
 let known: { serverMs: number; at: Moment } | null = null;
 
-/** Takes the time that the server put on a message that has just arrived. */
-export function noteServerTime(serverMs: number): void {
+/**
+ * Takes the time that the server put on a message that has just arrived. A message can
+ * arrive late, never early. One that was made for a request, which was sent at `askedAt`,
+ * is no older than the request, so if it seems to be, the server's clock was set back.
+ */
+export function noteServerTime(serverMs: number, askedAt?: Moment): void {
   const at = moment();
   // On the steady clock alone, so that a wall clock put forward does not stay in the result.
   const expected = known ? known.serverMs + at.steady - known.at.steady : serverMs;
   const late = expected - serverMs;
-  known = { serverMs: late > 0 && late < LATE_MS ? expected : serverMs, at };
+  const mostLate = askedAt ? elapsedSince(askedAt) : Number.POSITIVE_INFINITY;
+  known = { serverMs: late > 0 && late <= mostLate ? expected : serverMs, at };
 }
 
 /** The time on the server's clock, which made every time that the console shows an age of. */

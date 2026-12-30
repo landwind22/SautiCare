@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -163,6 +165,26 @@ func TestASignInEndsTheSessionBeforeIt(t *testing.T) {
 	}
 }
 
+// A session that cannot be ended would stay valid beside the new one, and the
+// browser would no longer have its name.
+func TestASignInThatCannotEndTheSessionBeforeItFails(t *testing.T) {
+	r := newSignInRig(t)
+	const from = "203.0.113.9:5000"
+	callback, tx := r.begin(from)
+	old := named(r.get(callback, from, tx), "sauti_session")
+	callback, tx = r.begin(from, old)
+	r.store.delErr = errors.New("connection refused")
+	resp := r.get(callback, from, tx)
+	if resp.StatusCode != http.StatusInternalServerError || named(resp, "sauti_session") != nil || len(r.store.sessions) != 1 {
+		t.Errorf("answers %d with the cookie %v, and %d sessions are valid", resp.StatusCode, named(resp, "sauti_session"), len(r.store.sessions))
+	}
+	r.store.delErr = nil
+	callback, tx = r.begin(from, old)
+	if next := named(r.get(callback, from, tx), "sauti_session"); next == nil || !r.signedIn(next) || r.signedIn(old) {
+		t.Error("the next sign-in does not replace the session")
+	}
+}
+
 // The transaction cookie names a session to end, so nobody may change the name.
 func TestATransactionCookieCannotNameAnotherSession(t *testing.T) {
 	r := newSignInRig(t)
@@ -222,23 +244,54 @@ func TestOneNetworkCannotBlockEverySignIn(t *testing.T) {
 	}
 }
 
+// With two instances the way back can lead to the other one. What it finished must
+// not hold a place on the first.
+func TestASignInThatAnotherInstanceFinishedHoldsNoPlace(t *testing.T) {
+	store := newFakeStore()
+	b := &bff{cfg: ServerConfig{SessionStore: store, Logger: slog.New(slog.DiscardHandler)}, signIns: openSignIns{byState: map[string]openSignIn{}}}
+	now := time.Now()
+	begin := func(state string) bool {
+		if !b.beginSignIn(t.Context(), []byte(state), "a", now, now.Add(pendingAuthTTL)) {
+			return false
+		}
+		if err := store.ConsolePutPendingAuth(t.Context(), []byte(state), opstore.ConsolePendingAuth{}, maxPendingAuths); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	for i := range maxPendingPerNet {
+		if !begin(fmt.Sprint(i)) {
+			t.Fatalf("sign-in %d refused", i+1)
+		}
+	}
+	if begin("one more") {
+		t.Fatal("no limit")
+	}
+	if _, ok, err := store.ConsoleConsumePendingAuth(t.Context(), []byte("0")); err != nil || !ok { // by the other instance
+		t.Fatal(ok, err)
+	}
+	if !begin("one more") || begin("another") {
+		t.Error("a sign-in that another instance finished does not give exactly one place back")
+	}
+}
+
 func TestOpenSignInsHaveALimitForEachNetwork(t *testing.T) {
 	o := openSignIns{byState: map[string]openSignIn{}}
 	now := time.Now()
 	until := now.Add(pendingAuthTTL)
 	for i := range maxPendingPerNet {
-		if !o.begin(fmt.Sprint(i), "a", now, until) {
+		if !o.begin(fmt.Append(nil, i), "a", now, until) {
 			t.Fatalf("sign-in %d refused", i+1)
 		}
 	}
-	if o.begin("one more", "a", now, until) || !o.begin("other", "b", now, until) {
+	if o.begin([]byte("one more"), "a", now, until) || !o.begin([]byte("other"), "b", now, until) {
 		t.Error("the limit is not for each network")
 	}
-	o.end("0") // that person has signed in
-	if !o.begin("one more", "a", now, until) || o.begin("another", "a", now, until) {
+	o.end([]byte("0")) // that person has signed in
+	if !o.begin([]byte("one more"), "a", now, until) || o.begin([]byte("another"), "a", now, until) {
 		t.Error("a finished sign-in does not give exactly one place back")
 	}
-	if !o.begin("later", "a", until, until.Add(pendingAuthTTL)) || len(o.byState) != 1 {
+	if !o.begin([]byte("later"), "a", until, until.Add(pendingAuthTTL)) || len(o.byState) != 1 {
 		t.Errorf("%d sign-ins are kept after they have run out", len(o.byState))
 	}
 }

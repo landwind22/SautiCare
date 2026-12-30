@@ -118,9 +118,17 @@ func TestByIDLimitsHowOftenItReadsTheKeys(t *testing.T) {
 	}
 	now = now.Add(reloadEvery)
 	gone, cancel := context.WithCancel(t.Context())
-	// The browser goes away while its call reads the keys. They are for everybody.
-	bao.set(func(b *rotating) { b.down, b.current, b.prev, b.onRead = false, "k2", "k1", cancel })
-	_, _ = s.ByID(gone, "k2")
+	// The browser goes away while its call reads the keys. It does not wait for the
+	// answer, which is for everybody.
+	answer := make(chan struct{})
+	bao.set(func(b *rotating) {
+		b.down, b.current, b.prev = false, "k2", "k1"
+		b.onRead = func() { cancel(); <-answer }
+	})
+	if _, err := s.ByID(gone, "k2"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a caller that has gone away gets %v", err)
+	}
+	close(answer)
 	if _, err := s.ByID(t.Context(), "k2"); err != nil {
 		t.Errorf("OpenBao is back: %v", err)
 	}

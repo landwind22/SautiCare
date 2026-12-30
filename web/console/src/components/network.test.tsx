@@ -202,14 +202,14 @@ it("a refresh that fails says so", async () => {
 
 /** The frame of the console, on a live board with one incident of three minutes. */
 function LiveConsole() {
-  const { snapshot, status, receivedAt, reconnectNow } = useBoardStream(true, false);
+  const { snapshot, status, madeAt, reconnectNow } = useBoardStream(true, false);
   const started = useRef(timestampFromDate(new Date(Date.now() + serverAheadMs - 3 * 60_000)));
   return (
     <Shell
       session={{ authenticated: true, role: "coordinator", dev_auth: false, oidc: true }}
       snapshot={snapshot}
       streamStatus={status}
-      receivedAt={receivedAt}
+      madeAt={madeAt}
       onRefresh={reconnectNow}
       activeTab="audit"
       onLogout={() => {}}

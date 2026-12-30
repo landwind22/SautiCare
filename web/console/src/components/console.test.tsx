@@ -580,6 +580,21 @@ describe("Console component safety & workflow guarantees", () => {
       });
     });
 
+    it("a button that has changed a shift waits for the list that shows it", async () => {
+      mocks.setResponderAvailability.mockResolvedValue({});
+      let answer: (v: unknown) => void = () => {};
+      mocks.listResponders.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+      await press(button(row(b), "Set off-shift"));
+      await pass(5_000);
+      expect(container.textContent).toContain("set off shift.");
+      expect(button(row(b), "Set off-shift")?.ariaDisabled).toBe("true");
+      await press(button(row(b), "Set off-shift"));
+      expect(mocks.setResponderAvailability).toHaveBeenCalledTimes(1);
+      await act(async () => answer(list([a])));
+      await pass(1_000);
+      expect(button(row(b), "Set on-shift")?.ariaDisabled).not.toBe("true");
+    });
+
     it("a shift change that gets no answer holds up no other", async () => {
       mocks.setResponderAvailability.mockReturnValue(new Promise(() => {}));
       await press(button(row(a), "Set off-shift"));

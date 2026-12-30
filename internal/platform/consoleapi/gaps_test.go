@@ -55,6 +55,12 @@ func TestACoordinatorRecordsThatAHealthCentreAnswered(t *testing.T) {
 	if out, err := s.AcknowledgeForward(ctx, req); err != nil || out.GetRecorded() {
 		t.Errorf("a second time: recorded = %v, %v", out.GetRecorded(), err)
 	}
+	if out, err := s.AcknowledgeForward(ctx, &v1.AcknowledgeForwardRequest{IncidentId: st.incID.String(), FacilityId: "hc-iv-2"}); err != nil || !out.GetRecorded() {
+		t.Errorf("another centre: recorded = %v, %v", out.GetRecorded(), err)
+	}
+	if out, err := s.AcknowledgeForward(ctx, req); err != nil || out.GetRecorded() {
+		t.Errorf("the first centre again, after another: recorded = %v, %v", out.GetRecorded(), err)
+	}
 	for name, c := range map[string]struct {
 		ctx  context.Context
 		req  *v1.AcknowledgeForwardRequest

@@ -17,7 +17,7 @@ Restore coordinator OIDC login against a real HTTPS IdP. This runbook does not d
 - Logs show discovery, nonce, ID-token `iss`, audience, or MFA assurance failures. Authorization-response `iss` failures return HTTP 401 without a dedicated log line.
 - Production process exits at start because the issuer is HTTP, loopback, missing a client secret, or `SAUTI_OIDC_REQUIRE_MFA=false`.
 
-- `/auth/login` returns 429. `too many login attempts`: more than 20 in a minute from one network. `too many unfinished sign-ins from this network`: 32 that were begun and not finished in 5 minutes. A network is an IPv4 address or an IPv6 `/64`, so everybody behind one router counts together. Wait 5 minutes. If it comes back, find out which computer sends them, and check `SAUTI_TRUSTED_PROXY_CIDRS`: without it, everybody counts as the proxy.
+- `/auth/login` returns 429. `too many login attempts`: one network can begin 10 sign-ins at once, and after that 20 in a minute. `too many unfinished sign-ins from this network`: 32 that were begun and not finished in 5 minutes. A network is an IPv4 address or an IPv6 `/64`, so everybody behind one router counts together. Wait 5 minutes. If it comes back, find out which computer sends them, and check `SAUTI_TRUSTED_PROXY_CIDRS`: without it, everybody counts as the proxy.
 - `/auth/login` returns 503 `too many pending logins`: 1,024 unfinished sign-ins from all networks together. They run out after 5 minutes.
 
 ## Impact
