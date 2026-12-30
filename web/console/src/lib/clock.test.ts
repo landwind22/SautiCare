@@ -99,6 +99,17 @@ it("does not lose the sleep to a message from before it", () => {
   expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
 });
 
+it("learns nothing from an answer that was asked for before a sleep", () => {
+  hear();
+  const askedAt = clock.moment();
+  const made = Date.now();
+  sleep(HOUR);
+  clock.noteServerTime(made, askedAt);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, false]);
+  ask();
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+});
+
 it.each([-HOUR, -10_000])("does not follow this device's clock set back by %d ms", (by) => {
   ask();
   vi.advanceTimersByTime(MINUTE);

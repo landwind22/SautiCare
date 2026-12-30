@@ -25,6 +25,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"sautihealth.com/sauti/internal/financing"
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/consoleapi/gen/sauti/v1/sautiv1connect"
 	"sautihealth.com/sauti/internal/platform/metrics"
@@ -648,7 +649,10 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 		AMR:           p.AMR,
 		ExpiresAt:     exp,
 		IdleExpiresAt: idleExp,
-	}); err != nil {
+	}); errors.Is(err, incident.ErrForbidden) {
+		// The identity provider has signed this person out since it issued the token.
+		return fmt.Errorf("%w: %w", oidc.ErrUnauthenticated, err)
+	} else if err != nil {
 		return err
 	}
 	b.setSessionCookie(w, rawToken, exp, max(1, int(time.Until(exp).Seconds())))

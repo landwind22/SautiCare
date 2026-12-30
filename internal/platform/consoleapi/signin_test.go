@@ -19,6 +19,7 @@ import (
 	"time"
 	"uuid"
 
+	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/platform/oidc"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 )
@@ -183,6 +184,17 @@ func TestASignInThatCannotEndTheSessionBeforeItFails(t *testing.T) {
 	callback, tx = r.begin(from, old)
 	if next := named(r.get(callback, from, tx), "sauti_session"); next == nil || !r.signedIn(next) || r.signedIn(old) {
 		t.Error("the next sign-in does not replace the session")
+	}
+}
+
+// The identity provider signs the person out while the sign-in is on its way back.
+func TestASignInThatTheProviderHasEndedIsRefused(t *testing.T) {
+	r := newSignInRig(t)
+	const from = "203.0.113.9:5000"
+	callback, tx := r.begin(from)
+	r.store.putErr = fmt.Errorf("%w: ended", incident.ErrForbidden)
+	if resp := r.get(callback, from, tx); resp.StatusCode != http.StatusUnauthorized || named(resp, "sauti_session") != nil {
+		t.Errorf("answers %d with the cookie %v", resp.StatusCode, named(resp, "sauti_session"))
 	}
 }
 

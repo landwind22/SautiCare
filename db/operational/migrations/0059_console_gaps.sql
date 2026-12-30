@@ -7,7 +7,8 @@
 --     console showed only the number that they rang from.
 --  3. Search needs no change here: op.incidents has an index on the reference.
 --
--- And one for the sign-in: which of these sign-ins are still open.
+-- And two for the sign-in: which of these sign-ins are still open, and a sign-out
+-- that comes while a sign-in is on its way back.
 
 -- 1. As op.acknowledge_forward (0015), by a person, whose ID goes in the event.
 --    The key is the same one, so a centre that presses 1 at the same moment is
@@ -182,3 +183,107 @@ $$;
 
 REVOKE ALL ON FUNCTION op.open_console_pending_auths(bytea[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION op.open_console_pending_auths(bytea[]) TO op_session;
+
+-- A sign-out from the identity provider ended the sessions that it found. A sign-in
+-- that was on its way back at that moment had none yet, and then made one that could
+-- last for 12 hours. The sign-out is now kept for an hour, and both functions take
+-- one lock, so either the sign-out finds the session or the sign-in finds the
+-- sign-out. A session ID (sid) never comes back. A sign-out of a whole account names
+-- none, so it refuses that person for a minute, which is longer than the way back
+-- takes. Everything else is as in 0046.
+ALTER TABLE op.console_logout_jtis
+    ADD COLUMN sid         text        NOT NULL DEFAULT '',
+    ADD COLUMN subject     text        NOT NULL DEFAULT '',
+    ADD COLUMN received_at timestamptz NOT NULL DEFAULT clock_timestamp();
+
+CREATE OR REPLACE FUNCTION op.apply_console_backchannel_logout(
+    p_issuer text, p_jti text, p_sid text, p_subject text, p_expires_at timestamptz
+) RETURNS TABLE (recorded boolean, revoked_count int)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+DECLARE
+    v_now     timestamptz;
+    v_issuer  text := coalesce(trim(p_issuer), '');
+    v_jti     text := coalesce(trim(p_jti), '');
+    v_sid     text := coalesce(trim(p_sid), '');
+    v_subject text := coalesce(trim(p_subject), '');
+    v_count   int := 0;
+BEGIN
+    IF v_issuer = '' OR v_jti = '' OR p_expires_at IS NULL THEN
+        PERFORM op.reject('backchannel logout requires issuer, jti, and expires_at');
+    END IF;
+    IF v_sid = '' AND v_subject = '' THEN
+        PERFORM op.reject('backchannel logout requires sid or subject');
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('op.console_sign_out'));
+    v_now := clock_timestamp();
+    DELETE FROM op.console_logout_jtis WHERE expires_at <= v_now;
+    INSERT INTO op.console_logout_jtis (issuer, jti, sid, subject, received_at, expires_at)
+    VALUES (v_issuer, v_jti, v_sid, CASE WHEN v_sid = '' THEN v_subject ELSE '' END, v_now,
+            greatest(p_expires_at, v_now + interval '1 hour'))
+    ON CONFLICT (issuer, jti) DO NOTHING;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false, 0;
+        RETURN;
+    END IF;
+    IF v_sid <> '' THEN
+        DELETE FROM op.console_sessions WHERE sid = v_sid;
+    ELSE
+        DELETE FROM op.console_sessions WHERE subject = v_subject;
+    END IF;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN QUERY SELECT true, v_count;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION op.upsert_console_session_v2(
+    p_id_hash bytea, p_staff_id uuid, p_role text, p_display_name text,
+    p_subject text, p_sid text, p_dpop_jkt text,
+    p_auth_time timestamptz, p_acr text, p_amr text[],
+    p_expires_at timestamptz, p_idle_expires_at timestamptz
+) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = op, pg_temp
+AS $$
+DECLARE
+    v_existing uuid;
+    v_now      timestamptz;
+    v_idle     timestamptz := least(p_expires_at, coalesce(p_idle_expires_at, p_expires_at));
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('op.console_sign_out'));
+    v_now := clock_timestamp();
+    IF EXISTS (SELECT 1 FROM op.console_logout_jtis l
+                WHERE (l.sid <> '' AND l.sid = p_sid)
+                   OR (l.sid = '' AND l.subject = p_subject AND l.received_at > v_now - interval '1 minute')) THEN
+        RAISE EXCEPTION 'the identity provider has ended this sign-in' USING ERRCODE = 'SA403';
+    END IF;
+    DELETE FROM op.console_sessions WHERE expires_at <= v_now OR idle_expires_at <= v_now;
+    SELECT staff_id INTO v_existing FROM op.console_sessions WHERE id_hash = p_id_hash FOR UPDATE;
+    IF FOUND THEN
+        IF v_existing <> p_staff_id THEN
+            RAISE EXCEPTION 'console session hash belongs to another staff member' USING ERRCODE = 'SA409';
+        END IF;
+        UPDATE op.console_sessions
+           SET last_seen_at    = v_now,
+               expires_at      = p_expires_at,
+               idle_expires_at = v_idle,
+               auth_time       = coalesce(p_auth_time, auth_time),
+               acr             = coalesce(p_acr, acr),
+               amr             = coalesce(p_amr, amr),
+               sid             = coalesce(p_sid, sid),
+               subject         = coalesce(p_subject, subject)
+         WHERE id_hash = p_id_hash;
+        RETURN;
+    END IF;
+    INSERT INTO op.console_sessions (
+        id_hash, staff_id, role, display_name, subject, sid, dpop_jkt,
+        auth_time, acr, amr, created_at, last_seen_at, expires_at, idle_expires_at
+    )
+    VALUES (
+        p_id_hash, p_staff_id, p_role, p_display_name, coalesce(p_subject, ''), coalesce(p_sid, ''),
+        coalesce(p_dpop_jkt, ''), p_auth_time, coalesce(p_acr, ''), coalesce(p_amr, '{}'),
+        v_now, v_now, p_expires_at, v_idle
+    );
+END
+$$;

@@ -476,6 +476,12 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 	defer rollback(ctx, tx)
 	q := s.q.WithTx(tx)
 
+	// First, because the first statement fixes what the others see. The consoles
+	// put boards in order by this time, and an older one must not have a later time.
+	now, err := q.DatabaseNow(ctx)
+	if err != nil {
+		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board clock: %w", err)
+	}
 	curRow, err := q.ConsoleBoardCursor(ctx)
 	if err != nil {
 		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board cursor: %w", err)
@@ -513,10 +519,6 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 	surgeRow, err := q.DispatchSurge(ctx)
 	if err != nil {
 		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board surge: %w", err)
-	}
-	now, err := q.DatabaseNow(ctx)
-	if err != nil {
-		return ConsoleBoardSnapshot{}, fmt.Errorf("opstore: board clock: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return ConsoleBoardSnapshot{}, err

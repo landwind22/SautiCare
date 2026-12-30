@@ -76,6 +76,7 @@ type fakeStore struct {
 	snapshotCalls int
 	cursor        int64
 	delErr        error
+	putErr        error
 	beforePut     func() // runs before a sign-in is stored
 	incID         uuid.UUID
 	ref           incident.Reference
@@ -243,6 +244,9 @@ func (f *fakeStore) ConsoleUpdateBreachStage(_ context.Context, id uuid.UUID, st
 	}, nil
 }
 func (f *fakeStore) ConsoleUpsertSession(_ context.Context, hash []byte, sess opstore.ConsoleSession) error {
+	if f.putErr != nil {
+		return f.putErr
+	}
 	f.mu.Lock()
 	f.sessions[string(hash)] = sess
 	f.mu.Unlock()

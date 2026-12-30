@@ -3,6 +3,7 @@
 package opstore_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"sautihealth.com/sauti/internal/dispatch"
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/pii"
+	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 )
 
 // A caller who gave another number on screen 8 can be called back on it. The
@@ -193,5 +196,120 @@ func TestACaseIsFoundByItsReference(t *testing.T) {
 	}
 	if _, ok, err := r.console.ConsoleFindIncident(ctx, "0000000000"); err != nil || ok {
 		t.Fatalf("a reference that nobody has: %v %v", ok, err)
+	}
+}
+
+// The identity provider signs somebody out while their sign-in is on its way back.
+// Whichever of the two is stored first, no session is left (0059).
+func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx := bounded(t)
+	s := storeAs(t, c, "op_session")
+	owner := c.Owner(t, pg.StoreOperational)
+	var n byte
+	signIn := func(sid, subject string) ([]byte, error) {
+		n++
+		hash, exp := bytes.Repeat([]byte{n}, 32), time.Now().Add(12*time.Hour)
+		return hash, s.ConsoleUpsertSession(ctx, hash, opstore.ConsoleSession{StaffID: uuid.NewV7(), Role: "coordinator",
+			DisplayName: "Ada", Subject: subject, SID: sid, ExpiresAt: exp, IdleExpiresAt: exp})
+	}
+	signOut := func(jti, sid, subject string) (int, error) {
+		_, ended, err := s.ConsoleApplyBackchannelLogout(ctx, "https://idp.example.ug", jti, sid, subject, time.Now().Add(2*time.Minute))
+		return ended, err
+	}
+	refused := func(sid, subject string) bool {
+		t.Helper()
+		_, err := signIn(sid, subject)
+		if err != nil && !errors.Is(err, incident.ErrForbidden) {
+			t.Fatal(err)
+		}
+		return err != nil
+	}
+
+	// The sign-out is first. It names a session, so the person's next one is not refused.
+	if _, err := signOut("1", "s1", "ada"); err != nil {
+		t.Fatal(err)
+	}
+	if !refused("s1", "ada") || refused("s2", "ada") || refused("", "ada") {
+		t.Error("a sign-out of one session does not refuse exactly that one")
+	}
+	// The sign-in is first, but not stored yet. The sign-out waits, and finds it.
+	tx, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT op.upsert_console_session_v2($1, $2, 'coordinator', 'Ada', 'ada', 's3', '', NULL, '', '{}',
+		now() + interval '12 hours', now() + interval '12 hours')`, bytes.Repeat([]byte{99}, 32), uuid.NewV7().String()); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan int, 1)
+	go func() {
+		k, err := signOut("2", "s3", "ada")
+		if err != nil {
+			t.Error(err)
+		}
+		ended <- k
+	}()
+	waitForLockWaits(ctx, t, c, "op_session", 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k := <-ended; k != 1 {
+		t.Errorf("the sign-out ended %d sessions", k)
+	}
+	// A sign-out of the whole account names no session. The person can sign in again soon.
+	if k, err := signOut("3", "", "ada"); err != nil || k != 2 {
+		t.Errorf("a sign-out of the account ended %d sessions: %v", k, err)
+	}
+	if !refused("s4", "ada") || refused("s5", "grace") {
+		t.Error("a sign-out of an account does not refuse exactly that person")
+	}
+	if _, err := owner.Exec(ctx, "UPDATE op.console_logout_jtis SET received_at = received_at - interval '1 minute'"); err != nil {
+		t.Fatal(err)
+	}
+	if refused("s6", "ada") || !refused("s1", "ada") {
+		t.Error("after a minute, only the session that was named stays refused")
+	}
+}
+
+// The consoles put boards in order by their time. One that was read before a change
+// must not have a later time than the change, however long it took to read.
+func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
+	r := newDispatchRig(t)
+	ctx := bounded(t)
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "LOCK TABLE op.follow_ups IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	type read struct {
+		board opstore.ConsoleBoardSnapshot
+		err   error
+	}
+	slow := make(chan read, 1)
+	go func() {
+		b, err := r.console.ConsoleBoardSnapshot(ctx, false, 100)
+		slow <- read{b, err}
+	}()
+	waitForLockWaits(ctx, t, r.c, "op_console", 1)
+	change := appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "").Event
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := <-slow
+	if old.err != nil {
+		t.Fatal(old.err)
+	}
+	fresh, err := r.console.ConsoleBoardSnapshot(ctx, false, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(old.board.Escalations) != 0 || len(fresh.Escalations) != 1 {
+		t.Fatalf("the boards show %d and %d escalations", len(old.board.Escalations), len(fresh.Escalations))
+	}
+	if !old.board.ServerTime.Before(change.RecordedAt) || !fresh.ServerTime.After(change.RecordedAt) {
+		t.Errorf("the change is of %s, and the boards of %s and %s", change.RecordedAt, old.board.ServerTime, fresh.ServerTime)
 	}
 }

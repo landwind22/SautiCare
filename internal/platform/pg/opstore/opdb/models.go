@@ -132,9 +132,12 @@ type OpConsoleAuditEvent struct {
 }
 
 type OpConsoleLogoutJti struct {
-	Issuer    string
-	Jti       string
-	ExpiresAt pgtype.Timestamptz
+	Issuer     string
+	Jti        string
+	ExpiresAt  pgtype.Timestamptz
+	Sid        string
+	Subject    string
+	ReceivedAt pgtype.Timestamptz
 }
 
 type OpConsolePendingAuth struct {

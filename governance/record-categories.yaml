@@ -278,6 +278,9 @@ stores:
                     - issuer
                     - jti
                     - expires_at
+                    - sid
+                    - subject
+                    - received_at
             console_pending_auth:
                 category: PENDING-DPO
                 dpo_status: pending

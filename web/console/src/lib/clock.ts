@@ -43,6 +43,8 @@ export function noteServerTime(serverMs: number, askedAt?: Moment): void {
     known = { serverMs, at, asked: known?.asked ?? false };
     return;
   }
+  // It was made before a sleep or after it, and nobody knows which.
+  if (passed(askedAt).jumped) return;
   // On the steady clock alone, so that a wall clock put forward does not stay in the result.
   const expected = known ? known.serverMs + at.steady - known.at.steady : serverMs;
   const canBeLate = expected - serverMs <= elapsedSince(askedAt);
