@@ -57,8 +57,13 @@ class FreshnessTest(unittest.TestCase):
         self.assertTrue(any("internal/gone/file.go" in e for e in check(t.root)))
 
     def test_missing_path_of_the_console_fails(self):
-        t = self.tree().write("docs/reference/y.md", "`web/console/src/gone.test.ts` and `web/console/dist/`\n")
+        t = self.tree().write("docs/reference/y.md", "`web/console/src/gone.test.ts`\n")
         self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/src/gone.test.ts` does not exist"])
+
+    def test_what_a_build_writes_is_exempt(self):
+        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html` "
+                              "and `web/console/distant/x.ts`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist"])
 
     def test_paths_of_every_top_folder_are_checked(self):
         tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
