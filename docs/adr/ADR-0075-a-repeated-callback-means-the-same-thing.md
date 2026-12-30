@@ -25,7 +25,7 @@ By the session. A final screen ends the session, and the next time that the resp
 
 - **Each session has its own keys** for what it records: its field status, and each kind of problem. A repeated callback has the same key and writes nothing. A new session has another key, so a second report of an unsafe scene is a new report.
 - **The menu goes by what the responder had recorded at the session's first screen.** The database keeps the version of the case that this screen was made from. The menu leaves out each status after that version, whether this session or another one recorded it. In the same way the database says whether the alert was accepted after it, and whether the responder's own last status released them after it (migration `0057_a_repeated_callback`).
-- **What other people do is live.** If a coordinator closes the case during the session, a key for a field status writes nothing more. A callback that is repeated after the closure gets the menu without the case, and not the first answer again.
+- **What other people do is live.** If a coordinator closes the case during the session, a key for a field status writes nothing more. An acceptance that is repeated after the closure is told that the case no longer needs them, and a repeated status gets the menu without the case.
 
 So, while the case is open, a key means what the screen of its session said. It leads to the same step each time, is recorded once, and gets the same screen.
 

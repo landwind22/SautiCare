@@ -323,9 +323,14 @@ func tokens(text string) []string {
 }
 
 func (s *Service) accept(ctx context.Context, id uuid.UUID, a dispatch.ResponderAlert) (intake.Screen, error) {
-	out, err := s.c.Store.AcceptAlert(ctx, a.AlertID, id)
-	if err != nil {
-		return intake.Screen{}, err
+	// The callback that accepted may come again after the responder's own last
+	// status has released them. The store would then say that the alert is closed.
+	out := dispatch.AcceptOutcome{Result: dispatch.Accepted}
+	if !a.AcceptedInSession || !a.Assigned {
+		var err error
+		if out, err = s.c.Store.AcceptAlert(ctx, a.AlertID, id); err != nil {
+			return intake.Screen{}, err
+		}
 	}
 	name := map[dispatch.AcceptResult]string{dispatch.Accepted: "accepted", dispatch.AlreadyTaken: "already_taken",
 		dispatch.AlreadyAssigned: "already_assigned", dispatch.AlreadyDeclined: "declined", dispatch.Ineligible: "alerts_paused"}[out.Result]
