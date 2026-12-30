@@ -61,10 +61,17 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/src/gone.test.ts` does not exist"])
 
     def test_what_a_build_writes_is_exempt(self):
-        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html`, "
-                              "`web/console/distant/x.ts`, `web/console/dist/../src/x.ts` and `web/console/gone/../dist/x.js`\n")
-        self.assertEqual(check(t.root), [f"docs/reference/y.md: path `web/console/{gone}` does not exist"
-                                         for gone in ("distant/x.ts", "dist/../src/x.ts", "gone/../dist/x.js")])
+        t = self.tree().write("docs/reference/y.md", "`web/console/dist`, `web/console/dist/`, `web/console/dist/index.html` "
+                              "and `web/console/distant/x.ts`\n")
+        self.assertEqual(check(t.root), ["docs/reference/y.md: path `web/console/distant/x.ts` does not exist"])
+
+    def test_a_path_has_one_spelling(self):
+        # Each names something that exists, or that a build writes, by a detour.
+        detours = ["docs/adr/../adr/README.md", "docs/./adr/README.md", "docs//adr/README.md", "docs/adr/README.md/..",
+                   "docs/adr/..", "web/console/dist/../src/x.ts", "web/console/gone/../dist/x.js", "web/console/dist/x.js/..",
+                   "web/console/./dist/x.js", "web/console//dist/x.js"]
+        t = self.tree().write("docs/reference/y.md", "".join(f"`{d}`\n" for d in detours) + "`internal/...` `docs/adr/`\n")
+        self.assertEqual(check(t.root), [f"docs/reference/y.md: write the path `{d}` without `.`, `..` and `//`" for d in detours])
 
     def test_paths_of_every_top_folder_are_checked(self):
         tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout

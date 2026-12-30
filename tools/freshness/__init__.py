@@ -2,8 +2,9 @@
 
 `python3 -m tools.freshness --check` fails when living documentation drifts
 from the code:
-  * a backticked repository path in docs/ or README.md does not exist, or a
-    Markdown link there points to a file that does not;
+  * a backticked repository path in docs/ or README.md does not exist or has
+    a `.`, `..` or `//` in it, or a Markdown link there points to a file that
+    does not exist;
   * an ADR is not indexed in docs/adr/README.md or lacks a mandatory MADR
     section;
   * a runbook lacks a template section or its "Last reviewed:" line;
@@ -62,11 +63,14 @@ def check(root: Path) -> list[str]:
             if not (f.parent / link).exists():
                 errors.append(f"{rel}: link to `{link}` does not exist")
         for token in PATH_TOKEN.findall(text):
+            if {"", ".", ".."} & set(token.split("::")[0].rstrip(",;:)/").split("/")):
+                errors.append(f"{rel}: write the path `{token}` without `.`, `..` and `//`")
+                continue
             path = token.split("::")[0].rstrip(".,;:)")
             path = re.sub(r":\d+(-\d+)?$", "", path)
             if any(ch in path for ch in "*?<>{}") or path.endswith("/..."):
                 continue
-            if (path + "/").startswith(BUILD_OUTPUT) and ".." not in path.split("/"):
+            if (path + "/").startswith(BUILD_OUTPUT):
                 continue
             if not (root / path).exists():
                 errors.append(f"{rel}: path `{path}` does not exist")
