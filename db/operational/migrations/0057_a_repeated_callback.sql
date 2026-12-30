@@ -10,17 +10,17 @@
 --  * the answer to a repeated "Accept" was the field menu, without the place to
 --    go to.
 --
--- internal/respond now gives each session one key for its status, and reads
--- the statuses without that one. This function gives it the rest of the view
--- from before the session's own answer:
+-- A session now sees the case as it was at its first screen, whichever session
+-- changed it since:
 --
---  * assigned stays true for a session whose own status released the
---    responder;
---  * accepted_in_session is new: the alert was accepted after the session's
---    first screen, so "1" still means the acceptance. op.accept_alert answers
---    it again and writes nothing.
+--  * pinned_at is new: the time of that screen. internal/respond leaves out the
+--    statuses that came after it;
+--  * assigned stays true when the responder's own status released them after it;
+--  * accepted_in_session is new: the alert was accepted after it, so "1" still
+--    means the acceptance. op.accept_alert answers it again and writes nothing.
 --
--- The key is written by idemKey in internal/respond/ussd.go. No table and no
+-- And each session has one key for its status (idemKey in internal/respond/ussd.go),
+-- not one for each step. No table and no
 -- column is added. The return type changes, so the function is dropped and
 -- created, as 0041 did; its grant is restored below. Everything else is as in
 -- 0041.
@@ -30,18 +30,18 @@ DROP FUNCTION op.responder_menu_alert(bytea, uuid);
 CREATE FUNCTION op.responder_menu_alert(p_session bytea, p_responder uuid)
 RETURNS TABLE (alert_id uuid, incident_id uuid, role text, outcome text, reference text, severity text, category text,
                ward text, landmark text, language text, assigned boolean, actionable boolean,
-               accepted_in_session boolean)
+               accepted_in_session boolean, pinned_at timestamptz)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = op, pg_temp
 AS $$
 #variable_conflict use_column
 DECLARE
-    v_alert  uuid;
-    v_pinned boolean := false;
+    v_alert uuid;
+    v_since timestamptz;
 BEGIN
-    SELECT p.alert_id, true INTO v_alert, v_pinned FROM op.responder_menu_pins p
+    SELECT p.alert_id, p.pinned_at INTO v_alert, v_since FROM op.responder_menu_pins p
      WHERE p.session_key = p_session AND p.responder_id = p_responder;
-    IF NOT coalesce(v_pinned, false) THEN
+    IF v_since IS NULL THEN
         DELETE FROM op.responder_menu_pins p WHERE p.pinned_at < clock_timestamp() - interval '1 hour';
         SELECT s.alert_id INTO v_alert FROM op.assignments s JOIN op.incidents i ON i.id = s.incident_id
          WHERE s.responder_id = p_responder AND s.released_at IS NULL AND i.state NOT IN ('closed', 'merged')
@@ -69,7 +69,7 @@ BEGIN
         ON CONFLICT (session_key, responder_id) DO NOTHING;
         -- A concurrent first callback may have pinned first: its pin stands.
         v_alert := NULL;
-        SELECT p.alert_id INTO v_alert FROM op.responder_menu_pins p
+        SELECT p.alert_id, p.pinned_at INTO v_alert, v_since FROM op.responder_menu_pins p
          WHERE p.session_key = p_session AND p.responder_id = p_responder;
     END IF;
     RETURN QUERY
@@ -78,15 +78,15 @@ BEGIN
                 SELECT 1 FROM op.assignments s
                  WHERE s.alert_id = a.id
                    AND (s.released_at IS NULL
-                        OR EXISTS (SELECT 1 FROM op.event_keys k
-                                    WHERE k.incident_id = a.incident_id
-                                      AND k.idem_key = 'ussd:' || encode(p_session, 'hex') || ':status')))),
+                        OR EXISTS (SELECT 1 FROM op.incident_events e
+                                    WHERE e.incident_id = a.incident_id AND e.type = 'responder.at_facility'
+                                      AND e.payload->>'responder' = p_responder::text AND e.recorded_at > v_since)))),
            (a.outcome = 'no_response' AND i.state IN ('dispatching', 'assigned', 'on_scene')
             AND NOT EXISTS (SELECT 1 FROM op.assignments s
                              WHERE s.incident_id = a.incident_id AND s.role = a.role AND s.released_at IS NULL)),
            EXISTS (SELECT 1 FROM op.assignments s
-                     JOIN op.responder_menu_pins p ON p.session_key = p_session AND p.responder_id = p_responder
-                    WHERE s.alert_id = a.id AND s.released_at IS NULL AND s.accepted_at > p.pinned_at)
+                    WHERE s.alert_id = a.id AND s.released_at IS NULL AND s.accepted_at > v_since),
+           v_since
       FROM op.alerts a JOIN op.incidents i ON i.id = a.incident_id
      WHERE a.id = v_alert AND a.responder_id = p_responder;
 END

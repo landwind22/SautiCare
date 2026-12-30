@@ -61,7 +61,7 @@ func (s *Store) MenuAlert(ctx context.Context, sessionKey []byte, responderID uu
 	}
 	r := rows[0]
 	return dispatch.ResponderAlert{AlertID: uuid.UUID(r.ID.Bytes), IncidentID: uuid.UUID(r.IncidentID.Bytes), Role: responder.Role(r.Role),
-		Outcome: r.Outcome, Assigned: r.Assigned, Actionable: r.Actionable, AcceptedInSession: r.AcceptedInSession, Facts: dispatch.MessageFacts{Reference: incident.Reference(r.Reference),
+		Outcome: r.Outcome, Assigned: r.Assigned, Actionable: r.Actionable, AcceptedInSession: r.AcceptedInSession, PinnedAt: r.PinnedAt.Time, Facts: dispatch.MessageFacts{Reference: incident.Reference(r.Reference),
 			Severity: incident.Severity(r.Severity), Category: r.Category, Ward: r.Ward, Landmark: r.Landmark, Language: r.Language}}, true, nil
 }
 

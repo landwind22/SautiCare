@@ -207,13 +207,17 @@ func TestLapsedAlertWithTheRoleOpenIsOfferedOnTheMenu(t *testing.T) {
 	r.noDrift(t)
 }
 
-// A telephone network may send a callback more than once. On the real store,
-// from the acceptance to the health centre: each key press is recorded once,
-// each of its callbacks gets the same screen, and the responder is released
-// only by their own last status (0057).
-func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
+// menuRig is the responder menu on the real store, for a transporter who has been
+// alerted to the rig's incident.
+type menuRig struct {
+	*dispatchRig
+	menu        *respond.Service
+	transporter uuid.UUID
+}
+
+func newMenuRig(t *testing.T) menuRig {
+	t.Helper()
 	r := newDispatchRig(t)
-	ctx := context.Background()
 	b, err := config.Load(os.DirFS("../../../../config"))
 	if err != nil {
 		t.Fatal(err)
@@ -233,25 +237,44 @@ func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
 	}
 	tr := r.responder(t, responder.RoleTransporter)
 	r.issue(t, r.incident, tr, responder.RoleTransporter)
-	owner := r.c.Owner(t, pg.StoreOperational)
-	events := func() (out []string) {
-		t.Helper()
-		rows, err := owner.Query(ctx, `SELECT type FROM op.incident_events WHERE incident_id = $1
-			AND (type LIKE 'responder.%' OR type = 'incident.escalated') ORDER BY seq`, r.incident)
-		if err != nil {
+	return menuRig{r, menu, tr}
+}
+
+func (r menuRig) press(t *testing.T, session, text string) intake.Screen {
+	t.Helper()
+	sc, err := r.menu.Menu(t.Context(), r.transporter, intake.USSDRequest{Provider: "at", SessionID: session, Text: text})
+	if err != nil {
+		t.Fatalf("%s, %q: %v", session, text, err)
+	}
+	return sc
+}
+
+// events are the types of what responders did and what was escalated, in order.
+func (r menuRig) events(t *testing.T) (out []string) {
+	t.Helper()
+	rows, err := r.c.Owner(t, pg.StoreOperational).Query(t.Context(), `SELECT type FROM op.incident_events WHERE incident_id = $1
+		AND (type LIKE 'responder.%' OR type = 'incident.escalated') ORDER BY seq`, r.incident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		if err := rows.Scan(&typ); err != nil {
 			t.Fatal(err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var typ string
-			if err := rows.Scan(&typ); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, typ)
-		}
-		return out
+		out = append(out, typ)
 	}
-	want := events()
+	return out
+}
+
+// A telephone network may send a callback more than once. On the real store,
+// from the acceptance to the health centre: each key press is recorded once,
+// each of its callbacks gets the same screen, and the responder is released
+// only by their own last status (0057).
+func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
+	r := newMenuRig(t)
+	want := r.events(t)
 	for _, step := range []struct{ session, text, event string }{
 		{"accept", "1", "responder.accepted"},
 		{"arrived", "1*1", "responder.arrived"},
@@ -260,22 +283,40 @@ func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
 		{"departed", "1*1", "responder.departed"},
 		{"at the facility", "1*1", "responder.at_facility"},
 	} {
-		var first intake.Screen
-		for i := range 3 {
-			sc, err := menu.Menu(ctx, tr, intake.USSDRequest{Provider: "at", SessionID: step.session, Text: step.text})
-			if err != nil {
-				t.Fatalf("%s, callback %d: %v", step.session, i+1, err)
-			}
-			if i == 0 {
-				first = sc
-			}
-			if !sc.End || sc != first {
-				t.Errorf("%s, callback %d answered %q, the first one %q", step.session, i+1, sc.Text, first.Text)
+		first := r.press(t, step.session, step.text)
+		for i := range 2 {
+			if sc := r.press(t, step.session, step.text); !sc.End || sc != first {
+				t.Errorf("%s, callback %d answered %q, the first one %q", step.session, i+2, sc.Text, first.Text)
 			}
 		}
 		want = append(want, step.event)
-		if got := events(); !slices.Equal(got, want) {
+		if got := r.events(t); !slices.Equal(got, want) {
 			t.Fatalf("after %s: events %v, want %v", step.session, got, want)
+		}
+	}
+	r.noDrift(t)
+}
+
+// Two sessions of one responder show the same next step, and both send it. That
+// is one step, also when the network repeats each of them (0057).
+func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
+	r := newMenuRig(t)
+	r.press(t, "accept", "1")
+	want := r.events(t)
+	for _, event := range []string{"responder.arrived", "responder.departed", "responder.at_facility"} {
+		one, two := event+" one", event+" two"
+		if a, b := r.press(t, one, "1"), r.press(t, two, "1"); a != b || a.End {
+			t.Fatalf("%s: the screens are %q and %q", event, a.Text, b.Text)
+		}
+		first := r.press(t, one, "1*1")
+		for _, session := range []string{two, two, one} {
+			if sc := r.press(t, session, "1*1"); !sc.End || sc != first {
+				t.Errorf("%s answered %q, the first one %q", session, sc.Text, first.Text)
+			}
+		}
+		want = append(want, event)
+		if got := r.events(t); !slices.Equal(got, want) {
+			t.Fatalf("events %v, want %v", got, want)
 		}
 	}
 	r.noDrift(t)
