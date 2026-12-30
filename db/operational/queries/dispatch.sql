@@ -204,15 +204,15 @@ WHERE incident_id = sqlc.arg(incident_id)::uuid AND kind = sqlc.arg(kind)::text;
 
 -- The alert a responder's menu session is about (pinned at its first screen);
 -- actionable: lapsed, and its role still open (0041); accepted_in_session:
--- accepted after the session's first screen (0057).
+-- accepted after the session's first screen, which came at pinned_at (0057).
 -- name: MenuAlert :many
 SELECT m.alert_id::uuid AS id, m.incident_id::uuid AS incident_id, m.role::text AS role, m.outcome::text AS outcome,
        m.reference::text AS reference, coalesce(m.severity, '')::text AS severity, coalesce(m.category, '')::text AS category,
        coalesce(m.ward, '')::text AS ward, coalesce(m.landmark, '')::text AS landmark, coalesce(m.language, '')::text AS language,
        m.assigned::boolean AS assigned, m.actionable::boolean AS actionable,
-       m.accepted_in_session::boolean AS accepted_in_session
+       m.accepted_in_session::boolean AS accepted_in_session, m.pinned_at::timestamptz AS pinned_at
 FROM op.responder_menu_alert(sqlc.arg(session_key)::bytea, sqlc.arg(responder_id)::uuid)
-     AS m(alert_id, incident_id, role, outcome, reference, severity, category, ward, landmark, language, assigned, actionable, accepted_in_session);
+     AS m(alert_id, incident_id, role, outcome, reference, severity, category, ward, landmark, language, assigned, actionable, accepted_in_session, pinned_at);
 
 -- Whether the responder has an alert that the menu can still answer (ADR-0067).
 -- name: AlertWaits :one

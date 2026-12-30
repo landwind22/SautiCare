@@ -38,8 +38,9 @@ type fakeStore struct {
 	// declineCalls counts DeclineAlert calls, written or not.
 	declineCalls int
 	recorded     []field.Status
-	statusKeys   []string          // of recorded, "" for one that the test set
-	exceptions   map[string]string // kind by idempotency key
+	recordedAt   []time.Time          // of recorded, none for one that the test set
+	pinned       map[string]time.Time // the first screen of each session
+	exceptions   map[string]string    // kind by idempotency key
 	tool2        []string
 	needed, over bool
 	ambulance    map[string]bool // by idempotency key
@@ -59,21 +60,21 @@ func (f *fakeStore) SetAmbulanceNeeded(_ context.Context, _ uuid.UUID, needed bo
 	return true, nil
 }
 
-func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, except string) ([]field.Status, error) {
+func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, asOf time.Time) ([]field.Status, error) {
 	var out []field.Status
 	for i, st := range f.recorded {
-		if i >= len(f.statusKeys) || f.statusKeys[i] != except {
+		if i >= len(f.recordedAt) || !f.recordedAt[i].After(asOf) {
 			out = append(out, st)
 		}
 	}
 	return out, nil
 }
 
-// RecordFieldStatus is op.record_field_status: a status that is stored, or a
-// key that was used, writes nothing.
-func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, idem string) (string, error) {
-	if !slices.Contains(f.recorded, status) && !slices.Contains(f.statusKeys, idem) {
-		f.statusKeys = append(slices.Grow(f.statusKeys, len(f.recorded)+1)[:len(f.recorded)], idem)
+// RecordFieldStatus is op.record_field_status: a status that is stored writes
+// nothing.
+func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, _ string) (string, error) {
+	if !slices.Contains(f.recorded, status) {
+		f.recordedAt = append(slices.Grow(f.recordedAt, len(f.recorded)+1)[:len(f.recorded)], time.Now())
 		f.recorded = append(f.recorded, status)
 	}
 	return "on_scene", nil
@@ -98,7 +99,17 @@ func (f *fakeStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, 
 }
 func (f *fakeStore) MenuAlert(_ context.Context, session []byte, _ uuid.UUID) (dispatch.ResponderAlert, bool, error) {
 	f.sessions = append(f.sessions, session)
-	return f.alert, f.hasAlert, f.alertErr
+	if f.pinned == nil {
+		f.pinned = map[string]time.Time{}
+	}
+	at, ok := f.pinned[string(session)]
+	if !ok {
+		at = time.Now()
+		f.pinned[string(session)] = at
+	}
+	alert := f.alert
+	alert.PinnedAt = at
+	return alert, f.hasAlert, f.alertErr
 }
 func (f *fakeStore) Duty(context.Context, uuid.UUID) (responder.Duty, error) {
 	return f.duty, f.dutyErr
@@ -545,6 +556,27 @@ func TestARepeatedStatusCallbackRecordsOneStatus(t *testing.T) {
 		if dialIn(t, s, "later", "1*1"); !slices.Equal(f.recorded, []field.Status{field.Arrived, field.Departed}) {
 			t.Errorf("a later session recorded %v", f.recorded)
 		}
+	}
+}
+
+// The telephone lost the first session, and the screen of each says "Arrived". One
+// key press in each, repeated by the network, is one arrival and no departure.
+func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+	s := service(t, f, false)
+	if one, two := dialIn(t, s, "one", "1"), dialIn(t, s, "two", "1"); one != two {
+		t.Fatalf("the screens are %q and %q", one.Text, two.Text)
+	}
+	first := dialIn(t, s, "one", "1*1")
+	for _, session := range []string{"two", "two", "one"} {
+		if again := dialIn(t, s, session, "1*1"); again != first {
+			t.Errorf("session %s answered %q, then %q", session, first.Text, again.Text)
+		}
+	}
+	if !slices.Equal(f.recorded, []field.Status{field.Arrived}) {
+		t.Errorf("recorded %v", f.recorded)
 	}
 }
 
