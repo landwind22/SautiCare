@@ -475,7 +475,7 @@ export function IncidentDrawer({
                             busy={forwardMut.isPending}
                             subject={fw.facilityId}
                             confirmTitle={`Did ${centreName(fw)} say by phone that it takes ${inc.reference}?`}
-                            consequence="Sauti calls no other health centre for this case, and tells the caller that this one has the request. The search for a responder goes on. This cannot be undone."
+                            consequence="Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone."
                             confirmLabel="Record that it takes the case"
                             onConfirm={() => forwardMut.mutate(fw)}
                           >

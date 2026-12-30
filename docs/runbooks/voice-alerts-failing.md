@@ -34,7 +34,7 @@ One leader (advisory lock 7347005) places the calls and alone holds the `sauti-a
 
 ## Impact
 - Without alert calls, responders still get the SMS at 0 s and can use the USSD menu; the cascade moves on at 90 s.
-- Without forwarding calls, health centres still get the SMS. Coordinators call the centre themselves. The open case on the console names each centre that has the request, with its number. When a centre says that it takes the case, press **Took the case by phone** beside its name. Sauti then calls no other centre, also when it had gone on to the next one, and tells the caller. If nobody does that, the search for a centre goes on, and the case may still escalate `no_facility_acknowledged`.
+- Without forwarding calls, health centres still get the SMS. Coordinators call the centre themselves. The open case on the console names each centre that has the request, with its number. When a centre says that it takes the case, press **Took the case by phone** beside its name. Sauti then calls no other centre, also when it had gone on to the next one. A call that it is already making still arrives. It also tries to tell the caller by SMS. The console does not show whether that SMS arrived. The query for the callers whose SMS did not go out is in [SMS gateway down](sms-gateway-down.md). A caller who left no number gets none. If nobody records the acceptance, the search for a centre goes on, and the case may still escalate `no_facility_acknowledged`.
 - **Without coordinator calls, escalations are only on the coordinator's list:** someone must watch it continuously until calls are restored.
 
 ## Diagnosis

@@ -307,6 +307,20 @@ describe("useBoardStream", () => {
       expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
     });
 
+    it("is right again at the next board when two answers crossed a clock that was set back", async () => {
+      await send(0, 1);
+      await answers[0]?.ok(1);
+      await refresh();
+      ahead = -60 * 60_000;
+      await refresh();
+      await answers[2]?.ok(3);
+      await answers[1]?.ok(2);
+      await pass(15_000);
+      await send(0, 4);
+      await answers[3]?.ok(4);
+      expect([active(), age()]).toEqual([4, 0]);
+    });
+
     it("a refresh fails although a board from before it comes meanwhile", async () => {
       await send(0);
       await answers[0]?.ok();

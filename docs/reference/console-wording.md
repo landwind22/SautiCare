@@ -46,7 +46,7 @@ Asked by the coordinator and the Medical Director's role, from an open incident,
 
 > Did {health centre} say by phone that it takes {reference}?
 
-> Sauti calls no other health centre for this case, and tells the caller that this one has the request. The search for a responder goes on. This cannot be undone.
+> Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone.
 
 The button reads:
 

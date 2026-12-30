@@ -168,6 +168,13 @@ func TestALateAnswerStopsTheCallsToTheNextCentre(t *testing.T) {
 			if ok, err := late(r); err != nil || !ok {
 				t.Fatalf("the late answer: %v, %v", ok, err)
 			}
+			var said, named string
+			if err := r.c.Superuser(t, pg.StoreOperational).QueryRow(ctx, `SELECT
+				(SELECT string_agg(facility_id, ',') FROM op.forwards WHERE incident_id = $1 AND acknowledged_at IS NOT NULL),
+				(SELECT string_agg(payload->>'facility', ',') FROM op.incident_events WHERE incident_id = $1 AND type = 'incident.forward_acknowledged')`,
+				r.incident.String()).Scan(&said, &named); err != nil || said != "hc_1" || named != "hc_1" {
+				t.Errorf("recorded for %q, and the log names %q: %v", said, named, err)
+			}
 			due(0) // or it would keep a place in every round
 			if _, fresh, err := r.ivr.BeginForwardAttempt(ctx, r.incident, "hc_2", dispatch.ChannelVoice); err != nil || fresh {
 				t.Errorf("the next centre is called: %v, %v", fresh, err)

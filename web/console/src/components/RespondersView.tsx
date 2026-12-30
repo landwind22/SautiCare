@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ResponderSummary } from "../gen/sauti/v1/console_pb";
@@ -55,7 +55,10 @@ function AlertHistory({ responderId }: { responderId: string }) {
   );
 }
 
-/** Each button waits for its own answer, so one that does not come holds up no other. */
+/**
+ * Each button waits for its own answer, so one that does not come holds up no other. It asks
+ * by the responder, because a filter can take the button away and bring a new one.
+ */
 function ShiftButton({
   responder,
   settled,
@@ -70,7 +73,10 @@ function ShiftButton({
 }) {
   const { id, onShiftNow } = responder;
   const name = `${labelFor(responder.role)} ${shortId(id)}`;
-  const { mutate, isPending } = useMutation({
+  const mutationKey = ["shift", id];
+  const isPending = useIsMutating({ mutationKey }) > 0;
+  const { mutate } = useMutation({
+    mutationKey,
     mutationFn: async (available: boolean) => {
       await consoleClient.setResponderAvailability({ responderId: id, available });
     },

@@ -595,6 +595,19 @@ describe("Console component safety & workflow guarantees", () => {
       expect(button(row(b), "Set on-shift")?.ariaDisabled).not.toBe("true");
     });
 
+    it("a shift change on its way still holds its button after a filter hid the row", async () => {
+      mocks.setResponderAvailability.mockReturnValue(new Promise(() => {}));
+      await press(button(row(b), "Set off-shift"));
+      await press(button(container, "Transporter"));
+      expect(container.textContent).not.toContain(b.slice(-8));
+      await press(button(container, "All"));
+      await pass(1_000);
+      expect(button(row(b), "Set off-shift")?.ariaDisabled).toBe("true");
+      await press(button(row(b), "Set off-shift"));
+      expect(mocks.setResponderAvailability).toHaveBeenCalledTimes(1);
+      expect(button(row(a), "Set off-shift")?.ariaDisabled).not.toBe("true");
+    });
+
     it("a shift change that gets no answer holds up no other", async () => {
       mocks.setResponderAvailability.mockReturnValue(new Promise(() => {}));
       await press(button(row(a), "Set off-shift"));
