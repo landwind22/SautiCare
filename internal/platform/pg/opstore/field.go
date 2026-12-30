@@ -8,15 +8,16 @@ import (
 	"sautihealth.com/sauti/internal/field"
 )
 
-// FieldStatuses returns the field statuses this responder has already
-// recorded on the incident (op_intake, op_ivr).
-func (s *Store) FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID) ([]field.Status, error) {
+// FieldStatuses returns the field statuses that this responder had recorded on
+// the incident by its version upTo (op_intake, op_ivr).
+func (s *Store) FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, upTo int64) ([]field.Status, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.type FROM op.incident_events e
 		 WHERE e.incident_id = $1
 		   AND e.payload->>'responder' = $2
 		   AND e.type IN ('responder.arrived', 'responder.departed', 'responder.at_facility')
-		 ORDER BY e.seq`, incidentID, responderID.String())
+		   AND e.seq <= $3
+		 ORDER BY e.seq`, incidentID, responderID.String(), upTo)
 	if err != nil {
 		return nil, mapErr(err)
 	}

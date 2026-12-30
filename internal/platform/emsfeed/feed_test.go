@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -138,6 +139,54 @@ func TestOneIncidentThatCannotBeReadDoesNotStopTheOthers(t *testing.T) {
 	m.version = 1
 	if err := p.Sync(t.Context()); err != nil || read(t, j).Withheld != 0 {
 		t.Errorf("after it can be read: withheld = %d (%v)", read(t, j).Withheld, err)
+	}
+}
+
+// An incident that has not changed for 48 hours is over. It must not count as
+// withheld for as long as the process runs, or 912 telephones about nothing and
+// no longer notices a new one. If it changes after all, it is shared again.
+func TestAnIncidentOutsideTheWindowIsNotWithheld(t *testing.T) {
+	p, m, j := rig(t)
+	bad := m.add(t, time.Now().Add(-2*time.Hour))
+	k := len(bad) - 3
+	right := bad[k].Seq
+	bad[k].Seq = 99
+	withheld := func(when string, want int) {
+		t.Helper()
+		if err := p.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := read(t, j).Withheld; n != want {
+			t.Errorf("%s: withheld = %d, want %d", when, n, want)
+		}
+	}
+	withheld("it cannot be sent in full", 1)
+	withheld("nothing has changed", 1)
+	listed := m.order
+	m.order = nil // as EMSChanges after 48 hours
+	withheld("48 hours later", 0)
+	m.order, m.version = listed, 1
+	withheld("it changed and still cannot be sent", 1)
+	m.order = nil
+	withheld("another 48 hours later", 0)
+	bad[k].Seq = right
+	m.order = listed // the same version again
+	withheld("it can be sent", 0)
+	// 912 has now what it would have had if nothing had been wrong.
+	q, whole, unbroken := rig(t)
+	whole.order, whole.events = m.order, m.events
+	if err := q.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sent := func(j *emslink.Journal) (ids []string) {
+		for _, x := range read(t, j).Messages {
+			ids = append(ids, x.ID.String())
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got, want := sent(j), sent(unbroken); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("912 has the messages %v, want %v", got, want)
 	}
 }
 

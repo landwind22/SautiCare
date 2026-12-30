@@ -149,6 +149,12 @@ type ResponderAlert struct {
 	// looks for help and its role is open, so an acceptance still counts
 	// (op.accept_alert since 0015; the menu offers it since 0041, F-26).
 	Actionable bool
+	// AcceptedInSession: the acceptance came after this menu session's first
+	// screen, so "1" in this session is still the answer to the alert (0057).
+	AcceptedInSession bool
+	// SeenVersion is the version of the incident at this menu session's first
+	// screen: the seq of the newest event that the screen was made from.
+	SeenVersion int64
 }
 
 // AnsweredAlert is the alert that an answered voice call is about.

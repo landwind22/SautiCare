@@ -1,6 +1,7 @@
 package dsr
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,6 +35,33 @@ func TestDSRClockAndTransitions(t *testing.T) {
 	}
 	if err := ValidateCreate(TypeAccess, "bad ref with spaces!"); err == nil {
 		t.Fatal("unsafe subject_ref accepted")
+	}
+}
+
+// A telephone number is personal data that names the person. The refusal does not
+// repeat it, because errors are logged.
+func TestAReferenceIsNotATelephoneNumber(t *testing.T) {
+	for _, ref := range []string{"0772123456", "772123456", "+256772123456", "256-772-123-456", "0772.123.456", "0772 123 456", "S_0772_123_456",
+		"0772123456ab4c3d8e9f0123456789a", "0772-123456", "0772:123:456", "0772:.-_123/456"} {
+		if err := ValidateCreate(TypeAccess, ref); err == nil || !strings.Contains(err.Error(), "telephone number") || strings.Contains(err.Error(), "772") {
+			t.Errorf("%q: %v, want a refusal that names the rule and not the number", ref, err)
+		}
+	}
+	for _, ref := range []string{"SUBJ-2026-001", "study-abc123", "S-12345678",
+		"0772123456ab4c3d8e9f0123456789ab", "0772123456ab4c3d8e9f0123456789ab0772123456ab4c3d8e9f0123456789ab", // hashes
+		"07721234-5678-4abc-9def-0123456789AB"} {
+		if err := ValidateCreate(TypeAccess, ref); err != nil {
+			t.Errorf("%q: %v", ref, err)
+		}
+	}
+}
+
+// A refused reference may be a name, and the refusal is logged and shown.
+func TestARefusedReferenceIsNotRepeated(t *testing.T) {
+	for _, ref := range []string{"Nakato Sarah", "", "-x", strings.Repeat("a", 65)} {
+		if err := ValidateCreate(TypeAccess, ref); err == nil || (ref != "" && strings.Contains(err.Error(), ref)) {
+			t.Errorf("%q: %v, want a refusal without the value", ref, err)
+		}
 	}
 }
 

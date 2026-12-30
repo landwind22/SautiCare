@@ -6,11 +6,15 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
+
+	"github.com/jackc/pgx/v5"
 
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
@@ -134,6 +138,20 @@ func TestACaseThat912PhonesIn(t *testing.T) {
 	}
 }
 
+// untoldRedByHand is the query that a person runs while the sweeper fails.
+func untoldRedByHand(t *testing.T) string {
+	t.Helper()
+	doc, err := os.ReadFile("../../../docs/runbooks/intake-gateway-errors.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)```sql\n(.*?)```").FindSubmatch(doc)
+	if m == nil {
+		t.Fatal("the runbook has no query")
+	}
+	return string(m[1])
+}
+
 // Red reports that owe the coordinator line its ring, on a real database (ADR-0073).
 // Whatever kept the ring from being recorded, the abandonment sweeper makes it good:
 // also for a report that has joined a case, which no other list holds.
@@ -161,11 +179,28 @@ func TestTheSweeperRingsAboutRedReportsThatNobodyWasToldOf(t *testing.T) {
 		}
 		return got.IncidentID
 	}
+	byHand := untoldRedByHand(t)
+	reader := pgtest.Connect(t, r.c.DSN(pg.StoreOperational, "op_readonly"))
 	untold := func() []uuid.UUID {
 		t.Helper()
 		ids, err := r.intake.ListUntoldRed(r.ctx, 2*time.Minute)
 		if err != nil {
 			t.Fatal(err)
+		}
+		var want []string
+		for _, id := range ids {
+			p, err := r.intake.Projection(r.ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, string(p.Reference))
+		}
+		rows, _ := reader.Query(r.ctx, byHand)
+		if got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			v, err := row.Values()
+			return v[0].(string), err
+		}); err != nil || !slices.Equal(got, want) {
+			t.Errorf("the runbook's query lists %v, %v, want %v", got, err, want)
 		}
 		return ids
 	}

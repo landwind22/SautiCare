@@ -668,6 +668,80 @@ func TestEventLandsInDefaultPartitionAndIsReported(t *testing.T) {
 	}
 }
 
+// An event of next month is in the DEFAULT partition, so next month can have no
+// partition of its own. The months after it get theirs all the same, and the
+// failure is reported. The gauges of the relay show both.
+func TestOneBlockedMonthDoesNotStopTheNextOnes(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx, owner := pgtest.Context(t), c.Owner(t, pg.StoreOperational)
+	relay := storeAs(t, c, "op_relay")
+	ahead := func(rows int64, months int) {
+		t.Helper()
+		if n, err := relay.DefaultPartitionRows(ctx); err != nil || n != rows {
+			t.Errorf("%d rows in the DEFAULT partition, %v; want %d", n, err, rows)
+		}
+		if n, err := relay.EventPartitionsAhead(ctx); err != nil || n != months {
+			t.Errorf("%d months ahead, %v; want %d", n, err, months)
+		}
+	}
+	ahead(0, 3)
+	o, err := storeAs(t, c, "op_intake").OpenIncident(ctx, openParams(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `DO $$ BEGIN FOR i IN 1..3 LOOP
+		EXECUTE 'DROP TABLE op.incident_events_y' || to_char(date_trunc('month', now() AT TIME ZONE 'UTC') + make_interval(months => i), 'YYYY"m"MM');
+		END LOOP; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	var next string
+	if err := owner.QueryRow(ctx, `INSERT INTO op.incident_events (incident_id, seq, type, recorded_at, actor_kind, payload, idem_key)
+		VALUES ($1, 99, 'incident.flagged', (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month 14 days') AT TIME ZONE 'UTC', 'system', '{"flag":"x"}', 'stray')
+		RETURNING 'incident_events_y' || to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY"m"MM')`, o.IncidentID).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	for _, created := range []int{2, 0} { // the next run reports it again
+		n, err := relay.EnsureEventPartitions(ctx, 3)
+		if n != created || err == nil || !strings.Contains(err.Error(), next) {
+			t.Fatalf("made %d partitions, %v; want %d and a failure for %s", n, err, created, next)
+		}
+	}
+	if got := monthlyPartitions(t, owner); got != 3 {
+		t.Errorf("%d monthly partitions, want this month's and two later ones", got)
+	}
+	ahead(1, 0) // a gap: the months after it do not count
+}
+
+// Only a staff event names a member of staff. The ledger copies the name, so an
+// event of the system or of a caller with one would say that this person did it.
+func TestOnlyAStaffEventNamesAMemberOfStaff(t *testing.T) {
+	c := pgtest.Cluster(t)
+	ctx, staff := pgtest.Context(t), uuid.NewV7()
+	intake := storeAs(t, c, "op_intake")
+	o, err := intake.OpenIncident(ctx, openParams(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := func(s *opstore.Store, actor string, by *uuid.UUID) error {
+		_, err := s.Append(ctx, incident.AppendParams{IncidentID: o.IncidentID, Type: incident.EvFlagged,
+			Payload: json.RawMessage(`{"flag":"x"}`), ActorKind: actor, StaffID: by, IdemKey: "flag:" + actor})
+		return err
+	}
+	for _, actor := range []string{incident.ActorSystem, incident.ActorCaller, incident.ActorResponder} {
+		for role, s := range map[string]*opstore.Store{"op_intake": intake, "op_ivr": storeAs(t, c, "op_ivr"), "a superuser": storeAsSuperuser(t, c)} {
+			if err := flag(s, actor, &staff); !errors.Is(err, incident.ErrIllegalTransition) {
+				t.Errorf("%s: an event of the actor %s with a member of staff: %v, want a refusal", role, actor, err)
+			}
+		}
+		if err := flag(intake, actor, nil); err != nil {
+			t.Errorf("an event of the actor %s without one: %v", actor, err)
+		}
+	}
+	if err := flag(storeAsSuperuser(t, c), incident.ActorStaff, &staff); err != nil {
+		t.Errorf("a staff event: %v", err)
+	}
+}
+
 var allowedOutboxKeys = []string{"entry_id", "event_id", "event_type", "incident_id", "logic_version", "occurred_at", "payload_sha256", "staff_id"}
 
 // The audit outbox row carries the allowlisted keys only, and never payload

@@ -276,8 +276,24 @@ func TestIVRCallIncident(t *testing.T) {
 // Two calls about one incident overlap: a new leader found the older one. Its
 // acknowledgement, the first or once more, ends the rings about what it
 // announced. The newer escalation keeps its rings, so the backup line is rung
-// when it should be, and the line is not rung again at once.
+// when it should be, and the line is not rung again at once. The same holds when
+// a coordinator acknowledges the older one on the console.
 func TestALateAcknowledgementLeavesTheNewerRingsAlone(t *testing.T) {
+	staff := uuid.NewV7()
+	for how, acknowledge := range map[string]func(*dispatchRig, int64) error{
+		"by telephone": func(r *dispatchRig, seq int64) error {
+			return r.ivr.AcknowledgeCoordinatorCall(context.Background(), r.incident, seq)
+		},
+		"on the console": func(r *dispatchRig, seq int64) error {
+			return r.console.ConsoleAcknowledgeEscalation(context.Background(), r.incident, seq, staff)
+		},
+	} {
+		t.Run(how, func(t *testing.T) { lateAcknowledgement(t, acknowledge) })
+	}
+}
+
+func lateAcknowledgement(t *testing.T, acknowledge func(*dispatchRig, int64) error) {
+	t.Helper()
 	r := newDispatchRig(t)
 	ctx := context.Background()
 	claim := func() opstoreCall {
@@ -311,7 +327,7 @@ func TestALateAcknowledgementLeavesTheNewerRingsAlone(t *testing.T) {
 		t.Fatalf("claimed %+v, then %+v", older, newer)
 	}
 	for range 2 {
-		if err := r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, older.seq); err != nil {
+		if err := acknowledge(r, older.seq); err != nil {
 			t.Fatal(err)
 		}
 		if got := claim(); got != (opstoreCall{}) {
@@ -325,7 +341,7 @@ func TestALateAcknowledgementLeavesTheNewerRingsAlone(t *testing.T) {
 	if got := claim(); got != (opstoreCall{newer.seq, 3}) {
 		t.Fatalf("the newer escalation rings as %+v, want its third call", got)
 	}
-	if err := r.ivr.AcknowledgeCoordinatorCall(ctx, r.incident, newer.seq); err != nil {
+	if err := acknowledge(r, newer.seq); err != nil {
 		t.Fatal(err)
 	}
 	appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"no_eligible_responder","role":"vht"}`, "")

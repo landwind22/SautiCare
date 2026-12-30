@@ -1,6 +1,6 @@
 # Open decisions: coordinators and their console
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-28 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Design:** [ADR-0061](../adr/ADR-0061-console-design-system-and-wcag-2-2-aa-baseline.md) · **Checks:** [Traceability matrix](../traceability.md)
 
 These decisions need a person, not code. The numbers continue the lists of the [evaluation audit](../explanation/evaluation-audit-2026-11.md#recommendations-to-the-owners): P for the Principal Investigator (PI), D for the Data Protection Officer (DPO), and O for the owner or operator. The audit and [issue 9](https://github.com/landwind22/SautiCare/issues/9) hold the earlier ones.
 
@@ -12,6 +12,7 @@ These decisions need a person, not code. The numbers continue the lists of the [
 | [P-12](#p-12-dispatch-by-hand-when-the-operational-store-is-down) | How do coordinators dispatch when the operational store is down? | PI and Medical Director, with the operator and the DPO | Open | the first live dispatch |
 | [P-13](#p-13-callers-who-are-put-through-to-a-coordinator) | May red callers and silent callers be put through to a coordinator? | PI, with the Medical Director | Open | `red_to_coordinator` or `silent_to_coordinator` is switched on |
 | [D-7](#d-7-records-of-a-case-that-912-phones-in) | May Sauti keep the records of a case that 912 phones in? | DPO | Open | `ems_phoned_cases` is switched on |
+| [D-8](#d-8-what-a-reference-to-a-person-looks-like) | What does a reference to a person who makes a data-subject request look like? | DPO | Open | live data on the console |
 | [O-5](#o-5-map-tiles) | Where do the map tiles come from? | operator, with the DPO | Open | the map is relied on for places finer than 500 m |
 
 ## How to record an answer
@@ -148,6 +149,16 @@ No table and no column is new. 912's own case number is not kept.
 **Recommendation.** Agree to the records above, and leave 912's number out until the agreement with 912 says what it is needed for. Both sides use Sauti's reference.
 
 **What would settle it.** The DPO's written answer, and an updated data protection impact assessment.
+
+## D-8: What a reference to a person looks like
+
+**What happens today.** Whoever opens a data-subject request types a reference to the person. Sauti takes any code of up to 64 letters, digits, dots, dashes, underscores and colons. It refuses 9 or more digits in a row, because that reads as a telephone number, unless the code is a UUID or a hash. It does not notice a shorter local number, or a name such as `Nakato.Sarah`. The page asks for "no phone/name".
+
+**What to decide.** The form of the reference, who gives it out, and where the list that links it to the person is kept.
+
+**Recommendation.** One fixed form that cannot hold a name, such as a year and a serial number. Sauti can then refuse everything else.
+
+**What would settle it.** The DPO's written answer.
 
 ## O-5: Map tiles
 

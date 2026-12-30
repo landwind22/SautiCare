@@ -234,7 +234,7 @@ def expected_checks() -> list[str]:
 
 def check_pr(repo: str, pr: int) -> dict:
     v = gh_json("pr", "view", str(pr), "--repo", repo, "--json",
-                "number,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,title,author,files")
+                "number,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,title,author,changedFiles")
     what = f"PR #{pr}"
     if get(v, "number", int, what) != pr:
         raise Refused(f"{what}: GitHub answered for another PR")
@@ -252,11 +252,22 @@ def check_pr(repo: str, pr: int) -> dict:
     head = get(v, "headRefOid", str, what)
     if not SHA.match(head):
         raise Refused(f"{what}: the head commit is unreadable ({head!r})")
-    files = v.get("files") if isinstance(v.get("files"), list) else []
-    paths = [f.get("path", "") for f in files if isinstance(f, dict)]
     return {"head": head, "head_ref": get(v, "headRefName", str, what), "title": get(v, "title", str, what),
             "author": get(get(v, "author", dict, what), "login", str, what),
-            "merge_state": v.get("mergeStateStatus"), "files": paths}  # merge_state judged only under O-2
+            "changed": get(v, "changedFiles", int, what),
+            "merge_state": v.get("mergeStateStatus")}  # judged only under O-2
+
+
+def changed_paths(repo: str, pr: int, changed: int) -> list[str]:
+    """Every path the PR touches, and the old path of each renamed file. Read
+    through REST: `gh pr view --json files` stops at 100 files without a word
+    (PR #31 changed 160), so a high-stakes path beyond them went unnamed."""
+    files = items(f"repos/{repo}/pulls/{pr}/files?per_page=100")
+    if len(files) != changed:
+        raise Refused(f"PR #{pr}: GitHub lists {len(files)} of {changed} changed files, so the gate cannot tell "
+                      "whether a high-stakes path is among them")
+    return [p for f in files for p in (get(f, "filename", str, f"PR #{pr}: a changed file"),
+                                       f.get("previous_filename")) if p]
 
 
 def check_ruleset(repo: str, expected: list[str]) -> dict[str, Any]:
@@ -718,7 +729,7 @@ def verify(repo: str, pr: int, expected: list[str], deferrals: dict[int, int], d
     if again and head != again:
         raise Refused("the head moved during the run; re-run")
     say(f"PR #{pr} is open and mergeable at {head[:7]}")
-    if hits := high_stakes_hits(info.get("files") or []):
+    if hits := high_stakes_hits(changed_paths(repo, pr, info["changed"])):
         say("WARNING: high-stakes paths changed and owner decision O-1 does not require a human "
             f"review: {', '.join(hits[:12])}" + ("…" if len(hits) > 12 else ""))
     required = check_ruleset(repo, expected)

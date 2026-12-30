@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,10 @@ type fakeStore struct {
 	// declineCalls counts DeclineAlert calls, written or not.
 	declineCalls int
 	recorded     []field.Status
-	exceptions   []string
+	recordedAt   []int64 // version, of recorded; none for one that the test set
+	version      int64
+	seen         map[string]int64  // the version at the first screen of each session
+	exceptions   map[string]string // kind by idempotency key
 	tool2        []string
 	needed, over bool
 	ambulance    map[string]bool // by idempotency key
@@ -57,15 +61,31 @@ func (f *fakeStore) SetAmbulanceNeeded(_ context.Context, _ uuid.UUID, needed bo
 	return true, nil
 }
 
-func (f *fakeStore) FieldStatuses(context.Context, uuid.UUID, uuid.UUID) ([]field.Status, error) {
-	return append([]field.Status{}, f.recorded...), nil
+func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, upTo int64) ([]field.Status, error) {
+	var out []field.Status
+	for i, st := range f.recorded {
+		if i >= len(f.recordedAt) || f.recordedAt[i] <= upTo {
+			out = append(out, st)
+		}
+	}
+	return out, nil
 }
+
+// RecordFieldStatus is op.record_field_status: a status that is stored writes
+// nothing.
 func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, _ string) (string, error) {
-	f.recorded = append(f.recorded, status)
+	if !slices.Contains(f.recorded, status) {
+		f.version++
+		f.recordedAt = append(slices.Grow(f.recordedAt, len(f.recorded)+1)[:len(f.recorded)], f.version)
+		f.recorded = append(f.recorded, status)
+	}
 	return "on_scene", nil
 }
-func (f *fakeStore) RecordFieldException(_ context.Context, _, _ uuid.UUID, kind, _ string) (string, error) {
-	f.exceptions = append(f.exceptions, kind)
+func (f *fakeStore) RecordFieldException(_ context.Context, _, _ uuid.UUID, kind, idem string) (string, error) {
+	if f.exceptions == nil {
+		f.exceptions = map[string]string{}
+	}
+	f.exceptions[idem] = kind
 	return "assigned", nil
 }
 func (f *fakeStore) RecordPendingTool2(_ context.Context, _, _ uuid.UUID, code, _ string) (string, error) {
@@ -81,7 +101,15 @@ func (f *fakeStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, 
 }
 func (f *fakeStore) MenuAlert(_ context.Context, session []byte, _ uuid.UUID) (dispatch.ResponderAlert, bool, error) {
 	f.sessions = append(f.sessions, session)
-	return f.alert, f.hasAlert, f.alertErr
+	if f.seen == nil {
+		f.seen = map[string]int64{}
+	}
+	if _, ok := f.seen[string(session)]; !ok {
+		f.seen[string(session)] = f.version
+	}
+	alert := f.alert
+	alert.SeenVersion = f.seen[string(session)]
+	return alert, f.hasAlert, f.alertErr
 }
 func (f *fakeStore) Duty(context.Context, uuid.UUID) (responder.Duty, error) {
 	return f.duty, f.dutyErr
@@ -422,7 +450,7 @@ func TestARetriedDeclineGetsTheSameAnswer(t *testing.T) {
 	a := pending(responder.RoleVHT)
 	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
 	f = &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
-	if sc := dial(t, service(t, f, false), "1*2"); !sc.End || f.declineCalls != 0 || len(f.exceptions) != 1 || f.exceptions[0] != "cannot_find" {
+	if sc := dial(t, service(t, f, false), "1*2"); !sc.End || f.declineCalls != 0 || len(f.exceptions) != 1 || slices.Collect(maps.Values(f.exceptions))[0] != "cannot_find" {
 		t.Fatalf("field cannot-find on the assignment %q (declines asked %d, exceptions %v)", sc.Text, f.declineCalls, f.exceptions)
 	}
 	f = &fakeStore{id: uuid.NewV7(), known: true}
@@ -499,6 +527,108 @@ func TestAssignedMenuRecordsPendingTool2Only(t *testing.T) {
 	}
 	if sc := dial(t, s, "1*4*1"); !sc.End || len(f.tool2) != 1 || f.tool2[0] != "pending_tool2_outcome_1" {
 		t.Fatalf("pending tool2 %q %v", sc.Text, f.tool2)
+	}
+}
+
+// A network that repeats a callback changes nothing: one key press is one
+// status, and each callback gets the same answer. Without this, "Arrived"
+// sent three times recorded the departure and the arrival at a facility, and
+// released a transporter who was still with the patient.
+func TestARepeatedStatusCallbackRecordsOneStatus(t *testing.T) {
+	for _, role := range []responder.Role{responder.RoleTransporter, responder.RoleVHT} {
+		a := pending(role)
+		a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+		f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+		s := service(t, f, false)
+		first := dial(t, s, "1*1")
+		for range 2 {
+			if again := dial(t, s, "1*1"); again != first {
+				t.Errorf("%s: the same callback answered %q, then %q", role, first.Text, again.Text)
+			}
+		}
+		if !slices.Equal(f.recorded, []field.Status{field.Arrived}) {
+			t.Errorf("%s: one key press recorded %v", role, f.recorded)
+		}
+		if role == responder.RoleVHT {
+			continue
+		}
+		// The next session records the next status.
+		if dialIn(t, s, "later", "1*1"); !slices.Equal(f.recorded, []field.Status{field.Arrived, field.Departed}) {
+			t.Errorf("a later session recorded %v", f.recorded)
+		}
+	}
+}
+
+// The telephone lost the first session, and the screen of each says "Arrived". One
+// key press in each, repeated by the network, is one arrival and no departure.
+func TestAKeyMeansWhatTheScreenOfItsSessionSaid(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+	s := service(t, f, false)
+	if one, two := dialIn(t, s, "one", "1"), dialIn(t, s, "two", "1"); one != two {
+		t.Fatalf("the screens are %q and %q", one.Text, two.Text)
+	}
+	first := dialIn(t, s, "one", "1*1")
+	for _, session := range []string{"two", "two", "one"} {
+		if again := dialIn(t, s, session, "1*1"); again != first {
+			t.Errorf("session %s answered %q, then %q", session, first.Text, again.Text)
+		}
+	}
+	if !slices.Equal(f.recorded, []field.Status{field.Arrived}) {
+		t.Errorf("recorded %v", f.recorded)
+	}
+}
+
+// A scene can be unsafe twice. The second report must reach a coordinator
+// too, so it needs a key of its own; a repeated callback does not.
+func TestASecondReportOfAnUnsafeSceneIsRecorded(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned = dispatch.OutcomeAccepted, true
+	for key, kind := range map[string]string{"2": "cannot_find", "3": "withdrew_unsafe"} {
+		f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true}
+		s := service(t, f, false)
+		for _, session := range []string{"first", "first", "second"} {
+			dialIn(t, s, session, "1*"+key)
+		}
+		if got := slices.Collect(maps.Values(f.exceptions)); !slices.Equal(got, []string{kind, kind}) {
+			t.Errorf("two reports, one of them repeated by the network: recorded %v", got)
+		}
+	}
+}
+
+// The answer to an acceptance says where to go. If only the answer to the
+// repeated callback reaches the telephone, it must say so too.
+func TestARepeatedAcceptSaysAgainWhereToGo(t *testing.T) {
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: pending(responder.RoleTransporter), hasAlert: true, accept: dispatch.Accepted}
+	s := service(t, f, false)
+	first := dial(t, s, "1")
+	f.alert.Outcome, f.alert.Assigned, f.alert.AcceptedInSession = dispatch.OutcomeAccepted, true, true
+	if again := dial(t, s, "1"); again != first {
+		t.Errorf("the same callback answered %q, then %q", first.Text, again.Text)
+	}
+	f.alert.AcceptedInSession = false // another session
+	if sc := dialIn(t, s, "later", "1"); sc.End {
+		t.Errorf("a later session does not reach the field menu: %q", sc.Text)
+	}
+}
+
+// The alert was accepted by voice while the menu was open. In this session "1" is
+// the acceptance, so the screen must not offer it as the field menu.
+func TestTheMenuOffersOnlyWhatTheKeyDoes(t *testing.T) {
+	a := pending(responder.RoleTransporter)
+	a.Outcome, a.Assigned, a.AcceptedInSession = dispatch.OutcomeAccepted, true, true
+	f := &fakeStore{id: uuid.NewV7(), known: true, alert: a, hasAlert: true, accept: dispatch.Accepted}
+	s := service(t, f, false)
+	if sc := dial(t, s, "9"); sc.End || strings.Contains(sc.Text, "\n1 ") || !strings.Contains(sc.Text, "\n3 ") {
+		t.Errorf("accepted during the session, the menu is %q", sc.Text)
+	}
+	f.alert.AcceptedInSession = false
+	if sc := dialIn(t, s, "later", ""); !strings.Contains(sc.Text, "\n1 ") {
+		t.Errorf("a later session is not offered the field menu: %q", sc.Text)
+	}
+	if sc := dialIn(t, s, "later", "1"); sc.End {
+		t.Errorf("a later session does not reach the field menu: %q", sc.Text)
 	}
 }
 

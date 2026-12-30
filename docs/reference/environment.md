@@ -6,7 +6,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 
 | Variable | Used by | Meaning | Default |
 |---|---|---|---|
-| `SAUTI_ENV` | all | `dev`, `test` or `production`; production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | `dev` |
+| `SAUTI_ENV` | all | `dev`, `test` or `production`, spelt exactly so. With anything else, or unset, a process does not start: a live host must not fall back to development behaviour. Production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | — (required) |
 | `SAUTI_CONFIG_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api, ems-link | path to `config/` | `config` |
 | `SAUTI_DEVKEYS_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api | development key directory (`sautictl dev-keygen`) | `.devkeys` |
 | `SAUTI_OP_DSN` | intake-gw (`op_intake`), ivr-controller (`op_ivr`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`), console-api (`op_console`) | operational store DSN, least-privileged role | — (required) |
@@ -35,7 +35,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_AT_SMS_URL` | dispatch-worker | messaging base URL (the egress allowlist holds exactly its host). `https`, or loopback. Outside production only the sandbox or loopback is accepted; production refuses both | `https://api.sandbox.africastalking.com` |
 | `SAUTI_AT_SENDER_ID` | dispatch-worker | alphanumeric sender ID (≤ 11); production requires it | — |
 | `SAUTI_USSD_SERVICE_CODES` | intake-gw | comma-separated accepted service codes. They must include the `ussd_code` of `config/front-door.yaml`, or intake-gw does not start. Each serves callers and responders ([ADR-0067](../adr/ADR-0067-one-code-and-one-number.md)). `SAUTI_USSD_RESPONDER_CODES` is gone: intake-gw refuses to start while it is set | — (required) |
-| `SAUTI_RULES_ROOT` | intake-gw; console-api with `ems_phoned_cases` on | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
+| `SAUTI_RULES_ROOT` | intake-gw, ivr-controller; console-api with `ems_phoned_cases` on | directory holding `triage-rules/` (the signed bundle named by `config/gated/triage.yaml`) | `.` |
 | `SAUTI_WITNESS_DIR` | outbox-relay | write-once checkpoint witness directory | `var/witness` |
 | `SAUTI_ORIGIN` | outbox-relay | ledger origin name in checkpoints | `sauti-dispatch` |
 | `SAUTI_DEV_DB_PASSWORD` | sautictl dev-bootstrap, sautictl demo | the dev server's password for all Sauti roles. Roles are server-global, so the demo reuses it and never changes it. | — (required) |
@@ -73,7 +73,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 | `SAUTI_OPENBAO_TRANSIT_MOUNT` | console-api (production) | Transit mount used to unwrap period keys | `transit` |
 | `SAUTI_OPENBAO_TRANSIT_KEY` | console-api (production) | Transit key name | `sauti-identifiers` |
 | `SAUTI_OPENBAO_NAMESPACE` | console-api (production) | optional OpenBao namespace header | — |
-| `SAUTI_ASR_URL` | ivr-controller (read at start-up) | loopback DEV/TEST sidecar URL; ignored while `speech_assist` is false; reserved ports 8081, 8082, 8003, 18001 and 8090 are refused | `http://127.0.0.1:8178` |
+| `SAUTI_ASR_URL` | ivr-controller (read at start-up), asr-eval | loopback DEV/TEST sidecar URL; ignored while `speech_assist` is false; reserved ports 8081, 8082, 8003, 18001 and 8090 are refused | `http://127.0.0.1:8178` |
 | `SAUTI_ASR_LISTEN` | asr-sidecar | loopback listen address | `127.0.0.1:8178` |
 | `SAUTI_ASR_MODEL_PATH` | asr-sidecar | local pinned ggml/GGUF file; runtime never downloads | `var/asr-models/ggml-tiny-q5_1.bin` |
 | `SAUTI_ASR_MODEL_SHA256` | asr-sidecar | expected SHA-256 of the local file | pin in `internal/platform/asr/pins.go` |

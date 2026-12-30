@@ -159,11 +159,14 @@ func TestAResponderOnTheMenuReaches912(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dial := func(text string) string { t.Helper(); return dialMenu(t, menu, phone, text).Text }
-	dial("1")   // accept
-	dial("1*1") // arrived
-	dial("1*5") // ask for an ambulance
-	dial("1*5") // the network repeats it
+	dial := func(session, text string) string {
+		t.Helper()
+		return dialMenuIn(t, menu, session, phone, text).Text
+	}
+	dial("accept", "1") // each answer ends its session
+	dial("arrived", "1*1")
+	dial("ask", "1*5") // ask for an ambulance
+	dial("ask", "1*5") // the network repeats it
 	got := sync()
 	if typesOf(got) != "dispatching assigned on_scene ambulance.requested" {
 		t.Fatalf("912 reads %q after the request", typesOf(got))
