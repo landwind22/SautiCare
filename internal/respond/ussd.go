@@ -40,8 +40,8 @@ type Store interface {
 	SetAvailability(ctx context.Context, responderID uuid.UUID, on bool, source string) (responder.Period, error)
 	AcceptAlert(ctx context.Context, alert, responderID uuid.UUID) (dispatch.AcceptOutcome, error)
 	DeclineAlert(ctx context.Context, alert, responderID uuid.UUID, reason string) (string, error)
-	// FieldStatuses returns what was recorded by asOf.
-	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, asOf time.Time) ([]field.Status, error)
+	// FieldStatuses returns what was recorded by the incident's version upTo.
+	FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, upTo int64) ([]field.Status, error)
 	RecordFieldStatus(ctx context.Context, incidentID, responderID uuid.UUID, status field.Status, facility, idem string) (string, error)
 	RecordFieldException(ctx context.Context, incidentID, responderID uuid.UUID, kind, idem string) (string, error)
 	RecordPendingTool2(ctx context.Context, incidentID, responderID uuid.UUID, code, idem string) (string, error)
@@ -133,9 +133,10 @@ func (s *Service) Recognise(ctx context.Context, phone pii.Phone) (uuid.UUID, bo
 // Menu answers one callback of the responder id. USSD is stateless: the
 // screen is recomputed from the accumulated text, an invalid choice
 // re-prompting in place. A network may send a callback again, and another
-// session may answer meanwhile, so the menu sees the incident as it was at this
-// session's first screen: a key press means what the screen said, is written
-// once, and gets the same answer each time.
+// session may answer meanwhile, so the menu goes by what the responder had
+// recorded at this session's first screen: a key press means what the screen
+// said, is written once, and gets the same answer each time. What others do is
+// live: once a coordinator closes the incident, the key writes nothing.
 func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) (intake.Screen, error) {
 	keys := tokens(r.Text)
 	if len(keys) > 0 && keys[0] == "4" { // needs no alert: a report does not wait for that read
@@ -157,7 +158,7 @@ func (s *Service) Menu(ctx context.Context, id uuid.UUID, r intake.USSDRequest) 
 	assigned := hasAlert && alert.Assigned
 	var recorded []field.Status
 	if assigned {
-		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id, alert.PinnedAt)
+		recorded, err = s.c.Store.FieldStatuses(ctx, alert.IncidentID, id, alert.SeenVersion)
 		if err != nil {
 			return intake.Screen{}, err
 		}

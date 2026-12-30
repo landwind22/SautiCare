@@ -3,22 +3,21 @@ package opstore
 import (
 	"context"
 	"fmt"
-	"time"
 	"uuid"
 
 	"sautihealth.com/sauti/internal/field"
 )
 
 // FieldStatuses returns the field statuses that this responder had recorded on
-// the incident by asOf (op_intake, op_ivr).
-func (s *Store) FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, asOf time.Time) ([]field.Status, error) {
+// the incident by its version upTo (op_intake, op_ivr).
+func (s *Store) FieldStatuses(ctx context.Context, incidentID, responderID uuid.UUID, upTo int64) ([]field.Status, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.type FROM op.incident_events e
 		 WHERE e.incident_id = $1
 		   AND e.payload->>'responder' = $2
 		   AND e.type IN ('responder.arrived', 'responder.departed', 'responder.at_facility')
-		   AND e.recorded_at <= $3
-		 ORDER BY e.seq`, incidentID, responderID.String(), asOf)
+		   AND e.seq <= $3
+		 ORDER BY e.seq`, incidentID, responderID.String(), upTo)
 	if err != nil {
 		return nil, mapErr(err)
 	}

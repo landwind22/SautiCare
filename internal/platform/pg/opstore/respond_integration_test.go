@@ -293,6 +293,54 @@ func TestARepeatedMenuCallbackChangesNothing(t *testing.T) {
 		if got := r.events(t); !slices.Equal(got, want) {
 			t.Fatalf("after %s: events %v, want %v", step.session, got, want)
 		}
+		// Each report of a problem rings a coordinator, who has answered the one before.
+		rewind(t, r.dispatchRig)
+		calls, err := r.ivr.ClaimCoordinatorCalls(t.Context(), 2*time.Minute, 10)
+		if err != nil || (len(calls) == 1) != (step.event == "incident.escalated") {
+			t.Fatalf("after %s: calls to a coordinator %+v, %v", step.session, calls, err)
+		}
+		for _, c := range calls {
+			if err := r.ivr.AcknowledgeCoordinatorCall(t.Context(), r.incident, c.Seq); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r.noDrift(t)
+}
+
+// The arrival is being stored while the second session draws its screen, which
+// cannot show it yet. "Arrived" on that screen is the same arrival (0057).
+func TestAScreenDoesNotCountWhatItCouldNotSee(t *testing.T) {
+	r := newMenuRig(t)
+	r.press(t, "accept", "1")
+	want := append(r.events(t), "responder.arrived")
+	before := r.press(t, "one", "1")
+	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), "SELECT op.record_field_status($1, $2, 'arrived', '', 'ussd:one:status')", r.incident, r.transporter); err != nil {
+		t.Fatal(err)
+	}
+	if during := r.press(t, "two", "1"); during != before {
+		t.Fatalf("the screens are %q and %q", before.Text, during.Text)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if sc := r.press(t, "two", "1*1"); !sc.End {
+			t.Errorf("answered %q", sc.Text)
+		}
+	}
+	if got := r.events(t); !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	if _, err := r.console.ConsoleCloseIncident(t.Context(), r.incident, "coordinator_closed", uuid.NewV7()); err != nil {
+		t.Fatal(err)
+	}
+	if r.press(t, "two", "1*1"); !slices.Equal(r.events(t), want) {
+		t.Fatalf("a callback that is repeated after the closure recorded %v", r.events(t))
 	}
 	r.noDrift(t)
 }

@@ -38,9 +38,10 @@ type fakeStore struct {
 	// declineCalls counts DeclineAlert calls, written or not.
 	declineCalls int
 	recorded     []field.Status
-	recordedAt   []time.Time          // of recorded, none for one that the test set
-	pinned       map[string]time.Time // the first screen of each session
-	exceptions   map[string]string    // kind by idempotency key
+	recordedAt   []int64 // version, of recorded; none for one that the test set
+	version      int64
+	seen         map[string]int64  // the version at the first screen of each session
+	exceptions   map[string]string // kind by idempotency key
 	tool2        []string
 	needed, over bool
 	ambulance    map[string]bool // by idempotency key
@@ -60,10 +61,10 @@ func (f *fakeStore) SetAmbulanceNeeded(_ context.Context, _ uuid.UUID, needed bo
 	return true, nil
 }
 
-func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, asOf time.Time) ([]field.Status, error) {
+func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, upTo int64) ([]field.Status, error) {
 	var out []field.Status
 	for i, st := range f.recorded {
-		if i >= len(f.recordedAt) || !f.recordedAt[i].After(asOf) {
+		if i >= len(f.recordedAt) || f.recordedAt[i] <= upTo {
 			out = append(out, st)
 		}
 	}
@@ -74,7 +75,8 @@ func (f *fakeStore) FieldStatuses(_ context.Context, _, _ uuid.UUID, asOf time.T
 // nothing.
 func (f *fakeStore) RecordFieldStatus(_ context.Context, _, _ uuid.UUID, status field.Status, _, _ string) (string, error) {
 	if !slices.Contains(f.recorded, status) {
-		f.recordedAt = append(slices.Grow(f.recordedAt, len(f.recorded)+1)[:len(f.recorded)], time.Now())
+		f.version++
+		f.recordedAt = append(slices.Grow(f.recordedAt, len(f.recorded)+1)[:len(f.recorded)], f.version)
 		f.recorded = append(f.recorded, status)
 	}
 	return "on_scene", nil
@@ -99,16 +101,14 @@ func (f *fakeStore) ResponderByPhone(context.Context, []crypto.MAC) (uuid.UUID, 
 }
 func (f *fakeStore) MenuAlert(_ context.Context, session []byte, _ uuid.UUID) (dispatch.ResponderAlert, bool, error) {
 	f.sessions = append(f.sessions, session)
-	if f.pinned == nil {
-		f.pinned = map[string]time.Time{}
+	if f.seen == nil {
+		f.seen = map[string]int64{}
 	}
-	at, ok := f.pinned[string(session)]
-	if !ok {
-		at = time.Now()
-		f.pinned[string(session)] = at
+	if _, ok := f.seen[string(session)]; !ok {
+		f.seen[string(session)] = f.version
 	}
 	alert := f.alert
-	alert.PinnedAt = at
+	alert.SeenVersion = f.seen[string(session)]
 	return alert, f.hasAlert, f.alertErr
 }
 func (f *fakeStore) Duty(context.Context, uuid.UUID) (responder.Duty, error) {
