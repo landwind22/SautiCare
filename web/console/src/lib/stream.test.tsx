@@ -6,8 +6,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardSnapshotSchema, WatchBoardResponseSchema } from "../gen/sauti/v1/console_pb";
-import { elapsedSince } from "./clock";
-import { useBoardStream } from "./stream";
 
 const mocks = vi.hoisted(() => ({
   watchBoard: vi.fn(),
@@ -21,6 +19,10 @@ vi.mock("./client", () => ({
   },
 }));
 
+/** Loaded again for each test: the clock keeps the server's time for as long as the page. */
+let useBoardStream: typeof import("./stream").useBoardStream;
+let elapsedSince: typeof import("./clock").elapsedSince;
+
 type StreamResult = ReturnType<typeof useBoardStream>;
 
 function StreamHarness(props: { onState: (s: StreamResult) => void; onAuthExpired?: () => void }) {
@@ -33,13 +35,16 @@ describe("useBoardStream", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ useBoardStream } = await import("./stream"));
+    ({ elapsedSince } = await import("./clock"));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     mocks.watchBoard.mockReset();
-    mocks.getBoardSnapshot.mockReset();
+    mocks.getBoardSnapshot.mockReset().mockResolvedValue({});
   });
 
   afterEach(async () => {
@@ -170,78 +175,169 @@ describe("useBoardStream", () => {
     vi.restoreAllMocks();
   });
 
-  it("a refresh that is overtaken ends as the newer one", async () => {
-    vi.useFakeTimers();
-    mocks.watchBoard.mockImplementation(async function* () {
-      yield* [];
-      await new Promise(() => {});
-    });
+  describe("with boards that are late or cross each other", () => {
     let latest: StreamResult | undefined;
-    await show((s) => {
-      latest = s;
-    });
-    const snapshot = create(BoardSnapshotSchema, { totalActiveCount: 4 });
-    for (const newerWorks of [false, true]) {
-      const answers: { resolve: (v: unknown) => void; reject: (e: Error) => void }[] = [];
-      mocks.getBoardSnapshot.mockImplementation(
-        () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
-      );
-      const ended: [string, boolean][] = [];
-      await act(async () => {
-        void latest?.refreshNow().then((ok) => ended.push(["older", ok]));
-        void latest?.refreshNow().then((ok) => ended.push(["newer", ok]));
-      });
-      await act(async () => answers[0]?.resolve({ snapshot }));
-      expect(ended).toEqual([]);
-      expect(latest?.snapshot).toBeNull();
-      await act(async () =>
-        newerWorks ? answers[1]?.resolve({ snapshot }) : answers[1]?.reject(new Error("down")),
-      );
-      expect(new Map(ended)).toEqual(
-        new Map([
-          ["older", newerWorks],
-          ["newer", newerWorks],
-        ]),
-      );
-    }
-    expect(latest?.snapshot?.totalActiveCount).toBe(4);
-  });
+    let send: (lateMs: number, active?: number) => Promise<void>;
+    let answers: { ok: (active?: number) => Promise<void>; fail: () => Promise<void> }[];
+    /** How far the server's clock is ahead of this device's. */
+    let ahead: number;
+    const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
+    const active = () => latest?.snapshot?.totalActiveCount;
+    const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const board = (madeAtMs: number, totalActiveCount: number) =>
+      create(BoardSnapshotSchema, { generatedAt: timestampFromMs(madeAtMs), totalActiveCount });
 
-  it("shows how old a board is, and asks for a fresh one when it came late", async () => {
-    vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
-    const madeAgo = (ms: number) =>
-      create(BoardSnapshotSchema, { generatedAt: timestampFromMs(Date.now() - ms) });
-    let send: (ms: number) => void = () => {};
-    mocks.watchBoard.mockImplementation(async function* () {
-      for (;;) {
-        const late = await new Promise<number>((resolve) => {
-          send = resolve;
+    beforeEach(async () => {
+      vi.useFakeTimers({ now: new Date("2026-12-20T09:00:00Z") });
+      ahead = 0;
+      const boards: ReturnType<typeof board>[] = [];
+      let wake = () => {};
+      mocks.watchBoard.mockImplementation(async function* () {
+        for (;;) {
+          const snapshot = boards.shift();
+          if (snapshot) yield create(WatchBoardResponseSchema, { snapshot });
+          else
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+        }
+      });
+      send = (lateMs, count = 0) =>
+        act(async () => {
+          boards.push(board(Date.now() + ahead - lateMs, count));
+          wake();
         });
-        yield create(WatchBoardResponseSchema, { snapshot: madeAgo(late) });
+      answers = [];
+      // The server makes the board when it is asked, and the answer may take longer.
+      mocks.getBoardSnapshot.mockImplementation(() => {
+        const asked = Date.now() + ahead;
+        return new Promise((resolve, reject) =>
+          answers.push({
+            ok: (count = 0) => act(async () => resolve({ snapshot: board(asked, count) })),
+            fail: () => act(async () => reject(new Error("down"))),
+          }),
+        );
+      });
+      await show((s) => {
+        latest = s;
+      });
+    });
+
+    const refresh = async () => {
+      const ended: boolean[] = [];
+      await act(async () => {
+        void latest?.refreshNow().then((ok) => ended.push(ok));
+      });
+      return ended;
+    };
+
+    it("shows how old a board is, and asks for a fresh one when it came late", async () => {
+      await send(0);
+      await answers[0]?.ok();
+      expect(age()).toBe(0);
+      for (let i = 1; i < 4; i++) {
+        await pass(35_000);
+        await send(20_000);
+        expect([age(), latest?.status, answers.length]).toEqual([20_000, "live", i + 1]);
+        await answers[i]?.ok();
+        expect(age()).toBe(0);
       }
     });
-    let fresh: (() => void) | undefined;
-    mocks.getBoardSnapshot.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          fresh = () => resolve({ snapshot: madeAgo(0) });
-        }),
-    );
-    let latest: StreamResult | undefined;
-    await show((s) => {
-      latest = s;
-    });
-    const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
-    await act(async () => send(0));
-    expect(age()).toBe(0);
-    for (let i = 0; i < 3; i++) {
-      await act(async () => vi.advanceTimersByTimeAsync(15_000));
-      await act(async () => send(35_000));
-      expect([age(), latest?.status]).toEqual([35_000, "live"]);
-      expect(mocks.getBoardSnapshot).toHaveBeenCalledTimes(i + 1);
-      await act(async () => fresh?.());
+
+    it("finds out that every board is late, also when the first one was", async () => {
+      await send(35_000);
+      await answers[0]?.ok();
       expect(age()).toBe(0);
-    }
+      await pass(35_000);
+      await send(35_000);
+      expect([age(), answers.length]).toEqual([35_000, 2]);
+    });
+
+    it("asks once, and no more while the boards come in time", async () => {
+      await send(0);
+      await answers[0]?.ok();
+      for (let i = 0; i < 20; i++) {
+        await pass(15_000);
+        await send(100);
+      }
+      expect(answers.length).toBe(1);
+    });
+
+    it("does not take a board from before a sleep for a fresh one", async () => {
+      await send(0);
+      await answers[0]?.ok();
+      await pass(1_000);
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      await send(60 * 60_000);
+      expect([age(), answers.length]).toEqual([60 * 60_000, 2]);
+      await answers[1]?.ok();
+      expect(age()).toBe(0);
+    });
+
+    it("shows a slow answer although older boards keep coming", async () => {
+      await send(35_000, 1);
+      await pass(15_000);
+      await send(35_000, 2);
+      await pass(3_000);
+      await answers[0]?.ok(3);
+      expect(active()).toBe(3);
+      await send(35_000, 4); // made before the board that is shown
+      expect(active()).toBe(3);
+    });
+
+    it("does not put an answer over a newer board", async () => {
+      await send(0, 1);
+      await pass(5_000);
+      await send(0, 2);
+      await answers[0]?.ok(9);
+      expect(active()).toBe(2);
+    });
+
+    it("shows the answer after the server's clock was set back", async () => {
+      await send(0, 1);
+      await answers[0]?.ok(1);
+      await pass(15_000);
+      ahead = -60 * 60_000;
+      await send(0, 2);
+      expect([active(), answers.length]).toEqual([1, 2]); // it looks like an old one
+      await answers[1]?.ok(2);
+      expect([active(), age()]).toEqual([2, 0]);
+      await pass(15_000);
+      await send(0, 3);
+      expect([active(), age(), answers.length]).toEqual([3, 0, 2]);
+    });
+
+    it("a refresh fails although a board from before it comes meanwhile", async () => {
+      await send(0);
+      await answers[0]?.ok();
+      await pass(15_000);
+      const ended = await refresh();
+      await send(10_000);
+      await answers[1]?.fail();
+      expect(ended).toEqual([false]);
+    });
+
+    it.each([false, true])("a refresh that fails ends as a newer one: %s", async (newerWorks) => {
+      const older = await refresh();
+      const newer = await refresh();
+      await answers[0]?.fail();
+      expect([older, newer]).toEqual([[], []]);
+      await (newerWorks ? answers[1]?.ok(4) : answers[1]?.fail());
+      expect([older, newer, active()]).toEqual([
+        [newerWorks],
+        [newerWorks],
+        newerWorks ? 4 : undefined,
+      ]);
+    });
+
+    it("two answers that cross each other leave the newer board", async () => {
+      const older = await refresh();
+      await pass(1_000);
+      const newer = await refresh();
+      await answers[1]?.ok(2);
+      await answers[0]?.ok(1);
+      expect([older, newer, active()]).toEqual([[true], [true], 2]);
+    });
   });
 
   describe("when the connection dies without a word", () => {
@@ -259,7 +355,7 @@ describe("useBoardStream", () => {
       open = 0;
       mostOpen = 0;
       sending = true;
-      mocks.getBoardSnapshot.mockResolvedValue({});
+      mocks.getBoardSnapshot.mockResolvedValue({ snapshot: create(BoardSnapshotSchema) });
       mocks.watchBoard.mockImplementation(async function* (_, { signal }: { signal: AbortSignal }) {
         open += 1;
         mostOpen = Math.max(mostOpen, open);
@@ -301,12 +397,13 @@ describe("useBoardStream", () => {
 
     it("ends a silent stream and opens another by itself", async () => {
       await pass(BEAT_MS);
+      expect(mocks.getBoardSnapshot).toHaveBeenCalledTimes(1);
       sending = false;
       await pass(39_000);
       expect([latest?.status, open]).toEqual(["live", 1]);
       await pass(2_000);
       expect([latest?.status, open]).toEqual(["reconnecting", 0]);
-      expect(mocks.getBoardSnapshot).toHaveBeenCalledTimes(1);
+      expect(mocks.getBoardSnapshot).toHaveBeenCalledTimes(2);
       sending = true;
       await pass(3_000);
       expect([latest?.status, opened(), open]).toEqual(["live", 2, 1]);

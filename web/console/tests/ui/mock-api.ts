@@ -39,7 +39,24 @@ const ahead = (ms: number) => timestampFromMs(Date.now() + ms);
 const uuid = (n: number) => `01930000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 /** This case has ended, so the board does not list it and only a search finds it. */
-const CLOSED = 78;
+const CLOSED = { n: 78, reference: "178-204-7783" };
+
+/** As internal/incident/damm.go: the server refuses a reference whose last digit does not fit. */
+const DAMM = [
+  "0317598642",
+  "7092154863",
+  "4206871359",
+  "1750983426",
+  "6123045978",
+  "3674209581",
+  "5869720134",
+  "8945362017",
+  "9438617205",
+  "2581436790",
+];
+const isReference = (digits: string) =>
+  /^\d{10}$/.test(digits) &&
+  [...digits].reduce((row, digit) => DAMM[Number(row)]?.[Number(digit)] ?? "", "0") === "0";
 
 const WARDS = ["Bwaise I", "Bwaise II", "Kawempe I", "Kazo-Angola", "Makerere III", "Mulago II"];
 const STATES = ["triaged", "dispatching", "assigned", "on_scene", "transporting"];
@@ -273,7 +290,11 @@ const RPC: Record<string, Handler> = {
     const n = Number(String(b["incidentId"]).slice(-12));
     return {
       detail: {
-        incident: { ...incident(n), t3: ago(MIN), ...(n === CLOSED ? { state: "closed" } : {}) },
+        incident: {
+          ...incident(n),
+          t3: ago(MIN),
+          ...(n === CLOSED.n ? { state: "closed", reference: CLOSED.reference } : {}),
+        },
         events: [
           {
             seq: 1n,
@@ -360,7 +381,7 @@ const RPC: Record<string, Handler> = {
     };
   }),
   FindIncident: reply(pb.FindIncidentResponseSchema, (b) => ({
-    incidentId: b["reference"] === "1782047788" ? uuid(CLOSED) : "",
+    incidentId: b["reference"] === CLOSED.reference.replaceAll("-", "") ? uuid(CLOSED.n) : "",
   })),
   AcknowledgeForward: reply(pb.AcknowledgeForwardResponseSchema, () => ({ recorded: true })),
   ListTasks: reply(pb.ListTasksResponseSchema, (_b, s) =>
@@ -695,14 +716,11 @@ const server = createServer(async (req, res) => {
     if (method === "GetBoardSnapshot" && !req.headers["sauti-unattended"])
       res.appendHeader("Set-Cookie", "mock_extended=1; Path=/");
     const handler = RPC[method];
+    const body = raw.length ? JSON.parse(raw.toString()) : {};
+    if (method === "FindIncident" && !isReference(body.reference))
+      return json(res, 400, { code: "invalid_argument", message: "no case has this reference" });
     // Writes answer with an empty message: the UI refetches, tests assert the request.
-    return json(
-      res,
-      200,
-      handler
-        ? handler(raw.length ? JSON.parse(raw.toString()) : {}, scenario, Date.now() - opened)
-        : {},
-    );
+    return json(res, 200, handler ? handler(body, scenario, Date.now() - opened) : {});
   }
 
   if (url.pathname === "/map-style.json") {

@@ -69,6 +69,18 @@ it("corrects itself when the first message was late", () => {
   expect(error()).toBe(0);
 });
 
+it("is not sure until an answer comes, because every message can be equally late", () => {
+  hear(35_000);
+  vi.advanceTimersByTime(15_000);
+  hear(35_000);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([-35_000, false]);
+  ask();
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+  vi.advanceTimersByTime(15_000);
+  hear(35_000);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+});
+
 it("counts the time that the computer slept, before and after the next message", () => {
   hear();
   sleep(HOUR);
@@ -77,15 +89,34 @@ it("counts the time that the computer slept, before and after the next message",
   expect(error()).toBe(0);
 });
 
-it.each([-HOUR, -10_000, 10_000, HOUR])(
-  "is right again from the next message after this device's clock is moved by %d ms",
+it("does not lose the sleep to a message from before it", () => {
+  ask();
+  vi.advanceTimersByTime(15_000);
+  sleep(HOUR);
+  hear(HOUR);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, false]);
+  ask();
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+});
+
+it.each([-HOUR, -10_000])("does not follow this device's clock set back by %d ms", (by) => {
+  ask();
+  vi.advanceTimersByTime(MINUTE);
+  setClock(by);
+  expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
+});
+
+it.each([10_000, HOUR])(
+  "is right again from the next answer after this device's clock is put forward by %d ms",
   (by) => {
-    hear();
+    ask();
     vi.advanceTimersByTime(MINUTE);
     setClock(by);
     vi.advanceTimersByTime(15_000);
     hear();
-    expect(error()).toBe(0);
+    expect([error(), clock.serverTimeIsSure()]).toEqual([by, false]); // or it was a sleep
+    ask(18_000);
+    expect([error(), clock.serverTimeIsSure()]).toEqual([0, true]);
   },
 );
 

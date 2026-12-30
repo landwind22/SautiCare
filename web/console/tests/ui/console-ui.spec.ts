@@ -734,18 +734,20 @@ test("a coordinator finds a closed case, records a health centre's answer, and c
   await openView(page, "board");
   const search = page.getByRole("searchbox", { name: "Search incidents" });
 
-  await search.fill("178 204 7788");
-  await expect(page.getByText("Case 1782047788 is not in the list below")).toBeVisible();
+  await search.fill("178 204 7783");
+  await expect(page.getByText("Case 1782047783 is not in the list below")).toBeVisible();
   await passesAxe("a found case");
   await page.getByRole("button", { name: "Open case" }).click();
-  const ended = page.getByRole("dialog", { name: "178-204-7788" });
+  const ended = page.getByRole("dialog", { name: "178-204-7783" });
   await expect(ended.getByText(/^Closed · /)).toBeVisible();
   await expect(ended.getByRole("button", { name: "Reveal caller phone" })).toBeVisible();
   const forOpenCases = /^(Close incident \d|Close incident$|Split|Took the case|Acknowledge)/;
   await expect(ended.getByRole("button", { name: forOpenCases })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await search.fill("178 204 7789");
-  await expect(page.getByText("No case has the reference 1782047789")).toBeVisible();
+  await search.fill("178 204 7788");
+  await expect(page.getByText("1782047788 has a wrong digit")).toBeVisible();
+  await search.fill("178 204 7904");
+  await expect(page.getByText("No case has the reference 1782047904")).toBeVisible();
 
   await search.fill("100 204 7710");
   await page.getByRole("table").getByRole("button", { name: "100-204-7710" }).click();

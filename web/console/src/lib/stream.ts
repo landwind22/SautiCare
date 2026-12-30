@@ -3,7 +3,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardSnapshot } from "../gen/sauti/v1/console_pb";
 import { UNATTENDED } from "./activity";
 import { consoleClient } from "./client";
-import { elapsedSince, type Moment, moment, noteServerTime, serverNow } from "./clock";
+import {
+  elapsedSince,
+  type Moment,
+  moment,
+  noteServerTime,
+  serverNow,
+  serverTimeIsSure,
+} from "./clock";
 import { tsToDate } from "./format";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "error";
@@ -21,6 +28,9 @@ const LATE_AFTER_MS = 20_000;
 const DEAD_AFTER_MS = 40_000;
 const WATCH_EVERY_MS = 5_000;
 
+/** When the server made a board, on its own clock. */
+const madeOn = (board: BoardSnapshot) => tsToDate(board.generatedAt)?.getTime() ?? serverNow();
+
 const isSignedOut = (err: unknown) =>
   err instanceof ConnectError && err.code === Code.Unauthenticated;
 
@@ -34,7 +44,7 @@ export function useBoardStream(
   error: string | null;
   /** When the server made the board that is shown. It can arrive long after that. */
   madeAt: Moment | null;
-  /** Resolves to false when the board could not be read. One that is overtaken ends as the newer. */
+  /** Resolves to false when the board could not be read, now or by a newer refresh. */
   refreshNow: () => Promise<boolean>;
   reconnectNow: () => void;
 } {
@@ -42,8 +52,11 @@ export function useBoardStream(
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
   const [madeAt, setMadeAt] = useState<Moment | null>(null);
-  /** Whether the newest reading, or board of the stream, came on the screen. */
-  const newestRef = useRef<Promise<boolean>>(Promise.resolve(false));
+  /** When the server made the board that is shown. Null while the list has none. */
+  const shownRef = useRef<{ serverMs: number } | null>(null);
+  /** Changes with the list. What is on its way is then for the one from before. */
+  const listRef = useRef(0);
+  const newestReadRef = useRef<Promise<boolean> | null>(null);
   const reconnectRef = useRef<(() => void) | null>(null);
   const authExpiredRef = useRef(onAuthExpired);
   authExpiredRef.current = onAuthExpired;
@@ -52,35 +65,41 @@ export function useBoardStream(
     reconnectRef.current?.();
   }, []);
 
-  /** Returns the age of the board in milliseconds. */
-  const show = useCallback((board: BoardSnapshot, askedAt?: Moment) => {
-    const made = tsToDate(board.generatedAt)?.getTime();
-    if (made !== undefined) noteServerTime(made, askedAt);
-    const age = made === undefined ? 0 : Math.max(0, serverNow() - made);
+  const show = useCallback((board: BoardSnapshot, serverMs: number) => {
+    const age = Math.max(0, serverNow() - serverMs);
     const now = moment();
+    shownRef.current = { serverMs };
     setSnapshot(board);
     setMadeAt({ steady: now.steady - age, wall: now.wall - age });
-    return age;
   }, []);
 
-  /** Asks for the board, and shows it unless something newer has come meanwhile. */
+  /** Asks for the board, and shows it unless a newer one has come meanwhile. */
   const read = useCallback(
     (failed: (err: unknown) => void, options?: CallOptions) => {
       const askedAt = moment();
+      const before = shownRef.current;
+      const list = listRef.current;
       const answer = consoleClient.getBoardSnapshot({ includeTerminal }, options);
       const mine: Promise<boolean> = answer.then(
         ({ snapshot: board }) => {
-          if (newestRef.current !== mine) return newestRef.current;
-          if (board) show(board, askedAt);
-          return board !== undefined;
+          if (listRef.current !== list) return true;
+          if (!board) return false;
+          const serverMs = madeOn(board);
+          noteServerTime(serverMs, askedAt);
+          const shown = shownRef.current;
+          // One that was there before the question is older, also when the server's clock
+          // has been set back since.
+          if (!shown || shown === before || serverMs >= shown.serverMs) show(board, serverMs);
+          return true;
         },
         (err) => {
-          if (newestRef.current !== mine) return newestRef.current;
+          if (listRef.current !== list) return true;
+          if (newestReadRef.current && newestReadRef.current !== mine) return newestReadRef.current;
           failed(err);
           return false;
         },
       );
-      newestRef.current = mine;
+      newestReadRef.current = mine;
       return mine;
     },
     [includeTerminal, show],
@@ -143,12 +162,15 @@ export function useBoardStream(
           heardAt = moment();
           live = true;
           attempt = 0;
-          newestRef.current = Promise.resolve(true);
-          const age = show(board);
+          const serverMs = madeOn(board);
+          noteServerTime(serverMs);
+          const isNewest = !shownRef.current || serverMs >= shownRef.current.serverMs;
+          if (isNewest) show(board, serverMs);
           setStatus("live");
           setError(null);
-          // Either it was long on its way, or the server's clock was set back.
-          if (age >= LATE_AFTER_MS) void askOnce();
+          // It was long on its way, or a clock was set. Only an answer can tell.
+          const isLate = serverNow() - serverMs >= LATE_AFTER_MS;
+          if (!isNewest || isLate || !serverTimeIsSure()) void askOnce();
         }
         if (current === mine) tryLater();
       } catch (err) {
@@ -212,8 +234,8 @@ export function useBoardStream(
       stop();
       clearInterval(watch);
       reconnectRef.current = null;
-      // What is on its way is for the list from before.
-      newestRef.current = Promise.resolve(true);
+      listRef.current += 1;
+      shownRef.current = null;
       window.removeEventListener("online", reconnectIfNotWell);
       document.removeEventListener("visibilitychange", handleVisibility);
     };

@@ -24,11 +24,11 @@ What must be true for an action to count?
 **The person saw the state that the action changes, and the action is sent at once or not at all.**
 
 - **To suspend or resume dispatch, the console sends the time of the decision that it showed.** If another one came later, the server changes nothing and says what stands.
-- **A stream that is silent for 40 seconds is replaced,** and the console says that it is connecting again. The server sends the board at least every 15 seconds, changed or not. The console judges a board by when the server made it, not by when it arrived. If one comes late, it asks for a fresh one.
+- **A stream that is silent for 40 seconds is replaced,** and the console says that it is connecting again. The server sends the board at least every 15 seconds, changed or not. The console judges a board by when the server made it, not by when it arrived. An older board never replaces a newer one. If a board comes late, the console asks for a fresh one. It also asks at the start and after the computer slept, because only the answer to a request shows what time it is on the server.
 - **An action pressed offline is refused at once** and is never sent later.
-- **Every request has a time limit,** 20 seconds for an action. After it the console says that the action may have been recorded, and reads the state again.
-- **A session has its own limits:** 12 hours after the sign-in, and 30 minutes without use. The life of the ID token does not change them. A new sign-in ends the session that the browser had before, or it fails.
-- **After a sign-in, the console opens the case that was open.** The browser tab keeps the tab name and the case ID for 10 minutes at most, reads them once, and keeps no name, number or reason.
+- **Every request has a time limit,** 20 seconds for an action. After it the console says that the action may have been recorded, and reads the state again. Revealing a number changes no state on the screen, so there the console says where the log lists each attempt.
+- **A session has its own limits:** 12 hours after the sign-in, and 30 minutes without use. The life of the ID token does not change them. A new sign-in ends the session that the browser had before, or it fails. A link on another site cannot begin a sign-in, because the browser then does not say which session it has. Such a link opens the console, which offers the sign-in.
+- **After a sign-in, the console opens the case that was open.** The browser tab keeps the tab name and the case ID, and no name, number or reason. The console reads them once, and does not use them after 10 minutes. If nobody comes back to the console in that tab, they stay until the tab is closed.
 
 ## Considered Options
 
@@ -47,4 +47,4 @@ What must be true for an action to count?
 
 ## Confirmation
 
-`internal/platform/wiring/console_integration_test.go::TestTheConsoleDecidesOnlyOnWhatWasShown` decides twice from the same screen on a real database. `internal/platform/consoleapi/signin_test.go::TestTheSessionOutlivesTheIDToken`, `::TestASignInEndsTheSessionBeforeIt` and `::TestASignInThatCannotEndTheSessionBeforeItFails` prove the session's limits. `web/console/src/lib/stream.test.tsx` proves that a silent stream is replaced, and that a board that comes late shows its true age. `web/console/src/components/network.test.tsx` proves the offline press and the time limit. `web/console/src/App.test.tsx` proves that the case opens again once, and not long after.
+`internal/platform/wiring/console_integration_test.go::TestTheConsoleDecidesOnlyOnWhatWasShown` decides twice from the same screen on a real database. `internal/platform/consoleapi/signin_test.go::TestTheSessionOutlivesTheIDToken`, `::TestASignInEndsTheSessionBeforeIt`, `::TestASignInThatCannotEndTheSessionBeforeItFails` and `::TestASignInDoesNotBeginFromAnotherSite` prove the session's limits. `web/console/src/lib/stream.test.tsx` proves that a silent stream is replaced, that a board that comes late shows its true age, also when the first one did, and that an older board replaces no newer one. `web/console/src/components/network.test.tsx` proves the offline press and the time limit. `web/console/src/App.test.tsx` proves that the case opens again once, and not long after.

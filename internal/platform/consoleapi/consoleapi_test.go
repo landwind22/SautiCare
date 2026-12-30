@@ -76,6 +76,7 @@ type fakeStore struct {
 	snapshotCalls int
 	cursor        int64
 	delErr        error
+	beforePut     func() // runs before a sign-in is stored
 	incID         uuid.UUID
 	ref           incident.Reference
 	control       opstore.ConsoleDispatchControl
@@ -287,6 +288,9 @@ func (f *fakeStore) ConsoleRevokeSessionsBySubject(_ context.Context, subject st
 	return n, nil
 }
 func (f *fakeStore) ConsolePutPendingAuth(_ context.Context, stateHash []byte, pa opstore.ConsolePendingAuth, maxRows int32) error {
+	if f.beforePut != nil {
+		f.beforePut()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.pending) >= int(maxRows) {

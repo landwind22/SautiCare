@@ -234,6 +234,7 @@ type openSignIns struct {
 type openSignIn struct {
 	network string
 	until   time.Time
+	stored  bool // in the table, where another instance can finish it
 }
 
 func (o *openSignIns) begin(state []byte, network string, now, until time.Time) bool {
@@ -261,13 +262,23 @@ func (o *openSignIns) end(state []byte) {
 	delete(o.byState, string(state))
 }
 
-// of returns the states of the sign-ins that network has begun here.
-func (o *openSignIns) of(network string) [][]byte {
+func (o *openSignIns) stored(state []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s, ok := o.byState[string(state)]; ok {
+		s.stored = true
+		o.byState[string(state)] = s
+	}
+}
+
+// storedOf returns the states of the sign-ins that network has begun here. One
+// that is still on its way to the table is left out: it is not finished.
+func (o *openSignIns) storedOf(network string) [][]byte {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var states [][]byte
 	for s, other := range o.byState {
-		if other.network == network {
+		if other.stored && other.network == network {
 			states = append(states, []byte(s))
 		}
 	}
@@ -280,7 +291,7 @@ func (b *bff) beginSignIn(ctx context.Context, state []byte, network string, now
 	if b.signIns.begin(state, network, now, until) {
 		return true
 	}
-	begun := b.signIns.of(network)
+	begun := b.signIns.storedOf(network)
 	open, err := b.cfg.SessionStore.ConsoleOpenPendingAuths(ctx, begun)
 	if err != nil {
 		b.cfg.Logger.ErrorContext(ctx, "the open sign-ins could not be read", "err", err)
@@ -354,6 +365,13 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OIDC is not configured", http.StatusServiceUnavailable)
 		return
 	}
+	// The browser does not send the SameSite=Strict session cookie when a link on
+	// another site leads here, so the session that this sign-in replaces would stay
+	// valid. The console's own page knows whether there is one, and offers the sign-in.
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	network := clientNetwork(r, b.trustedNets)
 	if !b.loginLimit.allow("login:" + network) {
 		if b.metrics != nil {
@@ -393,9 +411,8 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "identity provider unavailable", http.StatusBadGateway)
 		return
 	}
-	// The session cookie is SameSite=Strict, so the browser does not send it when
-	// another site, the identity provider, sends it back here. The transaction
-	// cookie therefore names the session that this sign-in replaces, and the
+	// The browser does not send the session cookie either when the identity provider,
+	// another site, sends it back here. The transaction cookie therefore names the session that this sign-in replaces, and the
 	// binding hash covers it.
 	if hash := b.sessionCookieHash(r); hash != nil {
 		bindingToken += "." + hex.EncodeToString(hash)
@@ -425,6 +442,7 @@ func (b *bff) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
+	b.signIns.stored(stateHash)
 	b.setTxCookie(w, bindingToken, exp, int(pendingAuthTTL.Seconds()))
 	http.Redirect(w, r, urlStr, http.StatusFound)
 }

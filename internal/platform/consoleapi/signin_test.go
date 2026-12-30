@@ -29,6 +29,7 @@ type signInRig struct {
 	t     *testing.T
 	h     http.Handler
 	store *fakeStore
+	oidc  *oidc.Verifier
 	nonce string
 }
 
@@ -76,7 +77,7 @@ func newSignInRig(t *testing.T) *signInRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	r.h = h
+	r.h, r.oidc = h, v
 	return r
 }
 
@@ -244,34 +245,89 @@ func TestOneNetworkCannotBlockEverySignIn(t *testing.T) {
 	}
 }
 
+// oneNetwork returns the sign-in page of one instance for one network, without the
+// limit on how fast it may begin.
+func oneNetwork(t *testing.T) (store *fakeStore, login func() int) {
+	r := newSignInRig(t)
+	b := &bff{
+		cfg:          ServerConfig{SessionStore: r.store, OIDC: r.oidc, Logger: slog.New(slog.DiscardHandler)},
+		txCookieName: "sauti_oidc_tx", loginLimit: newRateLimiter(6000, 1000), signIns: openSignIns{byState: map[string]openSignIn{}},
+	}
+	return r.store, func() int {
+		w := httptest.NewRecorder()
+		b.handleLogin(w, httptest.NewRequest(http.MethodGet, "/auth/login", nil))
+		return w.Code
+	}
+}
+
 // With two instances the way back can lead to the other one. What it finished must
 // not hold a place on the first.
 func TestASignInThatAnotherInstanceFinishedHoldsNoPlace(t *testing.T) {
-	store := newFakeStore()
-	b := &bff{cfg: ServerConfig{SessionStore: store, Logger: slog.New(slog.DiscardHandler)}, signIns: openSignIns{byState: map[string]openSignIn{}}}
-	now := time.Now()
-	begin := func(state string) bool {
-		if !b.beginSignIn(t.Context(), []byte(state), "a", now, now.Add(pendingAuthTTL)) {
-			return false
-		}
-		if err := store.ConsolePutPendingAuth(t.Context(), []byte(state), opstore.ConsolePendingAuth{}, maxPendingAuths); err != nil {
-			t.Fatal(err)
-		}
-		return true
-	}
+	store, login := oneNetwork(t)
 	for i := range maxPendingPerNet {
-		if !begin(fmt.Sprint(i)) {
-			t.Fatalf("sign-in %d refused", i+1)
+		if code := login(); code != http.StatusFound {
+			t.Fatalf("sign-in %d answers %d", i+1, code)
 		}
 	}
-	if begin("one more") {
-		t.Fatal("no limit")
+	if code := login(); code != http.StatusTooManyRequests {
+		t.Fatalf("one more answers %d", code)
 	}
-	if _, ok, err := store.ConsoleConsumePendingAuth(t.Context(), []byte("0")); err != nil || !ok { // by the other instance
-		t.Fatal(ok, err)
+	for state := range store.pending {
+		if _, ok, err := store.ConsoleConsumePendingAuth(t.Context(), []byte(state)); err != nil || !ok { // by the other instance
+			t.Fatal(ok, err)
+		}
+		break
 	}
-	if !begin("one more") || begin("another") {
-		t.Error("a sign-in that another instance finished does not give exactly one place back")
+	if next, another := login(), login(); next != http.StatusFound || another != http.StatusTooManyRequests {
+		t.Errorf("a sign-in that another instance finished does not give exactly one place back: %d and %d", next, another)
+	}
+}
+
+// A sign-in that is still being stored is not in the table yet. It is not finished
+// for that reason, and it keeps its place.
+func TestASignInThatIsBeingStoredKeepsItsPlace(t *testing.T) {
+	store, login := oneNetwork(t)
+	for range maxPendingPerNet - 1 {
+		login()
+	}
+	storing, goOn, last := make(chan struct{}), make(chan struct{}), make(chan int)
+	store.beforePut = func() {
+		close(storing)
+		<-goOn
+	}
+	go func() { last <- login() }()
+	<-storing
+	store.beforePut = nil
+	if code := login(); code != http.StatusTooManyRequests {
+		t.Errorf("one more answers %d", code)
+	}
+	close(goOn)
+	if code := <-last; code != http.StatusFound || len(store.pending) != maxPendingPerNet {
+		t.Errorf("the last one answers %d, and %d are stored", code, len(store.pending))
+	}
+}
+
+// The browser leaves the SameSite=Strict session cookie out when another site leads
+// to the sign-in. Nothing would then name the session to end, so none begins there.
+func TestASignInDoesNotBeginFromAnotherSite(t *testing.T) {
+	r := newSignInRig(t)
+	const from = "203.0.113.9:5000"
+	callback, tx := r.begin(from)
+	old := named(r.get(callback, from, tx), "sauti_session")
+	for _, target := range []string{"/auth/login", "/auth/login?step_up=1"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = from
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		w := httptest.NewRecorder()
+		r.h.ServeHTTP(w, req)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || len(w.Result().Cookies()) != 0 || len(r.store.pending) != 0 {
+			t.Errorf("%s answers %d to %q, and %d sign-ins have begun", target, w.Code, w.Header().Get("Location"), len(r.store.pending))
+		}
+	}
+	// The console's own page sends the cookie, and its sign-in replaces the session.
+	callback, tx = r.begin(from, old)
+	if next := named(r.get(callback, from, tx), "sauti_session"); next == nil || !r.signedIn(next) || r.signedIn(old) {
+		t.Error("the sign-in from the console's own page does not replace the session")
 	}
 }
 
