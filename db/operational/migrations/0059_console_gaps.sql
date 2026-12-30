@@ -189,8 +189,8 @@ GRANT EXECUTE ON FUNCTION op.open_console_pending_auths(bytea[]) TO op_session;
 -- last for 12 hours. The sign-out is now kept for an hour, and both functions take
 -- one lock, so either the sign-out finds the session or the sign-in finds the
 -- sign-out. A session ID (sid) never comes back. A sign-out of a whole account names
--- none, so it refuses that person for a minute, which is longer than the way back
--- takes. Everything else is as in 0046.
+-- none, so it refuses that person's sign-ins that began before it, and not a new one.
+-- Everything else is as in 0046.
 ALTER TABLE op.console_logout_jtis
     ADD COLUMN sid         text        NOT NULL DEFAULT '',
     ADD COLUMN subject     text        NOT NULL DEFAULT '',
@@ -237,11 +237,16 @@ BEGIN
 END
 $$;
 
-CREATE OR REPLACE FUNCTION op.upsert_console_session_v2(
+-- p_began_at has a default, so a console-api from before this migration still works.
+-- Its sign-ins count as begun five minutes ago, the longest that one can take. The
+-- five seconds are for the clocks of the console's server and of this one.
+DROP FUNCTION op.upsert_console_session_v2(bytea, uuid, text, text, text, text, text, timestamptz, text, text[], timestamptz, timestamptz);
+
+CREATE FUNCTION op.upsert_console_session_v2(
     p_id_hash bytea, p_staff_id uuid, p_role text, p_display_name text,
     p_subject text, p_sid text, p_dpop_jkt text,
     p_auth_time timestamptz, p_acr text, p_amr text[],
-    p_expires_at timestamptz, p_idle_expires_at timestamptz
+    p_expires_at timestamptz, p_idle_expires_at timestamptz, p_began_at timestamptz DEFAULT NULL
 ) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = op, pg_temp
@@ -255,7 +260,8 @@ BEGIN
     v_now := clock_timestamp();
     IF EXISTS (SELECT 1 FROM op.console_logout_jtis l
                 WHERE (l.sid <> '' AND l.sid = p_sid)
-                   OR (l.sid = '' AND l.subject = p_subject AND l.received_at > v_now - interval '1 minute')) THEN
+                   OR (l.sid = '' AND l.subject = p_subject
+                       AND coalesce(p_began_at, v_now - interval '5 minutes') < l.received_at + interval '5 seconds')) THEN
         RAISE EXCEPTION 'the identity provider has ended this sign-in' USING ERRCODE = 'SA403';
     END IF;
     DELETE FROM op.console_sessions WHERE expires_at <= v_now OR idle_expires_at <= v_now;
@@ -287,3 +293,6 @@ BEGIN
     );
 END
 $$;
+
+REVOKE ALL ON FUNCTION op.upsert_console_session_v2(bytea, uuid, text, text, text, text, text, timestamptz, text, text[], timestamptz, timestamptz, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION op.upsert_console_session_v2(bytea, uuid, text, text, text, text, text, timestamptz, text, text[], timestamptz, timestamptz, timestamptz) TO op_session;

@@ -305,6 +305,9 @@ type ConsoleSession struct {
 	AMR           []string
 	ExpiresAt     time.Time
 	IdleExpiresAt time.Time
+	// SignInBegan is only for storing a session: a sign-out of the whole account
+	// that came after it refuses the session (0059).
+	SignInBegan time.Time
 }
 
 // ConsolePendingAuth holds an in-flight OIDC PKCE/nonce/binding transaction.
@@ -1255,6 +1258,10 @@ func (s *Store) ConsoleUpsertSession(ctx context.Context, idHash []byte, sess Co
 		at := sess.AuthTime.UTC()
 		authTimeArg = &at
 	}
+	var beganArg *time.Time
+	if !sess.SignInBegan.IsZero() {
+		beganArg = &sess.SignInBegan
+	}
 	idleExp := sess.IdleExpiresAt
 	if idleExp.IsZero() || idleExp.After(sess.ExpiresAt) {
 		idleExp = sess.ExpiresAt
@@ -1276,6 +1283,7 @@ func (s *Store) ConsoleUpsertSession(ctx context.Context, idHash []byte, sess Co
 		Amr:           amr,
 		ExpiresAt:     tsArg(&sess.ExpiresAt),
 		IdleExpiresAt: tsArg(&idleExp),
+		BeganAt:       tsArg(beganArg),
 	}))
 }
 

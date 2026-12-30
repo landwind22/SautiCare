@@ -351,7 +351,8 @@ SELECT op.upsert_console_session_v2(
     sqlc.arg(id_hash)::bytea, sqlc.arg(staff_id)::uuid, sqlc.arg(role)::text,
     sqlc.arg(display_name)::text, sqlc.arg(subject)::text, sqlc.arg(sid)::text,
     sqlc.arg(dpop_jkt)::text, sqlc.arg(auth_time)::timestamptz, sqlc.arg(acr)::text,
-    sqlc.arg(amr)::text[], sqlc.arg(expires_at)::timestamptz, sqlc.arg(idle_expires_at)::timestamptz
+    sqlc.arg(amr)::text[], sqlc.arg(expires_at)::timestamptz, sqlc.arg(idle_expires_at)::timestamptz,
+    sqlc.narg(began_at)::timestamptz
 );
 
 -- name: ConsoleLookupSession :many

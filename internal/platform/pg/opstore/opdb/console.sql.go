@@ -1990,7 +1990,8 @@ SELECT op.upsert_console_session_v2(
     $1::bytea, $2::uuid, $3::text,
     $4::text, $5::text, $6::text,
     $7::text, $8::timestamptz, $9::text,
-    $10::text[], $11::timestamptz, $12::timestamptz
+    $10::text[], $11::timestamptz, $12::timestamptz,
+    $13::timestamptz
 )
 `
 
@@ -2007,6 +2008,7 @@ type ConsoleUpsertSessionParams struct {
 	Amr           []string
 	ExpiresAt     pgtype.Timestamptz
 	IdleExpiresAt pgtype.Timestamptz
+	BeganAt       pgtype.Timestamptz
 }
 
 func (q *Queries) ConsoleUpsertSession(ctx context.Context, arg ConsoleUpsertSessionParams) error {
@@ -2023,6 +2025,7 @@ func (q *Queries) ConsoleUpsertSession(ctx context.Context, arg ConsoleUpsertSes
 		arg.Amr,
 		arg.ExpiresAt,
 		arg.IdleExpiresAt,
+		arg.BeganAt,
 	)
 	return err
 }

@@ -192,9 +192,13 @@ func TestASignInThatTheProviderHasEndedIsRefused(t *testing.T) {
 	r := newSignInRig(t)
 	const from = "203.0.113.9:5000"
 	callback, tx := r.begin(from)
+	before := time.Now()
 	r.store.putErr = fmt.Errorf("%w: ended", incident.ErrForbidden)
 	if resp := r.get(callback, from, tx); resp.StatusCode != http.StatusUnauthorized || named(resp, "sauti_session") != nil {
 		t.Errorf("answers %d with the cookie %v", resp.StatusCode, named(resp, "sauti_session"))
+	}
+	if began := r.store.refusedPut.SignInBegan; began.IsZero() || began.After(before) || before.Sub(began) > time.Minute {
+		t.Errorf("the sign-in is said to have begun at %s, and it was before %s", began, before)
 	}
 }
 

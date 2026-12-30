@@ -207,19 +207,21 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	s := storeAs(t, c, "op_session")
 	owner := c.Owner(t, pg.StoreOperational)
 	var n byte
-	signIn := func(sid, subject string) ([]byte, error) {
+	signIn := func(sid, subject string, began time.Time) error {
 		n++
 		hash, exp := bytes.Repeat([]byte{n}, 32), time.Now().Add(12*time.Hour)
-		return hash, s.ConsoleUpsertSession(ctx, hash, opstore.ConsoleSession{StaffID: uuid.NewV7(), Role: "coordinator",
-			DisplayName: "Ada", Subject: subject, SID: sid, ExpiresAt: exp, IdleExpiresAt: exp})
+		return s.ConsoleUpsertSession(ctx, hash, opstore.ConsoleSession{StaffID: uuid.NewV7(), Role: "coordinator",
+			DisplayName: "Ada", Subject: subject, SID: sid, ExpiresAt: exp, IdleExpiresAt: exp, SignInBegan: began})
 	}
 	signOut := func(jti, sid, subject string) (int, error) {
 		_, ended, err := s.ConsoleApplyBackchannelLogout(ctx, "https://idp.example.ug", jti, sid, subject, time.Now().Add(2*time.Minute))
 		return ended, err
 	}
-	refused := func(sid, subject string) bool {
+	// A sign-in may take five minutes to come back. This one took almost all of them.
+	longAgo := func() time.Time { return time.Now().Add(-290 * time.Second) }
+	refused := func(sid, subject string, began time.Time) bool {
 		t.Helper()
-		_, err := signIn(sid, subject)
+		err := signIn(sid, subject, began)
 		if err != nil && !errors.Is(err, incident.ErrForbidden) {
 			t.Fatal(err)
 		}
@@ -230,7 +232,7 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	if _, err := signOut("1", "s1", "ada"); err != nil {
 		t.Fatal(err)
 	}
-	if !refused("s1", "ada") || refused("s2", "ada") || refused("", "ada") {
+	if !refused("s1", "ada", longAgo()) || refused("s2", "ada", longAgo()) || refused("", "ada", longAgo()) {
 		t.Error("a sign-out of one session does not refuse exactly that one")
 	}
 	// The sign-in is first, but not stored yet. The sign-out waits, and finds it.
@@ -257,18 +259,22 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	if k := <-ended; k != 1 {
 		t.Errorf("the sign-out ended %d sessions", k)
 	}
-	// A sign-out of the whole account names no session. The person can sign in again soon.
+	// A sign-out of the whole account names no session. It refuses what began before it.
 	if k, err := signOut("3", "", "ada"); err != nil || k != 2 {
 		t.Errorf("a sign-out of the account ended %d sessions: %v", k, err)
 	}
-	if !refused("s4", "ada") || refused("s5", "grace") {
-		t.Error("a sign-out of an account does not refuse exactly that person")
+	if !refused("s4", "ada", longAgo()) || !refused("s4", "ada", time.Time{}) || refused("s5", "grace", longAgo()) {
+		t.Error("a sign-out of an account does not refuse exactly that person's sign-ins from before it")
 	}
-	if _, err := owner.Exec(ctx, "UPDATE op.console_logout_jtis SET received_at = received_at - interval '1 minute'"); err != nil {
+	if refused("s6", "ada", time.Now().Add(6*time.Second)) {
+		t.Error("a sign-in that began after the sign-out is refused")
+	}
+	// Four minutes later, one that began before the sign-out can still come back.
+	if _, err := owner.Exec(ctx, "UPDATE op.console_logout_jtis SET received_at = received_at - interval '4 minutes'"); err != nil {
 		t.Fatal(err)
 	}
-	if refused("s6", "ada") || !refused("s1", "ada") {
-		t.Error("after a minute, only the session that was named stays refused")
+	if !refused("s7", "ada", longAgo()) || refused("s8", "ada", time.Now().Add(-3*time.Minute)) || !refused("s1", "ada", time.Now()) {
+		t.Error("four minutes after the sign-out, the wrong sign-ins are refused")
 	}
 }
 

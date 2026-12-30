@@ -522,7 +522,7 @@ func (b *bff) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	_, replaced, _ := strings.Cut(txCookie.Value, ".")
 	previous, _ := hex.DecodeString(replaced) // written by handleLogin, and bound above
-	if err := b.issueSession(r.Context(), w, r, principal, previous); err != nil {
+	if err := b.issueSession(r.Context(), w, r, principal, pa.ExpiresAt.Add(-pendingAuthTTL), previous); err != nil {
 		if errors.Is(err, oidc.ErrUnauthenticated) {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
@@ -587,7 +587,7 @@ func (b *bff) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown role", http.StatusBadRequest)
 		return
 	}
-	if err := b.issueSession(r.Context(), w, r, principal); err != nil {
+	if err := b.issueSession(r.Context(), w, r, principal, time.Now()); err != nil {
 		b.cfg.Logger.Error("dev session creation failed", "err", err)
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return
@@ -609,7 +609,7 @@ func (b *bff) sessionCookieHash(r *http.Request) []byte {
 // ended stops the sign-in: later nobody could name it, and it would stay valid
 // beside the new one. The session has its own limits. How long the ID token is
 // valid does not matter once it is verified.
-func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal, previous ...[]byte) error {
+func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p oidc.Principal, began time.Time, previous ...[]byte) error {
 	rawToken, err := oidc.RandomToken(32)
 	if err != nil {
 		return err
@@ -649,6 +649,7 @@ func (b *bff) issueSession(ctx context.Context, w http.ResponseWriter, r *http.R
 		AMR:           p.AMR,
 		ExpiresAt:     exp,
 		IdleExpiresAt: idleExp,
+		SignInBegan:   began.UTC(),
 	}); errors.Is(err, incident.ErrForbidden) {
 		// The identity provider has signed this person out since it issued the token.
 		return fmt.Errorf("%w: %w", oidc.ErrUnauthenticated, err)
