@@ -86,9 +86,9 @@ python3 -m tools.mergegate --repo landwind22/SautiCare <PR> --defer <COMMENT_ID>
 
 The project was at [mpairwe7/SautiCare](https://github.com/mpairwe7/SautiCare) before it [moved](../reference/design-changes.md#the-repository-moved-on-28-december-2026). That repository gets every change too. CI does not run there, so a change is reviewed and tested here first.
 
-You need an account that is an administrator of the first repository. In the commands, this repository is the remote `origin` and the first one is `mpairwe7`. `<sha>` is always the full commit ID, of 40 characters.
+You need an account that is an administrator of the first repository. In the commands, this repository is the remote `origin` and the first one is `mpairwe7`. `<sha>` is always the full commit ID, of 40 characters. **From step 1 to step 4, nobody pushes to the pull request here.**
 
-1. Run the dry run here until it says `would merge #<PR> at …`. Do not merge yet. The gate prints a short commit ID, so read the full one:
+1. Run the dry run here until it says `would merge #<PR> at …`. Do not merge yet. Then read the full commit ID. It must begin with the short one that the dry run printed. If it does not, somebody has pushed: do the dry run again.
 
    ```bash
    gh pr view <PR> --repo landwind22/SautiCare --json headRefOid --jq .headRefOid
@@ -106,16 +106,28 @@ You need an account that is an administrator of the first repository. In the com
    gh pr merge <PR there> --repo mpairwe7/SautiCare --merge --admin --match-head-commit <sha>
    ```
 
-4. Read the full commit ID here again, as in step 1. If it is still `<sha>`, merge [here, through the gate](#3-merge).
+4. Read the full commit ID here again, as in step 1. If it is still `<sha>`, merge [here, through the gate](#3-merge). If it is not, start again at step 1.
 5. Compare the two. This command must print nothing:
 
    ```bash
    git fetch origin main && git fetch mpairwe7 main && git diff --stat origin/main mpairwe7/main
    ```
 
-If the commit here has changed, or the gate refuses after step 3, the first repository has a change that this one lacks. Do not merge anything else until the two are level. Bring the pull request here through the gate first, with a fix if it needs one. Then do steps 2 and 3 again for the commit that the gate merged, if it is a new one, and step 5.
+If the gate refuses in step 4, the first repository has a change that this one lacks. Merge nothing else until the two are level. If the change needs a fix, add a commit to the same branch and start again at step 1. Do not rewrite the branch, because the first repository has its commits already. To take something out, add a commit that reverts it.
 
-The files are then the same, and the last commit is not: each repository makes its own merge commit. You cannot push the `main` of the first repository to this one, because the rules here accept a change only through a pull request and let nobody past them. Before the next change, merge both `main` branches into its branch. The commit that CI tests then has the files that both repositories get.
+If step 5 still shows a difference, give the first repository the files of this `main`, which are reviewed and tested:
+
+```bash
+git switch -c feat/level mpairwe7/main
+git merge --no-commit --no-ff origin/main   # a conflict does not matter: the next line replaces every file
+git read-tree --reset -u origin/main
+git commit -m "Same files as main of landwind22/SautiCare"
+git diff --stat origin/main HEAD            # must print nothing
+```
+
+Push that branch to the first repository, merge it there as in step 3, and repeat step 5.
+
+When the two are level, the files are the same and the last commit is not: each repository makes its own merge commit. You cannot push the `main` of the first repository to this one, because the rules here accept a change only through a pull request and let nobody past them. Before the next change, merge both `main` branches into its branch. The commit that CI tests then has the files that both repositories get.
 
 ## Adding a CI job
 
