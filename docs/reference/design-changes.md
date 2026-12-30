@@ -12,6 +12,7 @@ Use this table when an older document, plan or review disagrees with the code.
 
 | Subject | Before | Now | Decision |
 |---|---|---|---|
+| The pilot site | Six wards of Kawempe Division, Kampala | Mukono. No real place of either site is loaded: [`gazetteer.yaml`](../../config/gated/gazetteer.yaml) holds four invented test wards, at points in Kawempe, and production refuses it. The pilot needs Mukono's own list, of [at most eight wards](../runbooks/gazetteer-update.md) | the owner's, confirmed on 30 December 2026 |
 | What people dial | Responders had a USSD code of their own, and the masked bridge a number of its own | Callers and responders share one code and one free number. Sauti recognises a responder by the keyed hash of their number. Everyone else gets the emergency questions | [ADR-0067](../adr/ADR-0067-one-code-and-one-number.md) |
 | Where the code and the number are written | In each text | In `config/front-door.yaml` only. A text with a typed code or number is refused | [ADR-0070](../adr/ADR-0070-tools-and-tests-reach-nobody-by-mistake.md) |
 | A second report near an open case | It joined any open case of the same category, one zone away at most and begun within 15 minutes | The same, but only a case whose patient still waits | [ADR-0068](../adr/ADR-0068-nothing-is-lost-unseen.md) |
