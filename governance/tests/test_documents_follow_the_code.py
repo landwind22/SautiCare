@@ -101,12 +101,14 @@ class DocumentsFollowTheCodeTest(unittest.TestCase):
                 for kind, name in METRIC.findall((ROOT / f).read_text())}
         self.assertTrue(code, "nothing to look for: the pattern is wrong")
         alerts = {name: set() for name in code}
+        # What Prometheus reads: a histogram has three series, and none with its own name.
+        exported = {name + end: name for name, kind in code.items()
+                    for end in (("_bucket", "_count", "_sum") if kind == "histogram" else ("",))}
         for group in yaml.safe_load((ROOT / "build/prometheus/sauti-rules.yml").read_text())["groups"]:
             for rule in group["rules"]:
                 for series in re.findall(r"sauti_\w+", rule["expr"]):
-                    name = series if series in code else re.sub(r"_(bucket|count|sum)$", "", series)
-                    self.assertIn(name, code, f"{rule['alert']} reads a metric that no program has")
-                    alerts[name].add(rule["alert"])
+                    self.assertIn(series, exported, f"{rule['alert']} reads a series that no program has")
+                    alerts[exported[series]].add(rule["alert"])
         page = {}
         for line in (ROOT / "docs/reference/metrics.md").read_text().splitlines():
             if line.startswith("| `"):

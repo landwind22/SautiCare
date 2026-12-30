@@ -131,4 +131,4 @@ Each switch is in `config/gated/`, and the committed value keeps it off. The [co
 
 ## How to keep this page true
 
-A pull request that adds a decision record or a migration adds its row here, with "open" as the time. The next change to this page fills in the time of the merge. If the change makes an older document wrong, add a row to the first table, and correct that document. An accepted decision record keeps its text: a new one replaces it.
+A pull request that adds a decision record or a migration adds its row here, as the first one and with "newest" as the time. It also replaces "newest" in the row below with the time of that merge. If the change makes an older document wrong, add a row to the first table, and correct that document. An accepted decision record keeps its text: a new one replaces it.
