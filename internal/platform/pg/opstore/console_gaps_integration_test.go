@@ -266,8 +266,13 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 	if !refused("s4", "ada", longAgo()) || !refused("s4", "ada", time.Time{}) || refused("s5", "grace", longAgo()) {
 		t.Error("a sign-out of an account does not refuse exactly that person's sign-ins from before it")
 	}
-	if refused("s6", "ada", time.Now().Add(6*time.Second)) {
-		t.Error("a sign-in that began after the sign-out is refused")
+	var at time.Time
+	if err := owner.QueryRow(ctx, "SELECT received_at FROM op.console_logout_jtis WHERE jti = '3'").Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	// The clocks of two servers can differ by five seconds.
+	if !refused("s6", "ada", at.Add(4*time.Second)) || refused("s6", "ada", at.Add(6*time.Second)) {
+		t.Error("a sign-in that began after the sign-out is not judged by the five seconds")
 	}
 	// Four minutes later, one that began before the sign-out can still come back.
 	if _, err := owner.Exec(ctx, "UPDATE op.console_logout_jtis SET received_at = received_at - interval '4 minutes'"); err != nil {
