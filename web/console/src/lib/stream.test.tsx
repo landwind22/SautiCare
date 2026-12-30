@@ -194,7 +194,7 @@ describe("useBoardStream", () => {
     let answers: { ok: (active?: number) => Promise<void>; fail: () => Promise<void> }[];
     /** How far the server's clock is ahead of this device's. */
     let ahead: number;
-    /** What the database has forgotten of its count. */
+    /** What a restored database has forgotten of its count. */
     let lost: bigint;
     const age = () => (latest?.madeAt ? elapsedSince(latest.madeAt) : null);
     const active = () => latest?.snapshot?.totalActiveCount;

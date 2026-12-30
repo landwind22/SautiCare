@@ -50,7 +50,7 @@ Asked by the coordinator and the Medical Director's role, from an open incident,
 
 If another health centre took the case before, or the patient has left the scene, the second paragraph reads:
 
-> Sauti calls no other health centre for this case. It sends the caller no SMS about this one, so tell them yourself. This cannot be undone.
+> Sauti calls no other health centre for this case. It may not tell the caller about this one, so tell them yourself. This cannot be undone.
 
 The button reads:
 

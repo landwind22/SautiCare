@@ -163,24 +163,26 @@ func (q *Queries) ConsoleBoardCursor(ctx context.Context) (ConsoleBoardCursorRow
 
 const consoleBoardMoment = `-- name: ConsoleBoardMoment :one
 SELECT clock_timestamp()::timestamptz AS now,
-       (pg_snapshot_xmax(s)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(s)))::bigint AS finished
-  FROM pg_current_snapshot() AS s
- WHERE pg_current_xact_id() IS NOT NULL
+       ((s.finished << 20) + least(pg_current_xact_id()::text::bigint - s.finished, (1 << 20) - 1))::bigint AS sequence
+  FROM (SELECT pg_snapshot_xmax(p)::text::bigint - (SELECT count(*) FROM pg_snapshot_xip(p)) AS finished
+          FROM pg_current_snapshot() AS p) AS s
 `
 
 type ConsoleBoardMomentRow struct {
 	Now      pgtype.Timestamptz
-	Finished int64
+	Sequence int64
 }
 
-// The time, and how many transactions had finished when this snapshot was taken. That
-// number belongs to the data that the snapshot sees, and every commit makes it larger.
-// The read takes a transaction number itself and so counts as one: a later board has a
-// larger number also when nothing was written since. Only the primary can give one.
+// The time, and a number that puts boards in order. It has two parts. The first is how
+// many transactions had finished when this snapshot was taken: it belongs to the data that
+// the snapshot sees, and every commit makes it larger. The second is the transaction number
+// that this read takes for itself. It orders two reads that nothing finished between, and
+// once this read is over it counts in the first part too. So no two boards have the same
+// number, and a later one has the larger. Only the primary can give one.
 func (q *Queries) ConsoleBoardMoment(ctx context.Context) (ConsoleBoardMomentRow, error) {
 	row := q.db.QueryRow(ctx, consoleBoardMoment)
 	var i ConsoleBoardMomentRow
-	err := row.Scan(&i.Now, &i.Finished)
+	err := row.Scan(&i.Now, &i.Sequence)
 	return i, err
 }
 

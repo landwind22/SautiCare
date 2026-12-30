@@ -18,6 +18,7 @@ import (
 	"sautihealth.com/sauti/internal/pii"
 	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
+	"sautihealth.com/sauti/internal/platform/pg/opstore/opdb"
 	"sautihealth.com/sauti/internal/platform/pg/pgtest"
 )
 
@@ -308,6 +309,7 @@ func TestASignOutAlsoEndsASignInThatIsOnItsWay(t *testing.T) {
 func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	r := newDispatchRig(t)
 	ctx := bounded(t)
+	other := opdb.New(r.c.Superuser(t, pg.StoreOperational))
 	tx, err := r.c.Owner(t, pg.StoreOperational).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -325,6 +327,11 @@ func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 		slow <- read{b, err}
 	}()
 	waitForLockWaits(ctx, t, r.c, "op_console", 1)
+	// Nothing has finished since that read began, so only its own number tells the two apart.
+	during, err := other.ConsoleBoardMoment(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	change := appendEv(t, r.intake, r.incident, incident.EvEscalated, `{"reason":"triage_rule_error"}`, "").Event
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -343,8 +350,8 @@ func TestABoardHasTheTimeOfWhatItShows(t *testing.T) {
 	if !old.board.ServerTime.Before(change.RecordedAt) || !fresh.ServerTime.After(change.RecordedAt) {
 		t.Errorf("the change is of %s, and the boards of %s and %s", change.RecordedAt, old.board.ServerTime, fresh.ServerTime)
 	}
-	if old.board.Sequence <= 0 || old.board.Sequence >= fresh.Sequence {
-		t.Errorf("the older board has number %d and the newer one %d", old.board.Sequence, fresh.Sequence)
+	if old.board.Sequence <= 0 || old.board.Sequence >= during.Sequence || during.Sequence >= fresh.Sequence {
+		t.Errorf("three boards, each read after the one before, have the numbers %d, %d and %d", old.board.Sequence, during.Sequence, fresh.Sequence)
 	}
 }
 
@@ -366,8 +373,8 @@ func TestALaterBoardHasALargerNumberAlsoWhenNothingWasWritten(t *testing.T) {
 	}
 }
 
-// The coordinators call back who did not get an SMS. The query for that is in a
-// runbook, and it must also find a message that nobody settled.
+// The coordinators call back who is not known to have got an SMS. The query for that
+// is in a runbook.
 func TestTheRunbookFindsEachCallerWhoMayHaveNoSMS(t *testing.T) {
 	page, err := os.ReadFile("../../../../docs/runbooks/sms-gateway-down.md")
 	if err != nil {
@@ -384,38 +391,49 @@ func TestTheRunbookFindsEachCallerWhoMayHaveNoSMS(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO op.caller_notices (incident_id, kind, created_at) VALUES ($1, 'helper_on_the_way', now())", r.incident.String()); err != nil {
 		t.Fatal(err)
 	}
+	const none = -time.Second
 	for _, c := range []struct {
-		status, delivery string
-		age              time.Duration
-		want             int
+		status        string
+		age           time.Duration
+		report        string
+		final         bool
+		sinceReported time.Duration
+		want          int
 	}{
-		{"claimed", "", 0, 0},
-		{"claimed", "", 50 * time.Second, 0},
-		{"claimed", "", 70 * time.Second, 1},
-		{"claimed", "", 110 * time.Minute, 1},
-		{"claimed", "", 130 * time.Minute, 0},
-		{"sent", "", 2 * time.Minute, 0},
-		{"sent", "Success", 2 * time.Minute, 0},
-		{"sent", "Failed", 2 * time.Minute, 1},
-		{"sent", "Rejected", 2 * time.Minute, 1},
-		{"sent", "Expired", 2 * time.Minute, 1},
-		{"failed", "", 0, 1},
-		{"unknown", "", 0, 1},
+		{"failed", 0, "", false, none, 1},
+		{"unknown", 0, "", false, none, 1},
+		{"claimed", 50 * time.Second, "", false, none, 0},
+		{"claimed", 70 * time.Second, "", false, none, 1},
+		{"claimed", 110 * time.Minute, "", false, none, 1},
+		{"claimed", 130 * time.Minute, "", false, none, 0},
+		{"sent", 9 * time.Minute, "", false, none, 0},
+		{"sent", 11 * time.Minute, "", false, none, 1},
+		{"sent", 9 * time.Minute, "Buffered", false, time.Minute, 0},
+		{"sent", 11 * time.Minute, "Buffered", false, time.Minute, 1},
+		{"sent", time.Minute, "Success", true, 0, 0},
+		{"sent", 11 * time.Minute, "Success", true, time.Minute, 0},
+		{"sent", time.Minute, "Failed", true, 0, 1},
+		{"sent", time.Minute, "Rejected", true, 0, 1},
+		{"sent", time.Minute, "Expired", true, 0, 1},
+		{"sent", time.Minute, "AbsentSubscriber", true, 0, 1},
+		{"sent", 130 * time.Minute, "Failed", true, 110 * time.Minute, 1}, // sent before the outage
+		{"sent", 150 * time.Minute, "Failed", true, 130 * time.Minute, 0},
 	} {
 		tx, err := db.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO op.notice_attempts (id, incident_id, kind, channel, status, delivery_status, claimed_at, settled_at)
-			VALUES (uuidv7(), $1, 'helper_on_the_way', 'sms', $2, nullif($3, ''), now() - $4 * interval '1 second', CASE WHEN $2 <> 'claimed' THEN now() END)`,
-			r.incident.String(), c.status, c.delivery, c.age.Seconds()); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO op.notice_attempts (id, incident_id, kind, channel, status, claimed_at, settled_at, delivery_status, delivery_final, delivery_at)
+			VALUES (uuidv7(), $1, 'helper_on_the_way', 'sms', $2, now() - $3 * interval '1 second', CASE WHEN $2 <> 'claimed' THEN now() END,
+				nullif($4, ''), $5, CASE WHEN $6::float8 >= 0 THEN now() - $6::float8 * interval '1 second' END)`,
+			r.incident.String(), c.status, c.age.Seconds(), c.report, c.final, c.sinceReported.Seconds()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, "SET LOCAL ROLE op_readonly"); err != nil {
 			t.Fatal(err)
 		}
 		if tag, err := tx.Exec(ctx, query); err != nil || tag.RowsAffected() != int64(c.want) {
-			t.Errorf("%s %q after %s: %d callers, want %d: %v", c.status, c.delivery, c.age, tag.RowsAffected(), c.want, err)
+			t.Errorf("%s for %s with the report %q (%s ago): %d callers, want %d: %v", c.status, c.age, c.report, c.sinceReported, tag.RowsAffected(), c.want, err)
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)

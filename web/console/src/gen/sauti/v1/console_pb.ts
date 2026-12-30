@@ -685,8 +685,9 @@ export const TaskCountsSchema: GenMessage<TaskCounts> = /*@__PURE__*/
  */
 export type BoardSnapshot = Message<"sauti.v1.BoardSnapshot"> & {
   /**
-   * Counted by the database, and larger for each later read. Of two boards, the one with
-   * the larger number is the newer one, whatever their times say: a clock can be set back.
+   * Given by the database, and larger for each later read. Of two boards, the one with the
+   * larger number is the newer one, whatever their times say: a clock can be set back. It
+   * has gaps.
    *
    * @generated from field: int64 sequence = 1;
    */

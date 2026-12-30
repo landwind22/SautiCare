@@ -49,8 +49,8 @@ function payloadText(payloadJson: string, key: string): string {
 
 /** The code stands in for a centre that has left the gazetteer. */
 /**
- * Dispatch tells the caller of the first centre that takes the case, and of none once the
- * patient has left the scene.
+ * Dispatch tells the caller of one centre, and of none once the patient has left the scene.
+ * If two took the case before it looked, that can be either.
  */
 function callerIsToldOfCentre(state: string, forwards: ForwardView[]): boolean {
   return (
@@ -489,7 +489,7 @@ export function IncidentDrawer({
                             consequence={
                               callerIsToldOfCentre(inc.state, detail.forwards)
                                 ? "Sauti calls no other health centre for this case, and tries to tell the caller by SMS that this one has the request. The search for a responder goes on. This cannot be undone."
-                                : "Sauti calls no other health centre for this case. It sends the caller no SMS about this one, so tell them yourself. This cannot be undone."
+                                : "Sauti calls no other health centre for this case. It may not tell the caller about this one, so tell them yourself. This cannot be undone."
                             }
                             confirmLabel="Record that it takes the case"
                             onConfirm={() => forwardMut.mutate(fw)}

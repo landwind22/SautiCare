@@ -17,18 +17,24 @@ dispatch-worker sends alerts, stand-downs, caller notices, facility SMS and expi
 - dispatch-worker's log has one line for each message that did not go: `alert SMS not sent`, `caller SMS not sent`, `facility SMS not sent` or `availability reminder failed`. The line names the incident and the provider's reason, never the number.
 - As `op_readonly`: `SELECT status, count(*) FROM op.alert_attempts WHERE channel = 'sms' AND claimed_at > now() - interval '30 minutes' GROUP BY status;` (also `op.notice_attempts` and `op.forward_attempts`).
 - Delivery reports: `SELECT delivery_status, delivery_failure, count(*) FROM op.alert_attempts WHERE delivery_at > now() - interval '30 minutes' GROUP BY 1, 2;` (also `op.notice_attempts` and `op.forward_attempts`).
-- Callers whose SMS did not go out, or may not have, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator). Set `2 hours` to the time since the outage began. Run the query again every few minutes until SMS works, and once more two minutes after that, because a message is listed as `claimed` only after a minute. Such a message was not settled: dispatch-worker stopped, or it could not write the result. It may have gone out or not, and it is not sent again:
+- Callers whose SMS is not known to have arrived, for the coordinators' call-backs (as `op_readonly`; the console shows the caller's number to a coordinator). Set `2 hours` to the time since the outage began. Run the query every few minutes, and for the last time 15 minutes after SMS works again:
 
   ```sql
   SELECT i.reference, n.kind, n.status, n.delivery_status, n.claimed_at
     FROM op.notice_attempts n JOIN op.incidents i ON i.id = n.incident_id
-   WHERE n.claimed_at > now() - interval '2 hours'
-     AND (n.status IN ('failed', 'unknown') OR n.delivery_status IN ('Failed', 'Rejected', 'Expired')
-          OR (n.status = 'claimed' AND n.claimed_at < now() - interval '1 minute'))
+   WHERE greatest(n.claimed_at, n.delivery_at) > now() - interval '2 hours'
+     AND (n.status IN ('failed', 'unknown')
+          OR (n.status = 'claimed' AND n.claimed_at < now() - interval '1 minute')
+          OR (n.status = 'sent' AND n.delivery_status IS DISTINCT FROM 'Success'
+              AND (n.delivery_final OR n.claimed_at < now() - interval '10 minutes')))
    ORDER BY n.claimed_at;
   ```
 
-  The list has only messages that Sauti tried to send. A health centre that took the case by phone after another one, or after the patient left the scene, causes no SMS to the caller, so nothing is listed for it. The coordinator who records it tells the caller.
+  - **`claimed` for more than a minute:** nobody settled the message. dispatch-worker stopped, or it could not write the result. The message may have gone out or not, and it is not sent again.
+  - **`sent` with a final report other than `Success`:** the message did not reach the telephone, for example because it was off (`AbsentSubscriber`).
+  - **`sent` for more than ten minutes without a final report:** the provider took the message, and nothing says that it arrived. If the provider sends no reports at all, the list has every caller.
+
+  The list has only messages that Sauti tried to send. If a health centre took the case by phone after another one, or after the patient left the scene, there is as a rule no SMS that names it, and so nothing here. The coordinator who records it tells the caller.
 - intake-gw's delivery-report callback answers 503 when it cannot store a report; the provider then retries.
 
 ## Impact

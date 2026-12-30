@@ -600,7 +600,7 @@ func (s *Store) ConsoleBoardSnapshot(ctx context.Context, includeTerminal bool, 
 		ActiveIncidents: int(cntRow.ActiveIncidents),
 		Truncated:       totalPool > len(incidents),
 		ServerTime:      moment.Now.Time.UTC(),
-		Sequence:        moment.Finished,
+		Sequence:        moment.Sequence,
 	}, nil
 }
 

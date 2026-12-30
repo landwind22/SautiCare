@@ -29,7 +29,7 @@ const DEAD_AFTER_MS = 40_000;
 const WATCH_EVERY_MS = 5_000;
 
 interface Version {
-  /** The database counts it, and a later board has a larger one. It alone tells the order. */
+  /** The database gives it, and a later board has a larger one. It alone tells the order. */
   sequence: bigint;
   /** On the server's clock, which can be set back. */
   serverMs: number;
