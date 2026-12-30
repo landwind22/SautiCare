@@ -86,7 +86,7 @@ export function useBoardStream(
 
   /** Asks for the board, and shows it unless a newer one has come meanwhile. */
   const read = useCallback(
-    (failed: (err: unknown) => void, options?: CallOptions) => {
+    function ask(failed: (err: unknown) => void, options?: CallOptions): Promise<boolean> {
       const askedAt = moment();
       const before = shownRef.current;
       const list = listRef.current;
@@ -108,8 +108,11 @@ export function useBoardStream(
           // from a lower number since, because it was restored from a copy.
           if (!shown || shown === before || version.sequence >= shown.sequence) {
             show(board, version);
+            return true;
           }
-          return true;
+          // The shown board has the larger number and the earlier time. It can be from before
+          // the database was restored, and the answer to a question asked now can tell.
+          return version.serverMs > shown.serverMs ? ask(failed, options) : true;
         },
         (err) => {
           if (listRef.current !== list) return true;

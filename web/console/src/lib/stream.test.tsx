@@ -318,7 +318,7 @@ describe("useBoardStream", () => {
       await pass(5_000);
       await send(0, 2);
       await answers[0]?.ok(9);
-      expect(active()).toBe(2);
+      expect([active(), answers.length]).toEqual([2, 1]);
     });
 
     // Boards that are only a little ahead of the clock look like fresh ones.
@@ -454,6 +454,31 @@ describe("useBoardStream", () => {
       await send(0, 5);
       expect([active(), age(), answers.length]).toEqual([5, 0, 3]);
     });
+
+    // It is earlier than the board that is shown, or a little later and so without a sign.
+    it.each([1_400, 800])(
+      "asks again when such a board, %d ms old, comes before an answer",
+      async (lateMs) => {
+        await send(0, 1);
+        await answers[0]?.ok(1);
+        lost = 1_000_000n;
+        await pass(1_000);
+        await refresh();
+        await answers[1]?.ok(2);
+        await pass(1_000);
+        await send(1_500, 3); // an older one, so the console asks
+        expect([active(), answers.length]).toEqual([2, 3]);
+        await send(lateMs, 4, ahead, 0n);
+        expect([active(), answers.length]).toEqual([4, 3]);
+        await answers[2]?.ok(5);
+        expect(answers.length).toBe(4);
+        await answers[3]?.ok(6);
+        expect([active(), age()]).toEqual([6, 0]);
+        await pass(15_000);
+        await send(0, 7);
+        expect([active(), age(), answers.length]).toEqual([7, 0, 4]);
+      },
+    );
 
     it("shows an answer after the database was restored and counts from a lower number", async () => {
       await send(0, 1);
