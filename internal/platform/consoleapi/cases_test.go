@@ -135,7 +135,9 @@ func TestACaseThatCannotBeEnteredSaysWhy(t *testing.T) {
 			t.Errorf("%s: %v, want %v about %q", name, err, c.want, c.say)
 		}
 	}
-	if l := logged.String(); strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") || strings.Contains(l, "772") || strings.Contains(l, "the well") {
+	// Not the first digits of the number: a random staff ID can have "772" too.
+	if l := logged.String(); strings.Count(l, "level=ERROR") != 1 || !strings.Contains(l, "unexpected EOF") ||
+		strings.Contains(l, "123456") || strings.Contains(l, "123 456") || strings.Contains(l, "the well") {
 		t.Errorf("log: %s", l)
 	}
 	if _, err := s.EnterCase(context.Background(), caseRequest()); code(err) != connect.CodeUnauthenticated {
