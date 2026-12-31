@@ -16,6 +16,7 @@ func TestProductionDSNRequiresVerifiedTLS(t *testing.T) {
 		"postgres://op@db.example.ug:5432/sauti?sslmode=require",
 		"postgres://op@db.example.ug:5432/sauti?sslmode=verify-ca",
 		"postgres://op@db.example.ug:5432/sauti",
+		"host=db.example.ug,/var/run/postgresql user=op dbname=sauti sslmode=verify-full",
 	} {
 		if err := RequireVerifiedTLS(dsn); err == nil {
 			t.Errorf("accepted %s", dsn)

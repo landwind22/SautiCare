@@ -116,7 +116,8 @@ type ServerConfig struct {
 	// Environment is SAUTI_ENV. StartGates is what Reliability and reports show.
 	Environment string
 	StartGates  config.StartGates
-	// CapabilityAwareForwarding is the gated flag of the same name. It stays off.
+	// CapabilityAwareForwarding is this console process's loaded gated flag of
+	// the same name. It is not a live reading of dispatch-worker. The flag stays off.
 	CapabilityAwareForwarding bool
 }
 

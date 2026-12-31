@@ -17,11 +17,11 @@ No other option is on record.
 
 ## Decision Outcome
 
-- Production refuses a store DSN that does not use `sslmode=verify-full`. PostgreSQL 18 documents `verify-full` as the mode that checks both the certificate and the host name (checked 2026-12-31). Laboratory DSNs keep `sslmode=disable`.
-- Store pools and one-shot connections set a 5 second connect timeout.
+- Production refuses a store DSN that does not use `sslmode=verify-full` on every address pgx may try, including a Unix-socket fallback. PostgreSQL 18 documents `verify-full` as the mode that checks both the certificate and the host name (checked 2026-12-31). Laboratory DSNs keep `sslmode=disable`.
+- Store pools and one-shot connections set a 5 second connect timeout for each address.
 - Admin listeners of intake-gw, ivr-controller, dispatch-worker, outbox-relay and console-api bound header, read, write and idle time. The public intake listener also bounds idle keep-alive.
 - console-api exports `sauti_db_connections_in_use` and `sauti_db_connections_max` for its operational pool.
-- The board reads `capability_aware_forwarding` from the gated flag, which stays off.
+- The board reads `capability_aware_forwarding` from this console process's loaded gated flag, which stays off. The label names that console flag.
 - `scripts/ci/binary-smoke.sh` supplies the prerequisites of each command and requires the expected production-refusal text.
 - The console reverse-proxy template speaks TLS 1.3 only.
 - Unit and integration CI fail when the race detector cannot run.

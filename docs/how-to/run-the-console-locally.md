@@ -23,7 +23,7 @@ export SAUTI_CONSOLE_DEV_AUTH=true
 # SAUTI_OP_DSN, SAUTI_OP_SESSION_DSN, optional SAUTI_OP_READONLY_DSN,
 # SAUTI_CONFIG_DIR and SAUTI_DEVKEYS_DIR must also be set.
 # Laboratory DSNs may use sslmode=disable. Production refuses a DSN that is
-# not sslmode=verify-full (ADR-0081).
+# not sslmode=verify-full on every address it may try (ADR-0081).
 go run ./cmd/console-api
 ```
 
