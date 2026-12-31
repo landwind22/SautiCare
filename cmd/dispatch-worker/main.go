@@ -82,12 +82,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if senv == "production" {
-		if err := checkProductionSMS(); err != nil {
-			return err
-		}
-		if err := cfg.ProductionReady(); err != nil {
-			return err
-		}
+		return refuseProduction(cfg)
 	}
 	dsn, err := env.Required("SAUTI_OP_DSN")
 	if err != nil {
@@ -299,6 +294,19 @@ type messenger interface {
 // numbers). With Africa's Talking credentials the worker sends real SMS
 // (the sandbox by default); without them it simulates delivery, logging
 // identifiers only (development and tests). Either way the results are counted.
+// refuseProduction is the production start gate. It runs before the worker
+// opens the operational store, so a host without OpenBao never connects
+// (ADR-0078).
+func refuseProduction(cfg config.Bundle) error {
+	if err := checkProductionSMS(); err != nil {
+		return err
+	}
+	if err := cfg.ProductionReady(); err != nil {
+		return err
+	}
+	return errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")
+}
+
 func pickMessenger(senv, apiKey string, real func() (messenger, error), reg *metrics.Registry, log *slog.Logger) (smsResults, error) {
 	if senv == "production" {
 		return smsResults{}, errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")

@@ -657,6 +657,17 @@ function showPhase(down) {
 // ends that run on the page: a reset here or in another browser, a start
 // that failed, a run the page has not seen. A failed poll changes nothing,
 // so the next successful one still sees whatever happened meanwhile.
+function showStartGates(data) {
+  const el = $("#start-gates");
+  if (!el) return;
+  const flags = Array.isArray(data.gated_flags_on) && data.gated_flags_on.length
+    ? data.gated_flags_on.join(", ")
+    : "none";
+  const ready = data.production_ready ? "yes" : "no";
+  const speech = data.speech_assist ? "on" : "off";
+  el.textContent = `Development mode. Protocol ${data.protocol_status || "unknown"}. Production ready: ${ready}. Gated flags on: ${flags}. Speech assist: ${speech}.`;
+}
+
 async function pollState() {
   const { status, data } = await api("GET", "api/state");
   app.lost = status !== 200;
@@ -668,6 +679,7 @@ async function pollState() {
   if (data.codes) app.codes = data.codes;
   if (data.map) app.map = data.map;
   if (data.dispatch?.cascadeTimeoutMs) app.timeoutMs = data.dispatch.cascadeTimeoutMs;
+  showStartGates(data);
   if (data.arrivalEverySec && document.activeElement !== $("#arrival-pace")) $("#arrival-pace").value = String(data.arrivalEverySec);
   if (data.phase === "ready" && data.phones) {
     const changed = JSON.stringify(data.phones) !== JSON.stringify(app.phones) || was !== "ready";

@@ -427,6 +427,33 @@ func TestStateCarriesTheGazetteerMap(t *testing.T) {
 	}
 }
 
+func TestStateShowsStartGates(t *testing.T) {
+	cfg, err := config.Load(os.DirFS("../../config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(context.Background(), options{}, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg, location.File{}, mapView{})
+	rec := httptest.NewRecorder()
+	a.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var got struct {
+		Environment          string   `json:"environment"`
+		Laboratory           bool     `json:"laboratory"`
+		ObservedOnly         bool     `json:"observed_only"`
+		ModelledHealthImpact bool     `json:"modelled_health_impact"`
+		ProductionReady      bool     `json:"production_ready"`
+		ProtocolStatus       string   `json:"protocol_status"`
+		GatedFlagsOn         []string `json:"gated_flags_on"`
+		SpeechAssist         bool     `json:"speech_assist"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Environment != "dev" || !got.Laboratory || !got.ObservedOnly || got.ModelledHealthImpact ||
+		got.ProductionReady || got.ProtocolStatus != "pending" || got.SpeechAssist || len(got.GatedFlagsOn) != 0 {
+		t.Fatalf("/api/state start gates = %+v", got)
+	}
+}
+
 // Each board incident keeps the gazetteer IDs of its ward and landmark beside
 // their names, so the map can place it; a free-text landmark keeps its code.
 func TestBoardKeepsPlaceIDsBesideNames(t *testing.T) {

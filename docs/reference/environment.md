@@ -6,7 +6,7 @@ Processes read deployment settings from the environment (12-factor), so a later 
 
 | Variable | Used by | Meaning | Default |
 |---|---|---|---|
-| `SAUTI_ENV` | all | `dev`, `test` or `production`, spelt exactly so. With anything else, or unset, a process does not start: a live host must not fall back to development behaviour. Production refuses dev keys and pending protocol content; `sautictl demo m0` requires `dev` or `test` | — (required) |
+| `SAUTI_ENV` | all | `dev`, `test` or `production`, spelt exactly so. With anything else, or unset, a process does not start: a live host must not fall back to development behaviour. Production refuses dev keys, pending protocol content and every gated flag that is on ([ADR-0078](../adr/ADR-0078-production-start-gated-flags.md)); `sautictl demo m0` requires `dev` or `test`. `asr-eval` and `landmark-eval` accept only `dev` or `test`. `cmd/demo` may run with `SAUTI_ENV` unset, because the Hugging Face Space does not set it; it still refuses `production` ([ADR-0039](../adr/ADR-0039-public-demo-on-hugging-face.md)) | — (required, except the public demo) |
 | `SAUTI_CONFIG_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api, ems-link | path to `config/` | `config` |
 | `SAUTI_DEVKEYS_DIR` | intake-gw, ivr-controller, outbox-relay, dispatch-worker, console-api | development key directory (`sautictl dev-keygen`) | `.devkeys` |
 | `SAUTI_OP_DSN` | intake-gw (`op_intake`), ivr-controller (`op_ivr`), outbox-relay (`op_relay`), dispatch-worker (`op_dispatch`), console-api (`op_console`) | operational store DSN, least-privileged role | — (required) |

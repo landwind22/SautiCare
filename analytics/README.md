@@ -2,6 +2,8 @@
 
 **Planned, M6.** Nothing is built here yet.
 
+The dashboards that exist today, the console Reliability tab, the MoH and financing reports, and the public demo analytics, stay observed-only. They also show the laboratory start gates ([ADR-0079](../docs/adr/ADR-0079-dashboards-show-start-gates.md)).
+
 Work done inside the analytic enclave: notebooks, metric SQL and the disclosure-control scripts that check outputs before release (spec §5). The primary analysis is descriptive; PyMC is for labelled exploratory work only (spec §2, D6).
 
 - **Milestone:** M6 Research data (`docs/superpowers/plans/2026-11-12-phased-roadmap.md`, phase 7: "metric SQL and fixtures", "disclosure control"; spec §11, M6).

@@ -304,7 +304,7 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		defer lifecycle.Close(pool.Close)
-		if cases, err = caseDesk(ctx, cfg, opstore.New(pool), keys); err != nil {
+		if cases, err = caseDesk(ctx, cfg, opstore.New(pool), keys, senv == "production"); err != nil {
 			return err
 		}
 		ready["op_intake_db"] = pool.Ping
@@ -332,6 +332,8 @@ func run(log *slog.Logger) error {
 		EMS:                ems,
 		DeskCallsOn:        cfg.Flags.EMSDeskNotify,
 		Cases:              cases,
+		Environment:        senv,
+		StartGates:         cfg.StartGates(),
 	})
 	if err != nil {
 		return err
@@ -395,7 +397,7 @@ func newAPIServer(addr string, h *consoleapi.Handler, reg *metrics.Registry) *ht
 
 // caseDesk builds intake as intake-gw does, with the same rules, places and
 // checks, so a case that 912 phones in is decided on like a caller's.
-func caseDesk(ctx context.Context, cfg config.Bundle, store *opstore.Store, keys crypto.KeyProvider) (consoleapi.CaseDesk, error) {
+func caseDesk(ctx context.Context, cfg config.Bundle, store *opstore.Store, keys crypto.KeyProvider, production bool) (consoleapi.CaseDesk, error) {
 	root := env.Default("SAUTI_RULES_ROOT", ".")
 	doc, sig, err := wiring.ReadTriageBundle(root, cfg.Triage.RulesFile)
 	if err != nil {
@@ -406,7 +408,7 @@ func caseDesk(ctx context.Context, cfg config.Bundle, store *opstore.Store, keys
 		return nil, err
 	}
 	built, err := wiring.BuildIntake(ctx, wiring.IntakeOptions{Config: cfg, Store: store, Keys: keys, Rand: rand.Reader,
-		TriageDoc: doc, TriageSig: sig, Expectations: exp})
+		TriageDoc: doc, TriageSig: sig, Expectations: exp, Production: production})
 	if err != nil {
 		return nil, fmt.Errorf("console-api: ems_phoned_cases: %w", err)
 	}

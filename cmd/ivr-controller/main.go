@@ -59,7 +59,14 @@ import (
 // speechAssist stays unread on the live call path: keypad Tool 1 is
 // required, the ARI client cannot record (ADR-0023), and speech_assist
 // remains false. BuildSpeechAssist still runs so the flag is enforced at
-// start-up (ADR-0052).
+// start-up (ADR-0052). Production takes the same path before OpenBao
+// (ADR-0078).
+func refuseProductionSpeech(cfg config.Bundle, senv string) error {
+	if _, err := wiring.BuildSpeechAssist(cfg, senv, os.Getenv("SAUTI_ASR_URL")); err != nil {
+		return err
+	}
+	return wiring.RefuseLiveSpeechAssist(cfg)
+}
 
 func main() {
 	log := logging.Setup(os.Stderr)
@@ -116,6 +123,9 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		if err := cfg.ProductionReady(); err != nil {
+			return err
+		}
+		if err := refuseProductionSpeech(cfg, senv); err != nil {
 			return err
 		}
 		return errors.New("ivr-controller: production key provider (OpenBao) arrives in P0; refusing to start")

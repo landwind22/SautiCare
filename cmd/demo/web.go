@@ -186,8 +186,12 @@ func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	st, phase, run := a.st, a.phase, a.run
 	a.mu.Unlock()
+	gates := a.cfg.StartGates()
 	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": a.cfg.FrontDoor.USSDCode, "incident": incidentCode},
-		"map": a.geo, "dispatch": map[string]int64{"cascadeTimeoutMs": a.cfg.Dispatch.CascadeTimeout.Milliseconds()}}
+		"map": a.geo, "dispatch": map[string]int64{"cascadeTimeoutMs": a.cfg.Dispatch.CascadeTimeout.Milliseconds()},
+		"environment": "dev", "laboratory": true, "observed_only": true, "modelled_health_impact": false,
+		"production_ready": gates.ProductionReady, "protocol_status": gates.ProtocolStatus,
+		"gated_flags_on": gates.GatedFlagsOn, "speech_assist": gates.SpeechAssist}
 	if st != nil {
 		phones := make([]phone, len(st.phones))
 		for i, p := range st.phones {

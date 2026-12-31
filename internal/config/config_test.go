@@ -176,6 +176,31 @@ func TestProductionReadyFailsWhilePending(t *testing.T) {
 	}
 }
 
+func TestCommittedGatedFlagsStayOff(t *testing.T) {
+	if on := repoConfig(t).Flags.On(); len(on) != 0 {
+		t.Fatalf("committed gated flags on: %v", on)
+	}
+}
+
+func TestStartGatesStayLaboratory(t *testing.T) {
+	g := repoConfig(t).StartGates()
+	if g.ProductionReady || g.SpeechAssist || g.ProtocolStatus != "pending" || len(g.GatedFlagsOn) != 0 {
+		t.Fatalf("repo start gates = %+v", g)
+	}
+}
+
+func TestProductionReadyRefusesAGatedFlag(t *testing.T) {
+	fs := minimalFS()
+	fs["gated/flags.yaml"] = &fstest.MapFile{Data: []byte("android_app: true\ncaller_link: false\nspeech_assist: false\napp_api: false\n")}
+	b, err := Load(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ProductionReady(); !errors.Is(err, ErrNotProductionReady) || !strings.Contains(err.Error(), "android_app") {
+		t.Fatalf("ProductionReady with android_app on = %v", err)
+	}
+}
+
 // The adapter falls back to the English error screen; without it a caller
 // whose request fails would get an empty END screen and no voice line.
 func TestProductionReadyRequiresEnglishErrorScreen(t *testing.T) {

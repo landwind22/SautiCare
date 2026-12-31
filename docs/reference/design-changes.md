@@ -1,6 +1,6 @@
 # Design changes since 24 December 2026
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and that only the newest pull request has no time)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-31 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that each decision and migration is named here, and that only the newest pull request has no time)
 
 This page says which decision, pull request and migration belong to each change of the design, from PR 34 on. The [decision records](../adr/README.md) say why. [Traceability](../traceability.md) names the test that proves each rule. PR 31 and PR 32 have a [record of their own](post-merge-pr31-pr32.md).
 
@@ -39,6 +39,9 @@ Use this table when an older document, plan or review disagrees with the code.
 | The reference to a person who makes a data-subject request | It could be their telephone number | A telephone number is refused. What a reference looks like is [decision D-8](open-decisions.md#d-8-what-a-reference-to-a-person-looks-like) | open |
 | A change that CodeRabbit has not reviewed | It could merge 30 minutes after the push | It can merge 30 minutes after somebody asked for the review, and not at all if nobody asked | [ADR-0074](../adr/ADR-0074-no-unreviewed-merge-without-a-request.md) |
 | 912, the ambulance service | No link | A draft contract, a sandbox and three ways to work together. All are off, and 912 has not agreed to them | [ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md) to [ADR-0066](../adr/ADR-0066-only-a-clear-no-shows-that-912-has-nothing.md), [ADR-0073](../adr/ADR-0073-people-and-telephones-before-messages.md) |
+| Console cookies and browser headers | Laboratory cookies had no prefix. CSP allowed a `<base>` tag and plugins from this host. Production HSTS on console-api was one year | Laboratory cookies use `__Secure-`. Production cookies keep `__Host-`. CSP names `object-src 'none'` and `base-uri 'none'`. Production HSTS is two years | [ADR-0077](../adr/ADR-0077-console-browser-security-asvs-5.md) |
+| Production start and gated flags | Production readiness ignored the gated flags. Eval tools refused only the word `production`. The voice controller skipped the speech-assist checks on the production path. The dispatch worker opened the store before it refused missing OpenBao keys. CI built the binaries and did not start them | Production refuses every gated flag that is on. Eval tools require `SAUTI_ENV` of `dev` or `test`. The voice controller and the dispatch worker refuse on the production path before they open keys or the store. CI starts each production-facing binary and requires a refuse | [ADR-0078](../adr/ADR-0078-production-start-gated-flags.md) |
+| Dashboard start gates | Reliability, the study reports and the demo analytics showed observed counters only | Those pages show environment, pending protocol, production readiness, gated flags that are on, and speech assist | [ADR-0079](../adr/ADR-0079-dashboards-show-start-gates.md) |
 
 Two things have not changed. Triage is a signed table of rules, and no model takes part in it ([ADR-0019](../adr/ADR-0019-signed-triage-decision-table.md)). Callers are never charged ([ADR-0059](../adr/ADR-0059-payment-rails-payouts-and-planning-assumptions.md)).
 

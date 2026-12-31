@@ -22,7 +22,7 @@ Sauti processes health data about people in emergencies, including children, so 
 
 **Post-quantum position.** Checkpoints use ML-DSA-65 now, because the audit and analytic records are kept for five years and NIST IR 8547 retires quantum-vulnerable signatures after 2030. TLS with the X25519MLKEM768 hybrid key exchange arrives with the P0 infrastructure.
 
-Requirement-level evidence for the ASVS 5.0 claim is in [`docs/reference/asvs-5.0-checklist.md`](../reference/asvs-5.0-checklist.md). That checklist is governance evidence, not a penetration test.
+Requirement-level evidence for the ASVS 5.0 claim is in [`docs/reference/asvs-5.0-checklist.md`](../reference/asvs-5.0-checklist.md). That checklist is governance evidence, not a penetration test. Cookie and browser-header rules of December 2026 are in [ADR-0077](../adr/ADR-0077-console-browser-security-asvs-5.md). [Production readiness, December 2026](production-readiness-2026-12.md) records what still blocks go-live.
 
 **Known gaps (tracked).**
 - The draft link with 912 is not live ([ADR-0062](../adr/ADR-0062-ems-link-contract-and-sandbox.md), threat T-042). It has mutual TLS, known public keys, limits for each partner and closed content. Real certificates, hosts in Uganda, alerts on a silent partner, a data-sharing agreement and the DPO's approval are still missing.
@@ -32,5 +32,6 @@ Requirement-level evidence for the ASVS 5.0 claim is in [`docs/reference/asvs-5.
 - `op_readonly` can read the type, the incident and the person of each entry that waits in or went through the outbox. The Data Protection Officer must accept that before go-live, or the check needs a role of its own.
 - Nothing deletes old records yet. The retention agent on live stores is milestone M6 ([stores](../reference/stores.md#retention)).
 - Production key management (OpenBao + HSM), mTLS and a deployed IdP arrive in P0. Production console-api now refuses a missing or non-https OIDC issuer before the OpenBao refuse.
-- Processes refuse `SAUTI_ENV=production` until protocol content is approved and OpenBao exists.
+- Processes refuse `SAUTI_ENV=production` until protocol content is approved, every gated flag is off, and OpenBao exists ([ADR-0078](../adr/ADR-0078-production-start-gated-flags.md)).
+- Dashboards show those start gates. The snapshot holds no secret and no caller number ([ADR-0079](../adr/ADR-0079-dashboards-show-start-gates.md)).
 - The independent penetration test happens before go-live (M7) and is not claimed here.

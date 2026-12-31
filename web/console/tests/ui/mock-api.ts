@@ -24,9 +24,11 @@ const CSP = [
   "font-src 'self'",
   "connect-src 'self'",
   "worker-src 'self' blob:",
+  "object-src 'none'",
   "frame-ancestors 'none'",
-  "base-uri 'self'",
+  "base-uri 'none'",
   "form-action 'self'",
+  "report-uri /api/v1/csp-report",
 ].join("; ");
 
 type Scenario = "busy" | "empty" | "down" | "expiring" | "suspended" | "ems_lost" | "ems_late";
@@ -573,6 +575,12 @@ const OPS = {
   observed_only: true,
   modelled_health_impact: false,
   audit_pipeline_separate: true,
+  environment: "dev",
+  laboratory: true,
+  production_ready: false,
+  protocol_status: "pending",
+  gated_flags_on: [] as string[],
+  speech_assist: false,
   console: {
     rpc_requests: 18422,
     rpc_errors: 3,
