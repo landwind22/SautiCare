@@ -277,8 +277,7 @@ func (g *dispatchGauges) readOverdue(ctx context.Context, r overdueReader) error
 // bounded, so a client cannot hold one open wherever SAUTI_ADMIN_ADDR
 // exposes the listener; writes allow for the 2 s health checks.
 func adminServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second,
-		WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	return health.AdminServer(addr, h)
 }
 
 // messenger is what dispatch-worker sends: alerts and stand-downs,
@@ -302,6 +301,13 @@ func refuseProduction(cfg config.Bundle) error {
 		return err
 	}
 	if err := cfg.ProductionReady(); err != nil {
+		return err
+	}
+	dsn, err := env.Required("SAUTI_OP_DSN")
+	if err != nil {
+		return err
+	}
+	if err := pg.RequireVerifiedTLS(dsn); err != nil {
 		return err
 	}
 	return errors.New("dispatch-worker: production key provider (OpenBao) arrives in P0; refusing to start")

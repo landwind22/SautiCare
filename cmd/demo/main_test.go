@@ -72,6 +72,9 @@ func TestRefusesProductionAndRealProviders(t *testing.T) {
 			t.Errorf("%s: run = %v, want a refusal", bad, err)
 		}
 	}
+	if err := checkEnvironment([]string{"SAUTI_OP_DSN=postgres://op@db/sauti", "SAUTI_ENV=production"}); err == nil || !strings.Contains(err.Error(), "SAUTI_ENV") {
+		t.Errorf("production with a leftover DSN = %v", err)
+	}
 	for _, ok := range [][]string{{"PATH=/usr/bin"}, {"SAUTI_ENV=dev"}, {"SAUTI_ENV=test"}, {"SAUTI_ENV="}, {"SAUTI_TEST_PG_DSN=postgres://x@h/db"}} {
 		if err := checkEnvironment(ok); err != nil {
 			t.Errorf("%v: %v", ok, err)

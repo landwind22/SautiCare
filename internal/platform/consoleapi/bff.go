@@ -116,6 +116,8 @@ type ServerConfig struct {
 	// Environment is SAUTI_ENV. StartGates is what Reliability and reports show.
 	Environment string
 	StartGates  config.StartGates
+	// CapabilityAwareForwarding is the gated flag of the same name. It stays off.
+	CapabilityAwareForwarding bool
 }
 
 // Handler serves the console. Register Close with the server's RegisterOnShutdown:

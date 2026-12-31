@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestEvalRefusesAutoLanguage(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "test")
@@ -18,21 +21,24 @@ func TestEvalRequiresDir(t *testing.T) {
 
 func TestEvalRefusesUnsetEnvironment(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "")
-	if err := runArgs([]string{"-dir", t.TempDir(), "-language", "en"}); err == nil {
-		t.Fatal("unset SAUTI_ENV accepted")
+	err := runArgs([]string{"-dir", t.TempDir(), "-language", "en"})
+	if err == nil || !strings.Contains(err.Error(), "SAUTI_ENV") {
+		t.Fatalf("unset SAUTI_ENV = %v", err)
 	}
 }
 
 func TestEvalRefusesProduction(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "production")
-	if err := runArgs([]string{"-dir", t.TempDir(), "-language", "en"}); err == nil {
-		t.Fatal("production accepted")
+	err := runArgs([]string{"-dir", t.TempDir(), "-language", "en"})
+	if err == nil || !strings.Contains(err.Error(), "production") {
+		t.Fatalf("production = %v", err)
 	}
 }
 
 func TestEvalSessionRefusesProduction(t *testing.T) {
 	t.Setenv("SAUTI_ENV", "production")
-	if err := runArgs([]string{"-dir", t.TempDir(), "-language", "en", "-session"}); err == nil {
-		t.Fatal("production session accepted")
+	err := runArgs([]string{"-dir", t.TempDir(), "-language", "en", "-session"})
+	if err == nil || !strings.Contains(err.Error(), "production") {
+		t.Fatalf("production session = %v", err)
 	}
 }

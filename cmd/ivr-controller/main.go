@@ -128,6 +128,13 @@ func run(log *slog.Logger) error {
 		if err := refuseProductionSpeech(cfg, senv); err != nil {
 			return err
 		}
+		dsn, err := env.Required("SAUTI_OP_DSN")
+		if err != nil {
+			return err
+		}
+		if err := pg.RequireVerifiedTLS(dsn); err != nil {
+			return err
+		}
 		return errors.New("ivr-controller: production key provider (OpenBao) arrives in P0; refusing to start")
 	}
 	if _, err := wiring.BuildSpeechAssist(cfg, senv, os.Getenv("SAUTI_ASR_URL")); err != nil {
@@ -217,7 +224,7 @@ func run(log *slog.Logger) error {
 		_, _ = w.Write([]byte(`{"status":"ok","speech_assist":"ok"}`))
 	})
 	admin.Handle("/metrics", reg.Handler())
-	adminSrv := &http.Server{Addr: env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9101"), Handler: admin, ReadHeaderTimeout: 2 * time.Second}
+	adminSrv := health.AdminServer(env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9101"), admin)
 
 	// Outbound calls (M2 Part B; scenarios 7–9, 11): an alert still pending
 	// after voice_fallback_after rings the responder; forwarded health centres

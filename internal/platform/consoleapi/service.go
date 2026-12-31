@@ -46,7 +46,6 @@ const (
 	maxStreamsPerSession   = 8
 	defaultListLimit       = 200
 	defaultHistoryLimit    = 50
-	capabilityForwarding   = false
 )
 
 var errReportingUnavailable = errors.New("reporting store is not configured")
@@ -240,7 +239,7 @@ func (s *Service) buildRawSnapshot(ctx context.Context, includeTerminal bool) (*
 			ExpiringCertifications: toInt32(snap.Counts.ExpiringCertifications),
 		},
 		Tool4Status:               followup.Tool4Status,
-		CapabilityAwareForwarding: capabilityForwarding,
+		CapabilityAwareForwarding: s.cfg.CapabilityAwareForwarding,
 		TotalActiveCount:          toInt32(snap.ActiveIncidents),
 		Truncated:                 snap.Truncated,
 	}

@@ -29,4 +29,4 @@ The IDs are those of version 5.0.0. They were compared with the published text o
 | V16.4.3 | Logs sent to a separate system | gap | pgAudit and a log on another machine are P0 |
 | V16.5.1 | A general message for an unexpected error, with no internal detail | evidence | `internal/platform/consoleapi/faults_test.go::TestReportErrorsKeepTheStoreToThemselves`, `::TestAnUnexpectedFailureIsInTheLog` |
 
-Gaps that stay fail-closed: production OpenBao, Uganda hosting, recorded IVR prompts, live OIDC IdP, pending protocol content, gated flags that stay off ([ADR-0078](../adr/ADR-0078-production-start-gated-flags.md)), and the independent pentest.
+Gaps that stay fail-closed: production OpenBao, Uganda hosting, recorded IVR prompts, live OIDC IdP, pending protocol content, gated flags that stay off ([ADR-0078](../adr/ADR-0078-production-start-gated-flags.md)), production store TLS certificates ([ADR-0081](../adr/ADR-0081-production-store-tls-and-runtime-bounds.md)), and the independent pentest.

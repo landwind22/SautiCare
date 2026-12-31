@@ -1,6 +1,6 @@
 # Metrics
 
-**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-30 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that the names, kinds and alerts agree with the code and the alert rules)
+**Type:** Reference (Diátaxis) · **Last updated:** 2026-12-31 · **Checked by:** `governance/tests/test_documents_follow_the_code.py` (that the names, kinds and alerts agree with the code and the alert rules)
 
 Every metric that a program of Sauti exports, and the alerts that read it. A program serves its metrics at `/metrics`, on the address in `SAUTI_ADMIN_ADDR` ([environment](environment.md)). Two differ: `ems-link serve` uses its flag `-admin`, and `asr-sidecar` uses `SAUTI_ASR_LISTEN`. An alert's name links to its runbook. The rules are in `build/prometheus/sauti-rules.yml`.
 
@@ -119,7 +119,7 @@ A counter starts again at 0 when its program starts. A metric with no alert is f
 | `sauti_http_request_duration_seconds` | histogram | HTTP request duration in seconds on the program. | [SautiConsoleAPILatencyHigh](../runbooks/console-api-operations.md) |
 | `sauti_http_requests_total` | counter | HTTP requests handled by the program. | [SautiConsoleAPIRequestsFailing](../runbooks/console-api-operations.md) |
 
-## dispatch-worker, intake-gw, ivr-controller and outbox-relay
+## console-api, dispatch-worker, intake-gw, ivr-controller and outbox-relay
 
 | Metric | Kind | Meaning | Alert |
 |---|---|---|---|

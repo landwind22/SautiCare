@@ -306,9 +306,15 @@ func TestProductionOpenBaoRefusesBeforeTheStore(t *testing.T) {
 	if err := cfg.ProductionReady(); err != nil {
 		t.Fatalf("approved fixture: %v", err)
 	}
+	t.Setenv("SAUTI_OP_DSN", "postgres://op_dispatch@db.example.ug:5432/sauti_operational?sslmode=verify-full")
 	err := refuseProduction(cfg)
 	if err == nil || !strings.Contains(err.Error(), "OpenBao") {
 		t.Fatalf("expected OpenBao refusal, got %v", err)
+	}
+	t.Setenv("SAUTI_OP_DSN", "postgres://op_dispatch@127.0.0.1:5432/sauti_operational?sslmode=disable")
+	err = refuseProduction(cfg)
+	if err == nil || !strings.Contains(err.Error(), "verify-full") {
+		t.Fatalf("expected TLS refusal, got %v", err)
 	}
 }
 

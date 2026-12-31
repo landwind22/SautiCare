@@ -79,6 +79,7 @@ Each record has the mandatory sections *Context and Problem Statement*, *Decisio
 | [ADR-0078](ADR-0078-production-start-gated-flags.md) | Production start refuses a gated flag that is on, and eval tools name their environment | Accepted | 2026-12-31 |
 | [ADR-0079](ADR-0079-dashboards-show-start-gates.md) | Dashboards and analytics show the laboratory start gates | Accepted | 2026-12-31 |
 | [ADR-0080](ADR-0080-production-analytics-carry-start-gates.md) | Production analytics carry the laboratory start gates | Accepted | 2026-12-31 |
+| [ADR-0081](ADR-0081-production-store-tls-and-runtime-bounds.md) | Production stores verify TLS, and runtime listeners stay bounded | Accepted | 2026-12-31 |
 
 ADR-0030 to ADR-0033 and ADR-0036 to ADR-0038 were reserved by the M3 and UX-hardening plans (`docs/superpowers/plans/`) and never written. What ADR-0036 was to decide is in ADR-0071 and ADR-0072. Do not use these numbers again.
 

@@ -110,6 +110,20 @@ func run(log *slog.Logger) error {
 		if err := checkProductionOpenBao(); err != nil {
 			return err
 		}
+		for _, key := range []string{"SAUTI_OP_DSN", "SAUTI_OP_SESSION_DSN"} {
+			dsn, err := env.Required(key)
+			if err != nil {
+				return err
+			}
+			if err := pg.RequireVerifiedTLS(dsn); err != nil {
+				return fmt.Errorf("console-api: %s: %w", key, err)
+			}
+		}
+		if roDSN := env.Default("SAUTI_OP_READONLY_DSN", ""); roDSN != "" {
+			if err := pg.RequireVerifiedTLS(roDSN); err != nil {
+				return fmt.Errorf("console-api: SAUTI_OP_READONLY_DSN: %w", err)
+			}
+		}
 	}
 
 	iss := env.Default("SAUTI_OIDC_ISSUER", "")
@@ -130,6 +144,9 @@ func run(log *slog.Logger) error {
 	}
 	defer lifecycle.Close(opPool.Close)
 	store := opstore.New(opPool)
+
+	reg := metrics.NewRegistry()
+	pg.ExportPool(reg, opPool)
 
 	sessDSN, err := env.Required("SAUTI_OP_SESSION_DSN")
 	if err != nil {
@@ -283,7 +300,6 @@ func run(log *slog.Logger) error {
 		}
 	}
 
-	reg := metrics.NewRegistry()
 	ready := map[string]health.Check{
 		"op_db":         func(c context.Context) error { return opPool.Ping(c) },
 		"op_session_db": func(c context.Context) error { return sessPool.Ping(c) },
@@ -310,30 +326,31 @@ func run(log *slog.Logger) error {
 		ready["op_intake_db"] = pool.Ping
 	}
 	handler, err := consoleapi.NewHandler(consoleapi.ServerConfig{
-		Store:              store,
-		SessionStore:       sessionStore,
-		ReportingStore:     repStore,
-		PhoneOpener:        envCrypto,
-		OIDC:               verifier,
-		DPoP:               dpop,
-		DevAuth:            devAuth,
-		Metrics:            reg,
-		Logger:             log,
-		SecureCookies:      senv == "production",
-		AllowedOrigins:     env.List("SAUTI_CONSOLE_ALLOWED_ORIGINS"),
-		TrustedProxyCIDRs:  trustedProxies,
-		TileOrigin:         env.Default("SAUTI_CONSOLE_TILE_ORIGIN", ""),
-		WebDir:             webDir,
-		Gazetteer:          gaz,
-		CostRates:          rates,
-		HasCostRates:       hasRates,
-		SessionIdleTimeout: idleTimeout,
-		StepUpMaxAge:       stepUpMaxAge,
-		EMS:                ems,
-		DeskCallsOn:        cfg.Flags.EMSDeskNotify,
-		Cases:              cases,
-		Environment:        senv,
-		StartGates:         cfg.StartGates(),
+		Store:                     store,
+		SessionStore:              sessionStore,
+		ReportingStore:            repStore,
+		PhoneOpener:               envCrypto,
+		OIDC:                      verifier,
+		DPoP:                      dpop,
+		DevAuth:                   devAuth,
+		Metrics:                   reg,
+		Logger:                    log,
+		SecureCookies:             senv == "production",
+		AllowedOrigins:            env.List("SAUTI_CONSOLE_ALLOWED_ORIGINS"),
+		TrustedProxyCIDRs:         trustedProxies,
+		TileOrigin:                env.Default("SAUTI_CONSOLE_TILE_ORIGIN", ""),
+		WebDir:                    webDir,
+		Gazetteer:                 gaz,
+		CostRates:                 rates,
+		HasCostRates:              hasRates,
+		SessionIdleTimeout:        idleTimeout,
+		StepUpMaxAge:              stepUpMaxAge,
+		EMS:                       ems,
+		DeskCallsOn:               cfg.Flags.EMSDeskNotify,
+		Cases:                     cases,
+		Environment:               senv,
+		StartGates:                cfg.StartGates(),
+		CapabilityAwareForwarding: cfg.Flags.CapabilityAwareForwarding,
 	})
 	if err != nil {
 		return err
@@ -346,13 +363,7 @@ func run(log *slog.Logger) error {
 	httpAddr := env.Default("SAUTI_HTTP_ADDR", "127.0.0.1:8081")
 	adminAddr := env.Default("SAUTI_ADMIN_ADDR", "127.0.0.1:9104")
 	apiSrv := newAPIServer(httpAddr, handler, reg)
-	adminSrv := &http.Server{
-		Addr:              adminAddr,
-		Handler:           adminMux,
-		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	adminSrv := health.AdminServer(adminAddr, adminMux)
 
 	errCh := make(chan error, 2)
 	go func() {
