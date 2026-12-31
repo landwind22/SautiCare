@@ -51,6 +51,7 @@ const INTERVAL_COLUMNS: Column<IntervalRow>[] = [
 function MoHReport({ rep }: { rep: GetMoHReportResponse }) {
   return (
     <div className="space-y-5">
+      {rep.disclaimer ? <p className="text-muted">{rep.disclaimer}</p> : null}
       <StatGrid label="Strategic Plan II indicators">
         <Stat label={`Total caseload (${rep.dhis2Period})`} value={rep.caseloadTotal} />
         <Stat
@@ -119,9 +120,10 @@ function Financing({ fin }: { fin: GetFinancingSummaryResponse }) {
     <Panel
       title={`Health financing & verified RBF claims (${fin.currency})`}
       description={
-        pendingM3
+        fin.disclaimer ||
+        (pendingM3
           ? "M3 arrival corroboration is pending; RBF verified claim counts are unavailable until arrival-grade and audit-reference evidence are wired."
-          : undefined
+          : undefined)
       }
       aside={<Badge tone="green">Caller fee: {formatUGX(fin.callerFeeUgx)}</Badge>}
     >

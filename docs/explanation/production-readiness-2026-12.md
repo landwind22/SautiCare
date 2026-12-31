@@ -42,7 +42,7 @@ Uganda commissioned a regional ambulance call and dispatch centre in Arua on 19 
 
 [ADR-0078](../adr/ADR-0078-production-start-gated-flags.md) records the production start gates that software can close: every gated flag stays off, eval tools require `SAUTI_ENV` of `dev` or `test`, the voice controller and the dispatch worker refuse on the production path before they open keys or the store, and CI starts each production-facing binary and requires a refuse. The public demo may still start with `SAUTI_ENV` unset.
 
-[ADR-0079](../adr/ADR-0079-dashboards-show-start-gates.md) records that the Reliability tab, the MoH and financing reports, and the demo analytics show those start gates. The readings do not make the system production-ready.
+[ADR-0079](../adr/ADR-0079-dashboards-show-start-gates.md) records that the Reliability tab and the MoH and financing dashboards show those start gates. [ADR-0080](../adr/ADR-0080-production-analytics-carry-start-gates.md) records that the MoH and financing report payloads, and `sautictl report` JSON, carry the same gates. The readings do not make the system production-ready.
 
 ## Gaps that still block go-live
 

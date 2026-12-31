@@ -16,8 +16,8 @@
 //	sautictl responder available --dsn <op_console DSN> --id <responder id> [--off]                                             (dev/CI only)
 //	sautictl dispatch status --dsn <op_readonly or op_console DSN> [--json]
 //	sautictl dispatch suspend|resume --dsn <op_console DSN> --reason <code> --staff <staff subject UUID> [--config config] [--yes]
-//	sautictl report moh-sp2 --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv] [--min-cell 5]
-//	sautictl report financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--rates config/cost_rates.yaml] [--format json] [--months 0] [--trained 0]
+//	sautictl report moh-sp2 --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--format json|csv] [--min-cell 5] [--config config]
+//	sautictl report financing --dsn <op_readonly DSN> --fy FY2026/27 [--quarter Q1-Q4] [--rates config/cost_rates.yaml] [--format json] [--months 0] [--trained 0] [--config config]
 //
 // Every --dsn falls back to SAUTI_DSN, which keeps a password out of the
 // shell's history.

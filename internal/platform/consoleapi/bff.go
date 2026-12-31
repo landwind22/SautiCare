@@ -861,7 +861,7 @@ func (b *bff) handleOpsSnapshot(w http.ResponseWriter, r *http.Request) {
 		"modelled_health_impact":  false,
 		"audit_pipeline_separate": true,
 		"environment":             b.cfg.Environment,
-		"laboratory":              b.cfg.Environment != "production" || !b.cfg.StartGates.ProductionReady,
+		"laboratory":              config.Laboratory(b.cfg.Environment, b.cfg.StartGates),
 		"production_ready":        b.cfg.StartGates.ProductionReady,
 		"protocol_status":         b.cfg.StartGates.ProtocolStatus,
 		"gated_flags_on":          flagsOn,

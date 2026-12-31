@@ -209,6 +209,50 @@ func (b Bundle) StartGates() StartGates {
 	}
 }
 
+// Laboratory reports whether this process is still a laboratory deployment.
+func Laboratory(environment string, g StartGates) bool {
+	return environment != "production" || !g.ProductionReady
+}
+
+// AnalyticsNote is the laboratory stamp that production analytics carry.
+// It holds no secret and no caller data (ADR-0080).
+func (g StartGates) AnalyticsNote(environment string) string {
+	env := environment
+	if env == "" {
+		env = "unset"
+	}
+	flags := "none"
+	if len(g.GatedFlagsOn) > 0 {
+		flags = strings.Join(g.GatedFlagsOn, ", ")
+	}
+	lab, ready, speech := "yes", "no", "off"
+	if !Laboratory(environment, g) {
+		lab = "no"
+	}
+	if g.ProductionReady {
+		ready = "yes"
+	}
+	if g.SpeechAssist {
+		speech = "on"
+	}
+	protocol := g.ProtocolStatus
+	if protocol == "" {
+		protocol = "unknown"
+	}
+	return fmt.Sprintf("Laboratory analytics. Environment %s. Laboratory: %s. Protocol %s. Production ready: %s. Gated flags on: %s. Speech assist: %s. This is not a production evaluation.",
+		env, lab, protocol, ready, flags, speech)
+}
+
+// StampDisclaimer appends the laboratory analytics note to an observed-only disclaimer.
+func StampDisclaimer(base, environment string, g StartGates) string {
+	note := g.AnalyticsNote(environment)
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return note
+	}
+	return base + " " + note
+}
+
 // Screens holds adapter-level caller copy, keyed by language ("en", "lg").
 // InternalError is the END screen given when a request cannot be processed:
 // it names the free voice line (fail safe to a human, rule 3.14).

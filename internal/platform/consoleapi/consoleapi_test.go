@@ -679,6 +679,9 @@ func TestConsoleAPISecurityRBACRevealAndStream(t *testing.T) {
 	if err != nil || !repRes.GetObservedOnly() || repRes.GetOutcomesAvailable() {
 		t.Fatalf("GetMoHReport unexpected: %+v err=%v", repRes, err)
 	}
+	if !strings.Contains(repRes.GetDisclaimer(), "Laboratory analytics") || !strings.Contains(repRes.GetDisclaimer(), "Protocol pending") {
+		t.Fatalf("GetMoHReport disclaimer missing laboratory start gates: %q", repRes.GetDisclaimer())
+	}
 	coordOps, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/ops/snapshot", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1018,6 +1021,11 @@ func TestGetFinancingSummaryMarksRBFPending(t *testing.T) {
 			TrainingCostPerResponderUG: 50000,
 		},
 		HasCostRates: true,
+		Environment:  "dev",
+		StartGates: config.StartGates{
+			ProtocolStatus: "pending",
+			GatedFlagsOn:   []string{},
+		},
 	})
 	ctx := oidc.WithPrincipal(context.Background(), oidc.Principal{
 		StaffID: uuid.NewV7(),
@@ -1032,6 +1040,9 @@ func TestGetFinancingSummaryMarksRBFPending(t *testing.T) {
 	}
 	if !strings.Contains(res.GetDisclaimer(), "M3 arrival corroboration is pending") {
 		t.Fatalf("expected disclaimer to flag pending M3 RBF corroboration, got %q", res.GetDisclaimer())
+	}
+	if !strings.Contains(res.GetDisclaimer(), "Laboratory analytics") {
+		t.Fatalf("financing disclaimer missing laboratory start gates: %q", res.GetDisclaimer())
 	}
 }
 

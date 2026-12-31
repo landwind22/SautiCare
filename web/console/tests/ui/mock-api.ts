@@ -552,6 +552,8 @@ const RPC: Record<string, Handler> = {
     mergedDuplicateCalls: 57,
     outbreakFlagged: 2,
     observedOnly: true,
+    disclaimer:
+      "Observed operational counts and server timestamps only; no modelled health impact (Model Card §6). Laboratory analytics. Environment dev. Laboratory: yes. Protocol pending. Production ready: no. Gated flags on: none. Speech assist: off. This is not a production evaluation.",
     callToDispatch: interval(1204, 94, 210),
     dispatchToAlert: interval(1190, 6.2, 14),
     dispatchToAccept: interval(1102, 71, 188),
@@ -563,7 +565,8 @@ const RPC: Record<string, Handler> = {
   GetFinancingSummary: reply(pb.GetFinancingSummaryResponseSchema, () => ({
     currency: "UGX",
     callerFeeUgx: 0n,
-    disclaimer: "M3 arrival corroboration pending",
+    disclaimer:
+      "Observed operational unit costs only; zero caller fees; no modelled DALY or mortality estimates (Model Card §6). M3 arrival corroboration is pending; RBF verified claim counts are unavailable until arrival-grade and audit-reference evidence are wired. Laboratory analytics. Environment dev. Protocol pending.",
     incidentCount: 1284,
     totalCostUgx: 48_210_500n,
     totalCostUsd: 13_120.4,

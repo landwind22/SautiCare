@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestLoadReportGatesStayLaboratory(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "dev")
+	g, err := loadReportGates("../../config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Environment != "dev" || !g.Laboratory || g.ProductionReady || g.ProtocolStatus != "pending" ||
+		g.SpeechAssist || len(g.GatedFlagsOn) != 0 {
+		t.Fatalf("report gates = %+v", g)
+	}
+}
+
 func TestReportMoHSP2Command(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"report"}, &out, &errOut); code == 0 {

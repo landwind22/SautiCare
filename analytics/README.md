@@ -2,7 +2,7 @@
 
 **Planned, M6.** Nothing is built here yet.
 
-The dashboards that exist today, the console Reliability tab, the MoH and financing reports, and the public demo analytics, stay observed-only. They also show the laboratory start gates ([ADR-0079](../docs/adr/ADR-0079-dashboards-show-start-gates.md)).
+The production analytics that exist today are the console MoH and financing reports, `sautictl report moh-sp2`, and `sautictl report financing`. They stay observed-only. They also carry the laboratory start gates ([ADR-0079](../docs/adr/ADR-0079-dashboards-show-start-gates.md), [ADR-0080](../docs/adr/ADR-0080-production-analytics-carry-start-gates.md)). The DHIS2 CSV stays the six-column import file.
 
 Work done inside the analytic enclave: notebooks, metric SQL and the disclosure-control scripts that check outputs before release (spec §5). The primary analysis is descriptive; PyMC is for labelled exploratory work only (spec §2, D6).
 

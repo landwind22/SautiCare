@@ -18,6 +18,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"sautihealth.com/sauti/internal/config"
 	"sautihealth.com/sauti/internal/consent"
 	"sautihealth.com/sauti/internal/crypto"
 	"sautihealth.com/sauti/internal/dispatch"
@@ -1149,7 +1150,7 @@ func (s *Service) GetMoHReport(ctx context.Context, req *v1.GetMoHReportRequest)
 		AnnualReportDeadline:   rep.AnnualReportDeadline,
 		MinCellSize:            toInt32(rep.MinCellSize),
 		ObservedOnly:           rep.ObservedOnly,
-		Disclaimer:             rep.Disclaimer,
+		Disclaimer:             config.StampDisclaimer(rep.Disclaimer, s.cfg.Environment, s.cfg.StartGates),
 		CaseloadTotal:          toInt32(rep.Caseload.Total),
 		CaseloadBySeverity:     mapInt32(rep.Caseload.BySeverity),
 		CaseloadByCategory:     mapInt32(rep.Caseload.ByCategory),
@@ -1273,7 +1274,7 @@ func (s *Service) GetFinancingSummary(ctx context.Context, req *v1.GetFinancingS
 		Currency:                         ev.Currency,
 		ObservedOnly:                     ev.ObservedOnly,
 		CallerFeeUgx:                     ev.CallerFeeUGX,
-		Disclaimer:                       ev.Disclaimer + " M3 arrival corroboration is pending; RBF verified claim counts are unavailable until arrival-grade and audit-reference evidence are wired.",
+		Disclaimer:                       config.StampDisclaimer(ev.Disclaimer+" M3 arrival corroboration is pending; RBF verified claim counts are unavailable until arrival-grade and audit-reference evidence are wired.", s.cfg.Environment, s.cfg.StartGates),
 		IncidentCount:                    toInt32(ev.IncidentCount),
 		CorroboratedArrivals:             toInt32(ev.CorroboratedArrivals),
 		RmncahIncidents:                  toInt32(ev.RMNCAHIncidents),

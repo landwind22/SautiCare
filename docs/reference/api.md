@@ -78,8 +78,8 @@ This is every procedure of `sauti.v1.ConsoleService`. The server refuses a role 
 | `ListBreaches` | the breach register | yes | yes | no | yes | no |
 | `RecordBreach` | record a breach | yes | yes | no | yes | no |
 | `UpdateBreachStage` | move it on | yes | yes | no | yes | no |
-| `GetMoHReport` | the report for the Ministry of Health | yes | yes | yes | yes | no |
-| `GetFinancingSummary` | unit costs | yes | yes | yes | yes | no |
+| `GetMoHReport` | the report for the Ministry of Health. The disclaimer names the laboratory start gates | yes | yes | yes | yes | no |
+| `GetFinancingSummary` | unit costs. The disclaimer names the laboratory start gates | yes | yes | yes | yes | no |
 
 Two addresses are no procedures of that service:
 

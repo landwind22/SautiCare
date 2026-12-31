@@ -187,6 +187,14 @@ func TestStartGatesStayLaboratory(t *testing.T) {
 	if g.ProductionReady || g.SpeechAssist || g.ProtocolStatus != "pending" || len(g.GatedFlagsOn) != 0 {
 		t.Fatalf("repo start gates = %+v", g)
 	}
+	note := g.AnalyticsNote("dev")
+	if !strings.Contains(note, "Protocol pending") || !strings.Contains(note, "Production ready: no") ||
+		!strings.Contains(note, "Gated flags on: none") || !strings.Contains(note, "Speech assist: off") {
+		t.Fatalf("analytics note = %q", note)
+	}
+	if !Laboratory("dev", g) || Laboratory("production", StartGates{ProductionReady: true}) {
+		t.Fatal("laboratory stamp mismatch")
+	}
 }
 
 func TestProductionReadyRefusesAGatedFlag(t *testing.T) {

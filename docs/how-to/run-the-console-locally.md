@@ -25,7 +25,7 @@ export SAUTI_CONSOLE_DEV_AUTH=true
 go run ./cmd/console-api
 ```
 
-Open `http://127.0.0.1:7861`. Choose a staff role on the local development sign-in panel. The Reliability tab reads `GET /api/v1/ops/snapshot`. It shows the start gates: environment, laboratory, pending protocol, production readiness, gated flags that are on, and speech assist. `readonly_observer` sees those gates and dispatch freshness there and does not see study reports or security counters. The MoH and financing reports show the same gates.
+Open `http://127.0.0.1:7861`. Choose a staff role on the local development sign-in panel. The Reliability tab reads `GET /api/v1/ops/snapshot`. It shows the start gates: environment, laboratory, pending protocol, production readiness, gated flags that are on, and speech assist. `readonly_observer` sees those gates and dispatch freshness there and does not see study reports or security counters. The MoH and financing reports show the same gates, and each report disclaimer names them.
 
 ### See the form for cases that 912 phones in
 
