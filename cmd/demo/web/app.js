@@ -652,23 +652,22 @@ function showPhase(down) {
   renderRunStatus();
 }
 
+function showStartGates(data) {
+  const el = $("#start-gates");
+  if (!el) return;
+  const flags = !Array.isArray(data.gated_flags_on) ? "unknown" : data.gated_flags_on.join(", ") || "none";
+  const known = (v, yes, no) => (typeof v === "boolean" ? (v ? yes : no) : "unknown");
+  const ready = known(data.production_ready, "yes", "no");
+  const speech = known(data.speech_assist, "on", "off");
+  const text = `Development mode. Protocol ${data.protocol_status || "unknown"}. Production ready: ${ready}. Gated flags on: ${flags}. Speech assist: ${speech}.`;
+  if (el.textContent !== text) el.textContent = text; // a live region: announce changes only
+}
+
 // The page's sessions, inboxes, queue and audit result belong to one ready
 // run, named by the server's run counter. Any other state the server reports
 // ends that run on the page: a reset here or in another browser, a start
 // that failed, a run the page has not seen. A failed poll changes nothing,
 // so the next successful one still sees whatever happened meanwhile.
-function showStartGates(data) {
-  const el = $("#start-gates");
-  if (!el) return;
-  const flags = Array.isArray(data.gated_flags_on) && data.gated_flags_on.length
-    ? data.gated_flags_on.join(", ")
-    : "none";
-  const ready = data.production_ready ? "yes" : "no";
-  const speech = data.speech_assist ? "on" : "off";
-  const text = `Development mode. Protocol ${data.protocol_status || "unknown"}. Production ready: ${ready}. Gated flags on: ${flags}. Speech assist: ${speech}.`;
-  if (el.textContent !== text) el.textContent = text; // a live region: announce changes only
-}
-
 async function pollState() {
   const { status, data } = await api("GET", "api/state");
   app.lost = status !== 200;

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -557,6 +558,9 @@ func TestStateShowsStartGates(t *testing.T) {
 	if got.Environment != "dev" || !got.Laboratory || !got.ObservedOnly || got.ModelledHealthImpact ||
 		got.ProductionReady || got.ProtocolStatus != "pending" || got.SpeechAssist || len(got.GatedFlagsOn) != 0 {
 		t.Fatalf("/api/state start gates = %+v", got)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"gated_flags_on":[]`)) {
+		t.Fatalf("/api/state gated_flags_on is not an empty array: %s", rec.Body.Bytes())
 	}
 }
 

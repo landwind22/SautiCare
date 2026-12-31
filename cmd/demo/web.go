@@ -61,9 +61,6 @@ func newApp(ctx context.Context, o options, log *slog.Logger, cfg config.Bundle,
 	return &app{ctx: ctx, o: o, log: log, cfg: cfg, gaz: gaz, geo: geo, phase: phaseStarting, start: startStack}
 }
 
-// boot starts a stack in the background (phase starting or resetting),
-// retrying a failed start up to startAttempts times: a port picked free can
-// be taken by another process before its service binds it.
 // files returns the configuration snapshot of the current run.
 func (a *app) files() (config.Bundle, location.File, mapView) {
 	a.mu.Lock()
@@ -71,6 +68,9 @@ func (a *app) files() (config.Bundle, location.File, mapView) {
 	return a.cfg, a.gaz, a.geo
 }
 
+// boot starts a stack in the background (phase starting or resetting),
+// retrying a failed start up to startAttempts times: a port picked free can
+// be taken by another process before its service binds it.
 func (a *app) boot() {
 	a.wg.Go(func() {
 		var (
