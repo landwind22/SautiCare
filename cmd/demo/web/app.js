@@ -665,7 +665,8 @@ function showStartGates(data) {
     : "none";
   const ready = data.production_ready ? "yes" : "no";
   const speech = data.speech_assist ? "on" : "off";
-  el.textContent = `Development mode. Protocol ${data.protocol_status || "unknown"}. Production ready: ${ready}. Gated flags on: ${flags}. Speech assist: ${speech}.`;
+  const text = `Development mode. Protocol ${data.protocol_status || "unknown"}. Production ready: ${ready}. Gated flags on: ${flags}. Speech assist: ${speech}.`;
+  if (el.textContent !== text) el.textContent = text; // a live region: announce changes only
 }
 
 async function pollState() {

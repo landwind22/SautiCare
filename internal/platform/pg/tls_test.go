@@ -6,7 +6,13 @@ import (
 )
 
 func TestProductionDSNRequiresVerifiedTLS(t *testing.T) {
-	t.Parallel()
+	for _, key := range []string{
+		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD",
+		"PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSSLPASSWORD",
+		"PGAPPNAME", "PGCONNECT_TIMEOUT", "PGTARGETSESSIONATTRS", "PGSERVICE", "PGSERVICEFILE",
+	} {
+		t.Setenv(key, "")
+	}
 	ok := "postgres://op@db.example.ug:5432/sauti?sslmode=verify-full"
 	if err := RequireVerifiedTLS(ok); err != nil {
 		t.Fatalf("verify-full refused: %v", err)

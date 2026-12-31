@@ -213,7 +213,7 @@ export function ReportsView() {
     <div className="min-w-0 space-y-5">
       <Panel
         title="MoH Strategic Plan II & Financing (2025/26–2029/30)"
-        description="Observed operational metrics only (Model Card §6). Zero caller fees. Cells below 5 are suppressed (R15). Laboratory reports while the protocol is pending or a gated flag is on. This is not a production evaluation."
+        description="Observed operational metrics only (Model Card §6). Zero caller fees. MoH MPDSR cells below 5 are suppressed (R15). Caseload totals and financing incident counts stay raw observed numbers. Laboratory reports while the protocol is pending or a gated flag is on. This is not a production evaluation."
         aside={
           <div className="flex flex-wrap items-end gap-2">
             <SelectField

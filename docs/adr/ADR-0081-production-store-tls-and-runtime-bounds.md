@@ -17,7 +17,7 @@ No other option is on record.
 
 ## Decision Outcome
 
-- Production refuses a store DSN that does not use `sslmode=verify-full` on every address pgx may try, including a Unix-socket fallback. PostgreSQL 18 documents `verify-full` as the mode that checks both the certificate and the host name (checked 2026-12-31). Laboratory DSNs keep `sslmode=disable`.
+- Production refuses a store DSN that does not use `sslmode=verify-full` on every address pgx may try, including a Unix-socket fallback. intake-gw, ivr-controller, dispatch-worker, outbox-relay, console-api and `sautictl` enforce that check. PostgreSQL 18 documents `verify-full` as the mode that checks both the certificate and the host name (checked 2026-12-31). Laboratory DSNs keep `sslmode=disable`.
 - Store pools and one-shot connections set a 5 second connect timeout for each address.
 - Admin listeners of intake-gw, ivr-controller, dispatch-worker, outbox-relay and console-api bound header, read, write and idle time. The public intake listener also bounds idle keep-alive.
 - console-api exports `sauti_db_connections_in_use` and `sauti_db_connections_max` for its operational pool.
@@ -34,4 +34,4 @@ A production host that still uses a laboratory DSN fails at start. A slow metric
 
 ## Confirmation
 
-`internal/platform/pg/tls_test.go::TestProductionDSNRequiresVerifiedTLS`; `internal/platform/health/health_test.go::TestAdminServerBoundsConnections`; `internal/platform/consoleapi/stream_test.go::TestTheProcessRefusesWhenEveryBoardSlotIsTaken`, `::TestBoardReadsCapabilityAwareForwarding`; `cmd/asr-eval/main_test.go::TestEvalRefusesUnsetEnvironment`, `::TestEvalRefusesProduction`; `cmd/dispatch-worker/main_test.go::TestProductionOpenBaoRefusesBeforeTheStore`; `cmd/demo/main_test.go::TestRefusesProductionAndRealProviders`; `scripts/ci/binary-smoke.sh`; `scripts/ci/unit.sh`.
+`internal/platform/pg/tls_test.go::TestProductionDSNRequiresVerifiedTLS`; `cmd/sautictl/report_test.go::TestReportRefusesUnverifiedProductionDSN`; `internal/platform/health/health_test.go::TestAdminServerBoundsConnections`; `internal/platform/consoleapi/stream_test.go::TestTheProcessRefusesWhenEveryBoardSlotIsTaken`, `::TestBoardReadsCapabilityAwareForwarding`; `cmd/asr-eval/main_test.go::TestEvalRefusesUnsetEnvironment`, `::TestEvalRefusesProduction`; `cmd/dispatch-worker/main_test.go::TestProductionOpenBaoRefusesBeforeTheStore`; `cmd/demo/main_test.go::TestRefusesProductionAndRealProviders`; `scripts/ci/binary-smoke.sh`; `scripts/ci/unit.sh`.

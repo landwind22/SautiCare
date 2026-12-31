@@ -14,8 +14,8 @@ ADR-0078 made production refuse a gated flag that is on, and kept the laboratory
 ## Decision Outcome
 
 - `GET /api/v1/ops/snapshot` includes `environment`, `laboratory`, `production_ready`, `protocol_status`, `gated_flags_on` and `speech_assist`. The values come from `SAUTI_ENV` and the loaded configuration. They hold no secret and no caller number. `readonly_observer` still receives the snapshot without security counters, and does receive these start gates.
-- The Reliability tab and the MoH and financing reports show those start gates. The reports stay observed-only, with zero caller fees and cells below 5 suppressed.
-- The demo `/api/state` carries the same gates. The demo pages name development mode and that production refuses to start while the protocol is pending or a gated flag is on. Demo analytics stay observed times only.
+- The Reliability tab and the MoH and financing reports show those start gates. The reports stay observed-only, with zero caller fees. MoH MPDSR cells below 5 are suppressed. Caseload totals, financing incident counts and funding-source counts stay raw observed numbers.
+- The demo `/api/state` carries the same gates. Reset reloads the configuration directory, so the page discloses the same gates that the restarted services load. The demo pages name development mode and that production refuses to start while the protocol is pending or a gated flag is on. Demo analytics stay observed times only.
 
 This record does not turn any flag on. It does not approve protocol content. It does not make the system production-ready.
 
@@ -25,4 +25,4 @@ A coordinator, an observer and a demo visitor can see why production will not st
 
 ## Confirmation
 
-`internal/config/config_test.go::TestStartGatesStayLaboratory`; `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream`; `cmd/demo/main_test.go::TestStateShowsStartGates`; `web/console/src/components/console.test.tsx`.
+`internal/config/config_test.go::TestStartGatesStayLaboratory`; `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream`; `cmd/demo/main_test.go::TestStateShowsStartGates`, `::TestBootReloadsStartGates`; `web/console/src/components/console.test.tsx`.

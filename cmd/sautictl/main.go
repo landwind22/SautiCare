@@ -133,7 +133,7 @@ func cmdMigrate(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	conn, err := pg.Dial(ctx, *dsn, "sautictl")
+	conn, err := dialStore(ctx, *dsn, "sautictl")
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func cmdVerifyLedger(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return errors.New("--witness-dir is required (the write-once witness is what detects a database owner's rewrite); pass --no-witness to verify the chain only")
 	}
-	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func cmdVerifyProjections(ctx context.Context, args []string, out io.Writer) err
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
@@ -341,7 +341,7 @@ func cmdCheckpoint(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
@@ -424,7 +424,7 @@ func cmdGazetteer(ctx context.Context, args []string, out io.Writer) error {
 	if *dsn == "" {
 		return errors.New("--dsn or SAUTI_DSN (the operational store owner) is required")
 	}
-	conn, err := pg.Dial(ctx, *dsn, "sautictl")
+	conn, err := dialStore(ctx, *dsn, "sautictl")
 	if err != nil {
 		return err
 	}
@@ -567,7 +567,7 @@ func cmdIncident(ctx context.Context, args []string, out io.Writer) error {
 	if *dsn == "" {
 		return errors.New("--dsn or SAUTI_DSN (op_console) is required")
 	}
-	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}
@@ -651,7 +651,7 @@ func cmdResponder(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+		pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 		if err != nil {
 			return err
 		}
@@ -679,7 +679,7 @@ func cmdResponder(ctx context.Context, args []string, out io.Writer) error {
 		if *dsn == "" {
 			return errors.New("--dsn or SAUTI_DSN is required")
 		}
-		pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+		pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 		if err != nil {
 			return err
 		}
@@ -746,7 +746,7 @@ func cmdDispatch(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 	}
-	pool, err := pg.Connect(ctx, *dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, *dsn, "sautictl", 2)
 	if err != nil {
 		return err
 	}

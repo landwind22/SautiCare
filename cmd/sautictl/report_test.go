@@ -39,6 +39,14 @@ func TestReportMoHSP2Command(t *testing.T) {
 	}
 }
 
+func TestReportRefusesUnverifiedProductionDSN(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "production")
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"report", "moh-sp2", "--dsn", "postgres://op@127.0.0.1:1/sauti?sslmode=disable", "--fy", "FY2026/27"}, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "verify-full") {
+		t.Fatalf("production disable DSN: code=%d err=%q", code, errOut.String())
+	}
+}
+
 func TestReportFinancingCommand(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"report", "financing", "--fy", "FY2026/27"}, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "--dsn") {

@@ -87,7 +87,7 @@ Stage 1 builds every command with `golang:1.27.5`. The runtime image is `postgre
 Never add Space secrets or variables: the demo needs none and refuses provider settings. Never enable persistent storage.
 
 ## Reset
-**Reset demo** in the UI erases the run (services, PostgreSQL, data, keys, witness, messages) and starts a new one with fresh secrets and the same synthetic responders. Restarting the Space does the same. Responders are available for 8 hours from the start. After that, a responder can switch back on through the menu (3 Availability, then 1), or anyone can press Reset.
+**Reset demo** in the UI erases the run (services, PostgreSQL, data, keys, witness, messages) and starts a new one with fresh secrets and the same synthetic responders. The new run reloads the configuration directory, so `/api/state` discloses the same start gates that the restarted services load. Restarting the Space does the same. Responders are available for 8 hours from the start. After that, a responder can switch back on through the menu (3 Availability, then 1), or anyone can press Reset.
 
 Every scenario button starts with a Reset, so on a public Space one viewer's scenario erases the run for every viewer, as the Reset button does. The page asks before it erases incidents already on the board. The responder autopilot runs in the browser that switched it on, and stops when that page closes.
 

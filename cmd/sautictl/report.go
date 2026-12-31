@@ -13,7 +13,6 @@ import (
 	"sautihealth.com/sauti/internal/incident"
 	"sautihealth.com/sauti/internal/location"
 	"sautihealth.com/sauti/internal/platform/env"
-	"sautihealth.com/sauti/internal/platform/pg"
 	"sautihealth.com/sauti/internal/platform/pg/opstore"
 	"sautihealth.com/sauti/internal/reporting"
 )
@@ -90,7 +89,7 @@ func loadReportingWindow(ctx context.Context, dsn, fyStr, quarterStr string, ful
 	if err != nil {
 		return reportingWindow{}, err
 	}
-	pool, err := pg.Connect(ctx, dsn, "sautictl", 2)
+	pool, err := connectStore(ctx, dsn, "sautictl", 2)
 	if err != nil {
 		return reportingWindow{}, err
 	}

@@ -64,24 +64,12 @@ func run(log *slog.Logger, args, environ []string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("demo: PostgreSQL refuses to run as root; run as an unprivileged user (the image runs as uid 1000)")
 	}
-	cfg, err := config.Load(os.DirFS(o.configDir))
+	cfg, gaz, geo, err := loadDemoFiles(o.configDir)
 	if err != nil {
 		return err
 	}
 	if o.code = cfg.FrontDoor.USSDCode; o.code == incidentCode {
 		return fmt.Errorf("demo: %s is the preview menu's own code: give config/front-door.yaml another ussd_code", incidentCode)
-	}
-	raw, err := os.ReadFile(filepath.Join(o.configDir, "gated", "gazetteer.yaml"))
-	if err != nil {
-		return err
-	}
-	gaz, err := location.ParseFile(raw)
-	if err != nil {
-		return err
-	}
-	geo, err := newMapView(raw, gaz)
-	if err != nil {
-		return err
 	}
 
 	world, err := loadEMS(o.configDir, gaz, geo, time.Now())
@@ -162,6 +150,29 @@ func parseFlags(args []string) (options, error) {
 		}
 	}
 	return o, nil
+}
+
+// loadDemoFiles reads the configuration, gazetteer and map the demo process
+// discloses. Reset calls it again so /api/state matches the services that
+// restart from the same directory.
+func loadDemoFiles(configDir string) (config.Bundle, location.File, mapView, error) {
+	cfg, err := config.Load(os.DirFS(configDir))
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "gated", "gazetteer.yaml"))
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	gaz, err := location.ParseFile(raw)
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	geo, err := newMapView(raw, gaz)
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	return cfg, gaz, geo, nil
 }
 
 // binary finds a service command in --bin-dir, then on $PATH.

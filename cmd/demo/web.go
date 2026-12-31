@@ -70,6 +70,19 @@ func (a *app) boot() {
 			st  *stack
 			err error
 		)
+		if a.o.configDir != "" {
+			cfg, gaz, geo, loadErr := loadDemoFiles(a.o.configDir)
+			if loadErr != nil {
+				a.mu.Lock()
+				a.log.Error("demo: the configuration could not be read", "err", loadErr)
+				a.phase = phaseFailed
+				a.mu.Unlock()
+				return
+			}
+			a.mu.Lock()
+			a.cfg, a.gaz, a.geo = cfg, gaz, geo
+			a.mu.Unlock()
+		}
 		for n := 1; ; n++ {
 			if st, err = a.start(a.ctx, a.o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
 				break
@@ -185,10 +198,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	st, phase, run := a.st, a.phase, a.run
+	cfg, gaz, geo := a.cfg, a.gaz, a.geo
 	a.mu.Unlock()
-	gates := a.cfg.StartGates()
-	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": a.cfg.FrontDoor.USSDCode, "incident": incidentCode},
-		"map": a.geo, "dispatch": map[string]int64{"cascadeTimeoutMs": a.cfg.Dispatch.CascadeTimeout.Milliseconds()},
+	gates := cfg.StartGates()
+	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": cfg.FrontDoor.USSDCode, "incident": incidentCode},
+		"map": geo, "dispatch": map[string]int64{"cascadeTimeoutMs": cfg.Dispatch.CascadeTimeout.Milliseconds()},
 		"environment": "dev", "laboratory": true, "observed_only": true, "modelled_health_impact": false,
 		"production_ready": gates.ProductionReady, "protocol_status": gates.ProtocolStatus,
 		"gated_flags_on": gates.GatedFlagsOn, "speech_assist": gates.SpeechAssist}
@@ -197,7 +211,7 @@ func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 		for i, p := range st.phones {
 			phones[i] = p
 			phones[i].WardID = p.Ward
-			for _, wd := range a.gaz.Wards {
+			for _, wd := range gaz.Wards {
 				if wd.ID == p.Ward {
 					phones[i].Ward = wd.Name.EN
 				}
@@ -216,13 +230,16 @@ func (a *app) board(w http.ResponseWriter, r *http.Request) {
 	if st == nil {
 		return
 	}
-	b, err := st.readBoard(r.Context(), a.cfg, a.gaz)
+	a.mu.Lock()
+	cfg, gaz, geo := a.cfg, a.gaz, a.geo
+	a.mu.Unlock()
+	b, err := st.readBoard(r.Context(), cfg, gaz)
 	if err != nil {
 		a.log.Error("demo: board", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The board could not be read."})
 		return
 	}
-	b.Shares = st.coord.views(b, st.phones, a.gaz, a.geo)
+	b.Shares = st.coord.views(b, st.phones, gaz, geo)
 	b.Arrival = st.arrivals.views(b)
 	writeJSON(w, http.StatusOK, b)
 }
