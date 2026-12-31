@@ -162,7 +162,12 @@ func cmdBootstrap(ctx context.Context, args []string, out io.Writer) error {
 	if senv != "dev" && senv != "test" {
 		return bootstrap.ErrProductionForbidden
 	}
-	conn, err := pgx.Connect(ctx, *admin)
+	adminCfg, err := pgx.ParseConfig(*admin)
+	if err != nil {
+		return err
+	}
+	adminCfg.ConnectTimeout = 5 * time.Second
+	conn, err := pgx.ConnectConfig(ctx, adminCfg)
 	if err != nil {
 		return err
 	}
@@ -180,6 +185,7 @@ func cmdBootstrap(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		cfg.ConnectTimeout = 5 * time.Second
 		cfg.User, cfg.Password, cfg.Database = s.Owner(), password, dbs[s]
 		oc, err := pgx.ConnectConfig(ctx, cfg)
 		if err != nil {

@@ -123,6 +123,6 @@ A counter starts again at 0 when its program starts. A metric with no alert is f
 
 | Metric | Kind | Meaning | Alert |
 |---|---|---|---|
-| `sauti_db_connections_in_use` | gauge | Operational store connections in use. | [SautiDatabaseConnectionsHigh](../runbooks/surge.md) |
-| `sauti_db_connections_max` | gauge | Operational store connections this process may use. | [SautiDatabaseConnectionsHigh](../runbooks/surge.md) |
+| `sauti_db_connections_in_use` | gauge | Operational store connections in use. For console-api these gauges cover only the primary operational pool (`SAUTI_OP_DSN`). They do not include the session pool or the optional reporting pool. | [SautiDatabaseConnectionsHigh](../runbooks/surge.md) |
+| `sauti_db_connections_max` | gauge | Operational store connections this process may use. For console-api this is the primary operational pool only. | [SautiDatabaseConnectionsHigh](../runbooks/surge.md) |
 

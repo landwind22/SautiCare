@@ -18,7 +18,7 @@ No other option is on record.
 ## Decision Outcome
 
 - Production refuses a store DSN that does not use `sslmode=verify-full` on every address pgx may try, including a Unix-socket fallback. intake-gw, ivr-controller, dispatch-worker, outbox-relay, console-api and `sautictl` enforce that check. PostgreSQL 18 documents `verify-full` as the mode that checks both the certificate and the host name (checked 2026-12-31). Laboratory DSNs keep `sslmode=disable`.
-- Store pools and one-shot connections set a 5 second connect timeout for each address.
+- Store pools and one-shot connections set a 5 second connect timeout for each address. `sautictl dev-bootstrap` sets the same timeout on its superuser and owner connections.
 - Admin listeners of intake-gw, ivr-controller, dispatch-worker, outbox-relay and console-api bound header, read, write and idle time. The public intake listener also bounds idle keep-alive.
 - console-api exports `sauti_db_connections_in_use` and `sauti_db_connections_max` for its operational pool.
 - The board reads `capability_aware_forwarding` from this console process's loaded gated flag, which stays off. The label names that console flag.
