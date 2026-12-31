@@ -805,7 +805,6 @@ func (m *menuSession) record(ctx context.Context, step, facility string) sim.Scr
 	case stepDeparted:
 		return end(fmt.Sprintf("PENDING-RESPONDER %s: on the way to the facility.", m.inc.Reference))
 	default:
-		_, gaz, _ := m.a.files()
 		return end(fmt.Sprintf("PENDING-RESPONDER Handed over at %s. Job complete, thank you.", facilityName(gaz, facility)))
 	}
 }
