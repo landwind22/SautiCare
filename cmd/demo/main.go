@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -156,11 +157,12 @@ func parseFlags(args []string) (options, error) {
 // discloses. Reset calls it again so /api/state matches the services that
 // restart from the same directory.
 func loadDemoFiles(configDir string) (config.Bundle, location.File, mapView, error) {
-	cfg, err := config.Load(os.DirFS(configDir))
+	dir := os.DirFS(configDir)
+	cfg, err := config.Load(dir)
 	if err != nil {
 		return config.Bundle{}, location.File{}, mapView{}, err
 	}
-	raw, err := os.ReadFile(filepath.Join(configDir, "gated", "gazetteer.yaml"))
+	raw, err := fs.ReadFile(dir, "gated/gazetteer.yaml")
 	if err != nil {
 		return config.Bundle{}, location.File{}, mapView{}, err
 	}
