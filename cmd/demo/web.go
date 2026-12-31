@@ -64,14 +64,22 @@ func newApp(ctx context.Context, o options, log *slog.Logger, cfg config.Bundle,
 // boot starts a stack in the background (phase starting or resetting),
 // retrying a failed start up to startAttempts times: a port picked free can
 // be taken by another process before its service binds it.
+// files returns the configuration snapshot of the current run.
+func (a *app) files() (config.Bundle, location.File, mapView) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg, a.gaz, a.geo
+}
+
 func (a *app) boot() {
 	a.wg.Go(func() {
 		var (
 			st  *stack
 			err error
 		)
-		if a.o.configDir != "" {
-			cfg, gaz, geo, loadErr := loadDemoFiles(a.o.configDir)
+		o := a.o
+		if o.configDir != "" {
+			cfg, gaz, geo, loadErr := loadDemoFiles(o.configDir)
 			if loadErr != nil {
 				a.mu.Lock()
 				a.log.Error("demo: the configuration could not be read", "err", loadErr)
@@ -79,12 +87,20 @@ func (a *app) boot() {
 				a.mu.Unlock()
 				return
 			}
+			o.code = cfg.FrontDoor.USSDCode
+			if o.code == incidentCode {
+				a.mu.Lock()
+				a.log.Error("demo: the reloaded USSD code is the preview menu's own code", "code", o.code)
+				a.phase = phaseFailed
+				a.mu.Unlock()
+				return
+			}
 			a.mu.Lock()
-			a.cfg, a.gaz, a.geo = cfg, gaz, geo
+			a.cfg, a.gaz, a.geo, a.o.code = cfg, gaz, geo, o.code
 			a.mu.Unlock()
 		}
 		for n := 1; ; n++ {
-			if st, err = a.start(a.ctx, a.o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
+			if st, err = a.start(a.ctx, o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
 				break
 			}
 			a.log.Warn("demo: start failed; retrying", "attempt", n, "err", err)

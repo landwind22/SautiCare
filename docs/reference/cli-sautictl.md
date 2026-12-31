@@ -2,7 +2,7 @@
 
 **Type:** Reference (Diátaxis) · **Code:** `cmd/sautictl/main.go`
 
-Every subcommand uses the least-privileged credentials it needs and exits non-zero on failure. The development-only commands refuse `SAUTI_ENV=production`. When `SAUTI_ENV=production`, every store connection refuses a DSN that is not `sslmode=verify-full` on every address it may try ([ADR-0081](../adr/ADR-0081-production-store-tls-and-runtime-bounds.md)).
+Every subcommand uses the least-privileged credentials it needs and exits non-zero on failure. The development-only commands refuse `SAUTI_ENV=production`. A store connection requires `SAUTI_ENV` of `dev`, `test` or `production`. When `SAUTI_ENV=production`, every store connection refuses a DSN that is not `sslmode=verify-full` on every address it may try ([ADR-0081](../adr/ADR-0081-production-store-tls-and-runtime-bounds.md)).
 
 **Passwords.** Every `--dsn` falls back to `SAUTI_DSN`. Leave the password out of both, and put it in a file with mode 0600 that `PGPASSFILE` names, one line for each login: `host:port:database:user:password`. A password on the command line stays in the shell's history, and `ps` shows it to every user of the machine. Help never prints the value of `SAUTI_DSN`.
 

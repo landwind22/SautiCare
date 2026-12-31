@@ -47,6 +47,25 @@ func TestReportRefusesUnverifiedProductionDSN(t *testing.T) {
 	}
 }
 
+func TestStoreCommandRequiresEnvironment(t *testing.T) {
+	for _, senv := range []string{"", "Production", "prod"} {
+		t.Setenv("SAUTI_ENV", senv)
+		var out, errOut bytes.Buffer
+		if code := Main([]string{"verify-projections", "--dsn", "postgres://op@127.0.0.1:1/sauti?sslmode=disable"}, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "SAUTI_ENV") {
+			t.Fatalf("SAUTI_ENV=%q: code=%d err=%q", senv, code, errOut.String())
+		}
+	}
+}
+
+func TestBootstrapRefusesProductionBeforeConnect(t *testing.T) {
+	t.Setenv("SAUTI_ENV", "production")
+	t.Setenv("SAUTI_DEV_DB_PASSWORD", "x")
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"dev-bootstrap", "--admin-dsn", "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable"}, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "forbidden in production") {
+		t.Fatalf("production bootstrap: code=%d err=%q", code, errOut.String())
+	}
+}
+
 func TestReportFinancingCommand(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Main([]string{"report", "financing", "--fy", "FY2026/27"}, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "--dsn") {

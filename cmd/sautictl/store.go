@@ -10,11 +10,15 @@ import (
 	"sautihealth.com/sauti/internal/platform/pg"
 )
 
-// requireProductionStoreTLS refuses an unverified store DSN when this
-// operator command runs with SAUTI_ENV=production (ADR-0081). Laboratory
-// commands keep sslmode=disable.
+// requireProductionStoreTLS refuses an unset or misspelt SAUTI_ENV, and an
+// unverified store DSN when this operator command runs with
+// SAUTI_ENV=production (ADR-0081). Laboratory commands keep sslmode=disable.
 func requireProductionStoreTLS(dsn string) error {
-	if env.Default("SAUTI_ENV", "") != "production" {
+	senv, err := env.Environment()
+	if err != nil {
+		return err
+	}
+	if senv != "production" {
 		return nil
 	}
 	return pg.RequireVerifiedTLS(dsn)

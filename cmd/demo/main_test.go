@@ -502,6 +502,37 @@ func TestBootReloadsStartGates(t *testing.T) {
 	a.close()
 }
 
+func TestBootPassesReloadedUSSDCode(t *testing.T) {
+	dir := copyDemoConfig(t)
+	cfg, gaz, geo, err := loadDemoFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(context.Background(), options{configDir: dir, code: cfg.FrontDoor.USSDCode}, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg, gaz, geo)
+	var got string
+	a.start = func(_ context.Context, o options, _ io.Writer) (*stack, error) {
+		got = o.code
+		return &stack{dir: t.TempDir(), cancel: func() {}}, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "front-door.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(raw), `ussd_code: "*384*1#"`, `ussd_code: "*384*9#"`, 1)
+	if changed == string(raw) {
+		t.Fatal("front-door.yaml did not contain the sandbox USSD code")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "front-door.yaml"), []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.boot()
+	a.wg.Wait()
+	if a.phase != phaseReady || got != "*384*9#" {
+		t.Fatalf("phase %s code %q", a.phase, got)
+	}
+	a.close()
+}
+
 func TestStateShowsStartGates(t *testing.T) {
 	cfg, err := config.Load(os.DirFS("../../config"))
 	if err != nil {

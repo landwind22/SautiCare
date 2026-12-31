@@ -155,15 +155,18 @@ func cmdBootstrap(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	senv, err := env.Environment()
+	if err != nil {
+		return err
+	}
+	if senv != "dev" && senv != "test" {
+		return bootstrap.ErrProductionForbidden
+	}
 	conn, err := pgx.Connect(ctx, *admin)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	senv, err := env.Environment()
-	if err != nil {
-		return err
-	}
 	dbs, err := bootstrap.Run(ctx, conn, bootstrap.Options{Suffix: *suffix, Password: password, Env: senv})
 	if err != nil {
 		return err

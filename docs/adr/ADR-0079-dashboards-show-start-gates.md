@@ -25,4 +25,4 @@ A coordinator, an observer and a demo visitor can see why production will not st
 
 ## Confirmation
 
-`internal/config/config_test.go::TestStartGatesStayLaboratory`; `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream`; `cmd/demo/main_test.go::TestStateShowsStartGates`, `::TestBootReloadsStartGates`; `web/console/src/components/console.test.tsx`.
+`internal/config/config_test.go::TestStartGatesStayLaboratory`; `internal/platform/consoleapi/consoleapi_test.go::TestConsoleAPISecurityRBACRevealAndStream`; `cmd/demo/main_test.go::TestStateShowsStartGates`, `::TestBootReloadsStartGates`, `::TestBootPassesReloadedUSSDCode`; `web/console/src/components/console.test.tsx`.
