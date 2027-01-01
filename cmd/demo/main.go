@@ -158,17 +158,64 @@ func parseFlags(args []string) (options, error) {
 // services read the same copy, so a later edit of the original directory
 // cannot make /api/state disagree with the running services.
 func snapshotConfigDir(src string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return "", err
+	}
 	dst, err := os.MkdirTemp("", "sauti-demo-config-")
 	if err != nil {
 		return "", err
 	}
-	// CopyFS follows the same DirFS reads as loadDemoFiles, including a
-	// --config-dir or file that is a symlink.
-	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+	if err := copyConfigTree(resolved, dst); err != nil {
 		removeSnapshot(dst)
 		return "", err
 	}
 	return dst, nil
+}
+
+// copyConfigTree writes regular files into dst, including the contents of
+// any symlink loadDemoFiles would read. The snapshot then stays independent
+// of later edits to the operator's files.
+func copyConfigTree(src, dst string) (err error) {
+	dstRoot, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := dstRoot.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return fmt.Errorf("demo: configuration path escaped %s", src)
+		}
+		info, err := os.Stat(path) // follow a file symlink so the snapshot holds its contents
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return dstRoot.Mkdir(rel, 0o750)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("demo: configuration %s is not a regular file", rel)
+		}
+		raw, err := os.ReadFile(path) //nolint:gosec // G304: path is under the operator's --config-dir
+		if err != nil {
+			return err
+		}
+		return dstRoot.WriteFile(rel, raw, 0o600)
+	})
 }
 
 // removeSnapshot deletes a directory this process created with MkdirTemp.

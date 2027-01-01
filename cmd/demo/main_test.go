@@ -550,6 +550,55 @@ func TestSnapshotFollowsConfigDirSymlink(t *testing.T) {
 	}
 }
 
+func TestSnapshotCopiesSymlinkTargets(t *testing.T) {
+	dir := copyDemoConfig(t)
+	raw, err := os.ReadFile(filepath.Join(dir, "gated", "flags.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "flags.yaml")
+	if err := os.WriteFile(external, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "gated", "flags.yaml")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshotConfigDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { removeSnapshot(snap) })
+	copied := filepath.Join(snap, "gated", "flags.yaml")
+	info, err := os.Lstat(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("snapshot flags.yaml mode %s, want a regular file", info.Mode())
+	}
+	changed := strings.Replace(string(raw), "ems_ambulance_request: false", "ems_ambulance_request: true", 1)
+	if changed == string(raw) {
+		t.Fatal("flags.yaml did not contain ems_ambulance_request: false")
+	}
+	if err := os.WriteFile(external, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(raw) {
+		t.Fatal("editing the symlink target changed the snapshot")
+	}
+	if _, _, _, err := loadDemoFiles(snap); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBootStartsServicesFromConfigSnapshot(t *testing.T) {
 	dir := copyDemoConfig(t)
 	cfg, gaz, geo, err := loadDemoFiles(dir)
