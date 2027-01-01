@@ -216,11 +216,14 @@ func copyConfigInto(dstRoot *os.Root, src, relBase string, seen map[string]bool)
 			}
 			seen[resolved] = true
 			if err := dstRoot.Mkdir(rel, 0o750); err != nil {
+				delete(seen, resolved)
 				return err
 			}
 			if err := copyConfigInto(dstRoot, resolved, rel, seen); err != nil {
+				delete(seen, resolved)
 				return err
 			}
+			delete(seen, resolved)
 			continue
 		}
 		if !info.Mode().IsRegular() {

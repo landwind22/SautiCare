@@ -550,6 +550,23 @@ func TestSnapshotFollowsConfigDirSymlink(t *testing.T) {
 	}
 }
 
+func TestSnapshotCopiesDirectoryAlias(t *testing.T) {
+	dir := copyDemoConfig(t)
+	if err := os.Symlink("gated", filepath.Join(dir, "gated-copy")); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshotConfigDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { removeSnapshot(snap) })
+	for _, name := range []string{"gated", "gated-copy"} {
+		if _, err := os.Stat(filepath.Join(snap, name, "flags.yaml")); err != nil {
+			t.Fatalf("%s/flags.yaml: %v", name, err)
+		}
+	}
+}
+
 func TestSnapshotCopiesDirectorySymlink(t *testing.T) {
 	dir := copyDemoConfig(t)
 	gated := filepath.Join(dir, "gated")
