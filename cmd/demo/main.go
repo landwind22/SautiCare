@@ -162,35 +162,21 @@ func snapshotConfigDir(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("demo: configuration path escaped %s", src)
-		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("demo: configuration %s is not a regular file", rel)
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, raw, 0o644)
-	})
-	if err != nil {
-		_ = os.RemoveAll(dst)
+	// CopyFS follows the same DirFS reads as loadDemoFiles, including a
+	// --config-dir or file that is a symlink.
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		removeSnapshot(dst)
 		return "", err
 	}
 	return dst, nil
+}
+
+// removeSnapshot deletes a directory this process created with MkdirTemp.
+func removeSnapshot(dir string) {
+	if dir == "" {
+		return
+	}
+	_ = os.RemoveAll(dir) //nolint:gosec // G703: the run's own MkdirTemp snapshot directory
 }
 
 // loadDemoFiles reads the configuration, gazetteer and map the demo process

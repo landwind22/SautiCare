@@ -534,6 +534,22 @@ func TestBootPassesReloadedUSSDCode(t *testing.T) {
 	a.close()
 }
 
+func TestSnapshotFollowsConfigDirSymlink(t *testing.T) {
+	dir := copyDemoConfig(t)
+	link := filepath.Join(t.TempDir(), "config-link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshotConfigDir(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { removeSnapshot(snap) })
+	if _, _, _, err := loadDemoFiles(snap); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBootStartsServicesFromConfigSnapshot(t *testing.T) {
 	dir := copyDemoConfig(t)
 	cfg, gaz, geo, err := loadDemoFiles(dir)

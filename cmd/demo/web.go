@@ -89,9 +89,7 @@ func (a *app) boot() {
 				cfg, gaz, geo, loadErr = loadDemoFiles(snap)
 			}
 			if loadErr != nil {
-				if snap != "" {
-					_ = os.RemoveAll(snap)
-				}
+				removeSnapshot(snap)
 				a.mu.Lock()
 				a.log.Error("demo: the configuration could not be read", "err", loadErr)
 				a.phase = phaseFailed
@@ -102,7 +100,7 @@ func (a *app) boot() {
 			o.configDir = snap
 			o.code = cfg.FrontDoor.USSDCode
 			if o.code == incidentCode {
-				_ = os.RemoveAll(snap)
+				removeSnapshot(snap)
 				a.mu.Lock()
 				a.log.Error("demo: the reloaded USSD code is the preview menu's own code", "code", o.code)
 				a.phase = phaseFailed
@@ -115,8 +113,8 @@ func (a *app) boot() {
 			a.cfg, a.gaz, a.geo, a.o.code = cfg, gaz, geo, o.code
 			a.gatesKnown, a.snapDir = true, snap
 			a.mu.Unlock()
-			if old != "" && old != snap {
-				_ = os.RemoveAll(old)
+			if old != snap {
+				removeSnapshot(old)
 			}
 		}
 		for n := 1; ; n++ {
@@ -163,9 +161,7 @@ func (a *app) close() {
 	if st != nil {
 		st.stop()
 	}
-	if snap != "" {
-		_ = os.RemoveAll(snap)
-	}
+	removeSnapshot(snap)
 }
 
 // current returns the ready stack, or answers 503 with the phase.
