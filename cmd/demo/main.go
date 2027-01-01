@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -64,24 +65,12 @@ func run(log *slog.Logger, args, environ []string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("demo: PostgreSQL refuses to run as root; run as an unprivileged user (the image runs as uid 1000)")
 	}
-	cfg, err := config.Load(os.DirFS(o.configDir))
+	cfg, gaz, geo, err := loadDemoFiles(o.configDir)
 	if err != nil {
 		return err
 	}
 	if o.code = cfg.FrontDoor.USSDCode; o.code == incidentCode {
 		return fmt.Errorf("demo: %s is the preview menu's own code: give config/front-door.yaml another ussd_code", incidentCode)
-	}
-	raw, err := os.ReadFile(filepath.Join(o.configDir, "gated", "gazetteer.yaml"))
-	if err != nil {
-		return err
-	}
-	gaz, err := location.ParseFile(raw)
-	if err != nil {
-		return err
-	}
-	geo, err := newMapView(raw, gaz)
-	if err != nil {
-		return err
 	}
 
 	world, err := loadEMS(o.configDir, gaz, geo, time.Now())
@@ -164,6 +153,125 @@ func parseFlags(args []string) (options, error) {
 	return o, nil
 }
 
+// snapshotConfigDir copies the operator's configuration directory to a
+// temporary tree for one run. The demo loads that copy, and the restarted
+// services read the same copy, so a later edit of the original directory
+// cannot make /api/state disagree with the running services.
+func snapshotConfigDir(src string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return "", err
+	}
+	dst, err := os.MkdirTemp("", "sauti-demo-config-")
+	if err != nil {
+		return "", err
+	}
+	if err := copyConfigTree(resolved, dst); err != nil {
+		removeSnapshot(dst)
+		return "", err
+	}
+	return dst, nil
+}
+
+// copyConfigTree writes regular files into dst, including the contents of
+// any symlink loadDemoFiles would read. The snapshot then stays independent
+// of later edits to the operator's files.
+func copyConfigTree(src, dst string) (err error) {
+	dstRoot, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := dstRoot.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	return copyConfigInto(dstRoot, src, ".", map[string]bool{src: true})
+}
+
+// copyConfigInto copies one directory. A symlink is followed, so the
+// snapshot holds the same files loadDemoFiles reads through os.DirFS.
+func copyConfigInto(dstRoot *os.Root, src, relBase string, seen map[string]bool) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(src, entry.Name())
+		rel := entry.Name()
+		if relBase != "." {
+			rel = filepath.Join(relBase, entry.Name())
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			if seen[resolved] {
+				return fmt.Errorf("demo: configuration directory loop at %s", rel)
+			}
+			seen[resolved] = true
+			if err := dstRoot.Mkdir(rel, 0o750); err != nil {
+				delete(seen, resolved)
+				return err
+			}
+			if err := copyConfigInto(dstRoot, resolved, rel, seen); err != nil {
+				delete(seen, resolved)
+				return err
+			}
+			delete(seen, resolved)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("demo: configuration %s is not a regular file", rel)
+		}
+		raw, err := os.ReadFile(path) //nolint:gosec // G304: path is under the operator's --config-dir
+		if err != nil {
+			return err
+		}
+		if err := dstRoot.WriteFile(rel, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeSnapshot deletes a directory this process created with MkdirTemp.
+func removeSnapshot(dir string) {
+	if dir == "" {
+		return
+	}
+	_ = os.RemoveAll(dir) //nolint:gosec // G703: the run's own MkdirTemp snapshot directory
+}
+
+// loadDemoFiles reads the configuration, gazetteer and map the demo process
+// discloses. Reset copies the configuration directory first, then loads that
+// copy, so /api/state matches the services that restart from the same copy.
+func loadDemoFiles(configDir string) (config.Bundle, location.File, mapView, error) {
+	dir := os.DirFS(configDir)
+	cfg, err := config.Load(dir)
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	raw, err := fs.ReadFile(dir, "gated/gazetteer.yaml")
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	gaz, err := location.ParseFile(raw)
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	geo, err := newMapView(raw, gaz)
+	if err != nil {
+		return config.Bundle{}, location.File{}, mapView{}, err
+	}
+	return cfg, gaz, geo, nil
+}
+
 // binary finds a service command in --bin-dir, then on $PATH.
 func (o options) binary(name string) (string, error) {
 	p := filepath.Join(o.binDir, name)
@@ -202,14 +310,20 @@ func checkPostgres(dir string) error {
 // its own settings, pointing every adapter at a local fake, and passes its
 // children nothing else.
 func checkEnvironment(environ []string) error {
+	// Name a production environment before a leftover store DSN, so that a
+	// production host cannot look like a laboratory misconfiguration.
+	for _, kv := range environ {
+		k, v, _ := strings.Cut(kv, "=")
+		if k == "SAUTI_ENV" && v != "" && v != "dev" && v != "test" {
+			return fmt.Errorf("demo: refusing SAUTI_ENV=%q: the demo runs synthetic data in development mode only (ADR-0039)", v)
+		}
+	}
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		if v == "" {
 			continue
 		}
 		switch {
-		case k == "SAUTI_ENV" && v != "dev" && v != "test":
-			return fmt.Errorf("demo: refusing SAUTI_ENV=%q: the demo runs synthetic data in development mode only (ADR-0039)", v)
 		case strings.HasPrefix(k, "SAUTI_AT_"), strings.HasPrefix(k, "SAUTI_ARI_"), k == "SAUTI_OP_DSN", k == "SAUTI_AUDIT_DSN":
 			return fmt.Errorf("demo: refusing to start with %s set: the demo talks only to its own local fakes and database (ADR-0039)", k)
 		}

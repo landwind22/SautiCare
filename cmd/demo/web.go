@@ -40,13 +40,15 @@ const (
 // app serves the UI and owns the current stack. Starting and resetting run
 // in the background, so the UI answers at once (a Space's port must).
 type app struct {
-	ctx context.Context
-	o   options
-	log *slog.Logger
-	cfg config.Bundle
-	gaz location.File
-	geo mapView
-	ems *ems.World // the ambulance dispatch option (ems_web.go); nil when not configured
+	ctx        context.Context
+	o          options
+	log        *slog.Logger
+	cfg        config.Bundle
+	gaz        location.File
+	geo        mapView
+	ems        *ems.World // the ambulance dispatch option (ems_web.go); nil when not configured
+	gatesKnown bool       // false after a failed reload, so /api/state omits the start gates
+	snapDir    string     // the configuration copy the current run loaded
 
 	mu    sync.Mutex
 	st    *stack
@@ -58,7 +60,14 @@ type app struct {
 }
 
 func newApp(ctx context.Context, o options, log *slog.Logger, cfg config.Bundle, gaz location.File, geo mapView) *app {
-	return &app{ctx: ctx, o: o, log: log, cfg: cfg, gaz: gaz, geo: geo, phase: phaseStarting, start: startStack}
+	return &app{ctx: ctx, o: o, log: log, cfg: cfg, gaz: gaz, geo: geo, gatesKnown: true, phase: phaseStarting, start: startStack}
+}
+
+// files returns the configuration snapshot of the current run.
+func (a *app) files() (config.Bundle, location.File, mapView) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg, a.gaz, a.geo
 }
 
 // boot starts a stack in the background (phase starting or resetting),
@@ -70,8 +79,46 @@ func (a *app) boot() {
 			st  *stack
 			err error
 		)
+		o := a.o
+		if o.configDir != "" {
+			snap, loadErr := snapshotConfigDir(o.configDir)
+			var cfg config.Bundle
+			var gaz location.File
+			var geo mapView
+			if loadErr == nil {
+				cfg, gaz, geo, loadErr = loadDemoFiles(snap)
+			}
+			if loadErr != nil {
+				removeSnapshot(snap)
+				a.mu.Lock()
+				a.log.Error("demo: the configuration could not be read", "err", loadErr)
+				a.phase = phaseFailed
+				a.gatesKnown = false
+				a.mu.Unlock()
+				return
+			}
+			o.configDir = snap
+			o.code = cfg.FrontDoor.USSDCode
+			if o.code == incidentCode {
+				removeSnapshot(snap)
+				a.mu.Lock()
+				a.log.Error("demo: the reloaded USSD code is the preview menu's own code", "code", o.code)
+				a.phase = phaseFailed
+				a.gatesKnown = false
+				a.mu.Unlock()
+				return
+			}
+			a.mu.Lock()
+			old := a.snapDir
+			a.cfg, a.gaz, a.geo, a.o.code = cfg, gaz, geo, o.code
+			a.gatesKnown, a.snapDir = true, snap
+			a.mu.Unlock()
+			if old != snap {
+				removeSnapshot(old)
+			}
+		}
 		for n := 1; ; n++ {
-			if st, err = a.start(a.ctx, a.o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
+			if st, err = a.start(a.ctx, o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
 				break
 			}
 			a.log.Warn("demo: start failed; retrying", "attempt", n, "err", err)
@@ -107,9 +154,14 @@ func (a *app) close() {
 	a.wg.Wait()
 	a.mu.Lock()
 	st := a.st
+	snap := a.snapDir
 	a.st = nil
+	a.snapDir = ""
 	a.mu.Unlock()
-	st.stop()
+	if st != nil {
+		st.stop()
+	}
+	removeSnapshot(snap)
 }
 
 // current returns the ready stack, or answers 503 with the phase.
@@ -185,15 +237,24 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	st, phase, run := a.st, a.phase, a.run
+	cfg, gaz, geo, gatesKnown := a.cfg, a.gaz, a.geo, a.gatesKnown
 	a.mu.Unlock()
-	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": a.cfg.FrontDoor.USSDCode, "incident": incidentCode},
-		"map": a.geo, "dispatch": map[string]int64{"cascadeTimeoutMs": a.cfg.Dispatch.CascadeTimeout.Milliseconds()}}
+	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": cfg.FrontDoor.USSDCode, "incident": incidentCode},
+		"map": geo, "dispatch": map[string]int64{"cascadeTimeoutMs": cfg.Dispatch.CascadeTimeout.Milliseconds()},
+		"environment": "dev", "laboratory": true, "observed_only": true, "modelled_health_impact": false}
+	if gatesKnown {
+		gates := cfg.StartGates()
+		out["production_ready"] = gates.ProductionReady
+		out["protocol_status"] = gates.ProtocolStatus
+		out["gated_flags_on"] = gates.GatedFlagsOn
+		out["speech_assist"] = gates.SpeechAssist
+	}
 	if st != nil {
 		phones := make([]phone, len(st.phones))
 		for i, p := range st.phones {
 			phones[i] = p
 			phones[i].WardID = p.Ward
-			for _, wd := range a.gaz.Wards {
+			for _, wd := range gaz.Wards {
 				if wd.ID == p.Ward {
 					phones[i].Ward = wd.Name.EN
 				}
@@ -212,13 +273,16 @@ func (a *app) board(w http.ResponseWriter, r *http.Request) {
 	if st == nil {
 		return
 	}
-	b, err := st.readBoard(r.Context(), a.cfg, a.gaz)
+	a.mu.Lock()
+	cfg, gaz, geo := a.cfg, a.gaz, a.geo
+	a.mu.Unlock()
+	b, err := st.readBoard(r.Context(), cfg, gaz)
 	if err != nil {
 		a.log.Error("demo: board", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The board could not be read."})
 		return
 	}
-	b.Shares = st.coord.views(b, st.phones, a.gaz, a.geo)
+	b.Shares = st.coord.views(b, st.phones, gaz, geo)
 	b.Arrival = st.arrivals.views(b)
 	writeJSON(w, http.StatusOK, b)
 }
