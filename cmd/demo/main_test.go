@@ -534,6 +534,94 @@ func TestBootPassesReloadedUSSDCode(t *testing.T) {
 	a.close()
 }
 
+func TestBootStartsServicesFromConfigSnapshot(t *testing.T) {
+	dir := copyDemoConfig(t)
+	cfg, gaz, geo, err := loadDemoFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(context.Background(), options{configDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg, gaz, geo)
+	var started string
+	a.start = func(_ context.Context, o options, _ io.Writer) (*stack, error) {
+		started = o.configDir
+		return &stack{dir: t.TempDir(), cancel: func() {}}, nil
+	}
+	a.boot()
+	a.wg.Wait()
+	if a.phase != phaseReady {
+		t.Fatalf("phase %s", a.phase)
+	}
+	if started == "" || started == dir {
+		t.Fatalf("services started from %q, want a run snapshot of %q", started, dir)
+	}
+	before, err := os.ReadFile(filepath.Join(started, "gated", "flags.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(before), "ems_ambulance_request: false", "ems_ambulance_request: true", 1)
+	if changed == string(before) {
+		t.Fatal("snapshot flags.yaml did not contain ems_ambulance_request: false")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gated", "flags.yaml"), []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(filepath.Join(started, "gated", "flags.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("editing the operator directory changed the run snapshot")
+	}
+	reloaded, _, _, err := loadDemoFiles(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(reloaded.StartGates().GatedFlagsOn, "ems_ambulance_request") {
+		t.Fatal("the run snapshot picked up a later edit of the operator directory")
+	}
+	a.close()
+}
+
+func TestFailedReloadLeavesStartGatesUnknown(t *testing.T) {
+	dir := copyDemoConfig(t)
+	cfg, gaz, geo, err := loadDemoFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(context.Background(), options{configDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg, gaz, geo)
+	a.start = func(context.Context, options, io.Writer) (*stack, error) {
+		return &stack{dir: t.TempDir(), cancel: func() {}}, nil
+	}
+	a.boot()
+	a.wg.Wait()
+	if a.phase != phaseReady {
+		t.Fatalf("phase %s", a.phase)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gated", "gazetteer.yaml"), []byte(":\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.st, a.phase = nil, phaseResetting
+	a.mu.Unlock()
+	a.boot()
+	a.wg.Wait()
+	if a.phase != phaseFailed {
+		t.Fatalf("phase %s", a.phase)
+	}
+	rec := httptest.NewRecorder()
+	a.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"production_ready", "protocol_status", "gated_flags_on", "speech_assist"} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("/api/state still reports %s after a failed reload: %s", key, rec.Body.Bytes())
+		}
+	}
+	a.close()
+}
+
 func TestStateShowsStartGates(t *testing.T) {
 	cfg, err := config.Load(os.DirFS("../../config"))
 	if err != nil {

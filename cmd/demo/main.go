@@ -153,9 +153,49 @@ func parseFlags(args []string) (options, error) {
 	return o, nil
 }
 
+// snapshotConfigDir copies the operator's configuration directory to a
+// temporary tree for one run. The demo loads that copy, and the restarted
+// services read the same copy, so a later edit of the original directory
+// cannot make /api/state disagree with the running services.
+func snapshotConfigDir(src string) (string, error) {
+	dst, err := os.MkdirTemp("", "sauti-demo-config-")
+	if err != nil {
+		return "", err
+	}
+	err = filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return fmt.Errorf("demo: configuration path escaped %s", src)
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("demo: configuration %s is not a regular file", rel)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o644)
+	})
+	if err != nil {
+		_ = os.RemoveAll(dst)
+		return "", err
+	}
+	return dst, nil
+}
+
 // loadDemoFiles reads the configuration, gazetteer and map the demo process
-// discloses. Reset calls it again so /api/state matches the services that
-// restart from the same directory.
+// discloses. Reset copies the configuration directory first, then loads that
+// copy, so /api/state matches the services that restart from the same copy.
 func loadDemoFiles(configDir string) (config.Bundle, location.File, mapView, error) {
 	dir := os.DirFS(configDir)
 	cfg, err := config.Load(dir)

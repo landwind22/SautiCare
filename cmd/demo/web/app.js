@@ -652,6 +652,7 @@ function showPhase(down) {
   renderRunStatus();
 }
 
+// showStartGates paints the laboratory start gates from /api/state.
 function showStartGates(data) {
   const el = $("#start-gates");
   if (!el) return;

@@ -40,13 +40,15 @@ const (
 // app serves the UI and owns the current stack. Starting and resetting run
 // in the background, so the UI answers at once (a Space's port must).
 type app struct {
-	ctx context.Context
-	o   options
-	log *slog.Logger
-	cfg config.Bundle
-	gaz location.File
-	geo mapView
-	ems *ems.World // the ambulance dispatch option (ems_web.go); nil when not configured
+	ctx        context.Context
+	o          options
+	log        *slog.Logger
+	cfg        config.Bundle
+	gaz        location.File
+	geo        mapView
+	ems        *ems.World // the ambulance dispatch option (ems_web.go); nil when not configured
+	gatesKnown bool       // false after a failed reload, so /api/state omits the start gates
+	snapDir    string     // the configuration copy the current run loaded
 
 	mu    sync.Mutex
 	st    *stack
@@ -58,7 +60,7 @@ type app struct {
 }
 
 func newApp(ctx context.Context, o options, log *slog.Logger, cfg config.Bundle, gaz location.File, geo mapView) *app {
-	return &app{ctx: ctx, o: o, log: log, cfg: cfg, gaz: gaz, geo: geo, phase: phaseStarting, start: startStack}
+	return &app{ctx: ctx, o: o, log: log, cfg: cfg, gaz: gaz, geo: geo, gatesKnown: true, phase: phaseStarting, start: startStack}
 }
 
 // files returns the configuration snapshot of the current run.
@@ -79,25 +81,43 @@ func (a *app) boot() {
 		)
 		o := a.o
 		if o.configDir != "" {
-			cfg, gaz, geo, loadErr := loadDemoFiles(o.configDir)
+			snap, loadErr := snapshotConfigDir(o.configDir)
+			var cfg config.Bundle
+			var gaz location.File
+			var geo mapView
+			if loadErr == nil {
+				cfg, gaz, geo, loadErr = loadDemoFiles(snap)
+			}
 			if loadErr != nil {
+				if snap != "" {
+					_ = os.RemoveAll(snap)
+				}
 				a.mu.Lock()
 				a.log.Error("demo: the configuration could not be read", "err", loadErr)
 				a.phase = phaseFailed
+				a.gatesKnown = false
 				a.mu.Unlock()
 				return
 			}
+			o.configDir = snap
 			o.code = cfg.FrontDoor.USSDCode
 			if o.code == incidentCode {
+				_ = os.RemoveAll(snap)
 				a.mu.Lock()
 				a.log.Error("demo: the reloaded USSD code is the preview menu's own code", "code", o.code)
 				a.phase = phaseFailed
+				a.gatesKnown = false
 				a.mu.Unlock()
 				return
 			}
 			a.mu.Lock()
+			old := a.snapDir
 			a.cfg, a.gaz, a.geo, a.o.code = cfg, gaz, geo, o.code
+			a.gatesKnown, a.snapDir = true, snap
 			a.mu.Unlock()
+			if old != "" && old != snap {
+				_ = os.RemoveAll(old)
+			}
 		}
 		for n := 1; ; n++ {
 			if st, err = a.start(a.ctx, o, os.Stderr); err == nil || n == startAttempts || a.ctx.Err() != nil {
@@ -136,9 +156,16 @@ func (a *app) close() {
 	a.wg.Wait()
 	a.mu.Lock()
 	st := a.st
+	snap := a.snapDir
 	a.st = nil
+	a.snapDir = ""
 	a.mu.Unlock()
-	st.stop()
+	if st != nil {
+		st.stop()
+	}
+	if snap != "" {
+		_ = os.RemoveAll(snap)
+	}
 }
 
 // current returns the ready stack, or answers 503 with the phase.
@@ -214,14 +241,18 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 func (a *app) state(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	st, phase, run := a.st, a.phase, a.run
-	cfg, gaz, geo := a.cfg, a.gaz, a.geo
+	cfg, gaz, geo, gatesKnown := a.cfg, a.gaz, a.geo, a.gatesKnown
 	a.mu.Unlock()
-	gates := cfg.StartGates()
 	out := map[string]any{"phase": phase, "run": run, "codes": map[string]string{"sauti": cfg.FrontDoor.USSDCode, "incident": incidentCode},
 		"map": geo, "dispatch": map[string]int64{"cascadeTimeoutMs": cfg.Dispatch.CascadeTimeout.Milliseconds()},
-		"environment": "dev", "laboratory": true, "observed_only": true, "modelled_health_impact": false,
-		"production_ready": gates.ProductionReady, "protocol_status": gates.ProtocolStatus,
-		"gated_flags_on": gates.GatedFlagsOn, "speech_assist": gates.SpeechAssist}
+		"environment": "dev", "laboratory": true, "observed_only": true, "modelled_health_impact": false}
+	if gatesKnown {
+		gates := cfg.StartGates()
+		out["production_ready"] = gates.ProductionReady
+		out["protocol_status"] = gates.ProtocolStatus
+		out["gated_flags_on"] = gates.GatedFlagsOn
+		out["speech_assist"] = gates.SpeechAssist
+	}
 	if st != nil {
 		phones := make([]phone, len(st.phones))
 		for i, p := range st.phones {
