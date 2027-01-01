@@ -186,26 +186,42 @@ func copyConfigTree(src, dst string) (err error) {
 			err = cerr
 		}
 	}()
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	return copyConfigInto(dstRoot, src, ".", map[string]bool{src: true})
+}
+
+// copyConfigInto copies one directory. A symlink is followed, so the
+// snapshot holds the same files loadDemoFiles reads through os.DirFS.
+func copyConfigInto(dstRoot *os.Root, src, relBase string, seen map[string]bool) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(src, entry.Name())
+		rel := entry.Name()
+		if relBase != "." {
+			rel = filepath.Join(relBase, entry.Name())
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("demo: configuration path escaped %s", src)
-		}
-		info, err := os.Stat(path) // follow a file symlink so the snapshot holds its contents
+		info, err := os.Stat(path)
 		if err != nil {
 			return err
 		}
 		if info.IsDir() {
-			return dstRoot.Mkdir(rel, 0o750)
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			if seen[resolved] {
+				return fmt.Errorf("demo: configuration directory loop at %s", rel)
+			}
+			seen[resolved] = true
+			if err := dstRoot.Mkdir(rel, 0o750); err != nil {
+				return err
+			}
+			if err := copyConfigInto(dstRoot, resolved, rel, seen); err != nil {
+				return err
+			}
+			continue
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("demo: configuration %s is not a regular file", rel)
@@ -214,8 +230,11 @@ func copyConfigTree(src, dst string) (err error) {
 		if err != nil {
 			return err
 		}
-		return dstRoot.WriteFile(rel, raw, 0o600)
-	})
+		if err := dstRoot.WriteFile(rel, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // removeSnapshot deletes a directory this process created with MkdirTemp.
